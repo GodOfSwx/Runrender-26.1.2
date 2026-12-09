@@ -1,0 +1,102 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:wormhole",
+  "params": {
+    "radius": { "default": 1.0, "min": 0.25, "max": 4.0 }
+  },
+  "phases": {
+    "show": {
+      "duration": 15.0,
+      "elements": [
+        {
+          "id": "wormhole_body_sheen",
+          "duration": 15.0,
+          "offset": [0.0, 1.3, 0.0],
+          "scale": [
+            { "mul": [{ "param": "radius" }, 0.996] },
+            { "mul": [{ "param": "radius" }, 0.996] },
+            { "mul": [{ "param": "radius" }, 0.996] }
+          ],
+          "material": {
+            "color": [0.22, 0.52, 0.96, { "curve": [[0.0, 0.0], [0.04, 0.14], [0.95, 0.14], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": {
+            "resource": "runrender:models/vfx/wormhole_funnel.obj",
+            "shading": 0.85,
+            "rimStrength": 1.8,
+            "flipV": false
+          }
+        },
+        {
+          "id": "wormhole_grid_mesh",
+          "duration": 15.0,
+          "offset": [0.0, 1.3, 0.0],
+          "rotation": [0.0, { "mul": [{ "time": "ELEMENT" }, 0.12] }, 0.0],
+          "scale": [
+            { "param": "radius" },
+            { "param": "radius" },
+            { "param": "radius" }
+          ],
+          "material": {
+            "texture": "runrender:textures/vfx/wormhole_grid.png",
+            "color": [0.75, 0.90, 1.0, { "curve": [[0.0, 0.0], [0.04, 0.96], [0.95, 0.96], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": {
+            "resource": "runrender:models/vfx/wormhole_funnel.obj",
+            "shading": 0.25,
+            "rimStrength": 0.85,
+            "flipV": false
+          }
+        },
+        {
+          "id": "top_lip_ring",
+          "duration": 15.0,
+          "offset": [0.0, { "add": [1.3, { "mul": [{ "param": "radius" }, 0.937] }] }, 0.0],
+          "scale": [
+            { "mul": [{ "param": "radius" }, 0.55] },
+            { "param": "radius" },
+            { "mul": [{ "param": "radius" }, 0.55] }
+          ],
+          "material": {
+            "color": [0.92, 0.97, 1.0, { "curve": [[0.0, 0.0], [0.04, 0.82], [0.95, 0.82], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": {
+            "shape": "TORUS",
+            "radius": 1.0,
+            "tubeRadius": 0.028,
+            "segments": 48,
+            "tubeSegments": 8,
+            "shading": 0.15,
+            "rimStrength": 1.4
+          }
+        },
+        {
+          "id": "outer_rim_ring",
+          "duration": 15.0,
+          "offset": [0.0, { "add": [1.3, { "mul": [{ "param": "radius" }, 1.074] }] }, 0.0],
+          "scale": [
+            { "mul": [{ "param": "radius" }, 1.22] },
+            { "param": "radius" },
+            { "mul": [{ "param": "radius" }, 1.22] }
+          ],
+          "material": {
+            "color": [0.35, 0.72, 1.0, { "curve": [[0.0, 0.0], [0.04, 0.55], [0.95, 0.55], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": {
+            "shape": "TORUS",
+            "radius": 1.0,
+            "tubeRadius": 0.035,
+            "segments": 48,
+            "tubeSegments": 8,
+            "shading": 0.2,
+            "rimStrength": 1.6
+          }
+        }
+      ]
+    }
+  }
+}

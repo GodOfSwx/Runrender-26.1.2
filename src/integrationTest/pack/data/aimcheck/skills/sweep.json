@@ -1,0 +1,29 @@
+{
+  "schema_version": 2,
+  "display_name": "Aimcheck Sweep",
+  "cooldown_ticks": 0,
+  "energy_cost": 0.0,
+  "stage": {
+    "max_active_per_caster": 1,
+    "motion": { "mode": "CASTER_ATTACHED", "range": 10.0, "horizontal_only": true },
+    "detector": {
+      "shape": "CONE_SWEEP",
+      "half_angle_deg": 30.0,
+      "vertical_tolerance": 2.4,
+      "max_targets": 8,
+      "radial_falloff": true,
+      "selector": { "require_los": true, "priority": "NEAREST" }
+    },
+    "cadence": { "mode": "DELAYED_CONTACT", "delay_ticks": 8 },
+    "effects": {
+      "min_damage": 4.0,
+      "max_damage": 4.0,
+      "knockback_strength": 0.0,
+      "knockback_lift": 0.0,
+      "melee_damage_source": true
+    }
+  },
+  "vfx": {
+    "asset": "aimcheck:generic"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "runrender:toggle_aura_gt",
+  "display_name": "Toggle Aura GT",
+  "cooldown_ticks": 20,
+  "energy_cost": 5.0,
+  "stage": {
+    "max_active_per_server": 64,
+    "motion": { "mode": "STATIONARY", "cast_range": 0.0 },
+    "detector": { "shape": "POINT_SPHERE", "radius": 4.0 },
+    "cadence": { "mode": "PERIODIC", "initial_pulse_delay_ticks": 0, "duration_ticks": 40, "interval_ticks": 4 },
+    "effects": { "damage": 2.0, "bypass_vanilla_iframes": true }
+  },
+  "sustain": {
+    "mode": "TOGGLE",
+    "energy_per_tick": 0.25,
+    "tick_interval_ticks": 2
+  },
+  "vfx": { "asset": "runrender:void_orb_drop" }
+}

@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "runrender:locked_slam_gt",
+  "display_name": "Locked Slam GT",
+  "cooldown_ticks": 15,
+  "energy_cost": 0.0,
+  "cast_phase": {
+    "windup_ticks": 2,
+    "active_ticks": 4,
+    "recovery_ticks": 4,
+    "lock_move": true,
+    "lock_aim": true,
+    "lock_cast": true,
+    "cancelable": false
+  },
+  "stage": {
+    "max_active_per_server": 64,
+    "motion": { "mode": "STRAIGHT", "speed_per_tick": 1.5, "max_range": 10.0, "hit_radius": 0.6 },
+    "detector": { "shape": "POINT_SPHERE", "radius": 0.0 },
+    "effects": { "damage": 3.0 }
+  },
+  "vfx": { "asset": "runrender:arcane_lance" }
+}

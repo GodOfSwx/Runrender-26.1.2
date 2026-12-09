@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "max_energy": 100.0,
+  "regen_per_tick": 0.65,
+  "default_skill": ""
+}

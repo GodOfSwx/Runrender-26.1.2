@@ -1,0 +1,529 @@
+package dev.runrender.playback;
+
+import dev.runrender.model.*;
+import dev.runrender.presentation.FrameInterpolator;
+import dev.runrender.presentation.RenderSnapshot;
+import dev.runrender.simulation.SkillSimulator;
+import dev.runrender.simulation.SpaceTransform;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Top-level runtime playback session orchestrating phase transitions, phase isolation,
+ * signals, deterministic seeking, error containment, and zero-alloc double-buffered snapshots.
+ */
+public final class SkillSession {
+    public enum State { CREATED, RUNNING, PAUSED, COMPLETED, FAILED }
+
+    private static final double EPSILON = Epsilons.TIME;
+
+    private record Input(double time, SignalPayload signal, String parameter, double value, Vec3 origin, Vec3 forward) {
+        Input(double time, SignalPayload signal, String parameter, double value) {
+            this(time, signal, parameter, value, null, null);
+        }
+    }
+
+    @FunctionalInterface
+    public interface AnchorHandoffListener {
+        void onAnchorHandoff(String fromPhase, String toPhase, String anchorElement,
+                             double worldX, double worldY, double worldZ);
+    }
+
+    private final SkillDefinition definition;
+    private final SpaceTransform space;
+    private final SkillSimulator simulator;
+    private final PhaseClock clock = new PhaseClock();
+    private final FrameInterpolator interpolator = new FrameInterpolator();
+
+    private final RenderSnapshot prevSnapshot = RenderSnapshot.createDefault();
+    private final RenderSnapshot currSnapshot = RenderSnapshot.createDefault();
+
+    private final String[] paramNames;
+    private final double[] paramValues;
+    private final double[] startingParams;
+    private final double[] anchorTmp = new double[3];
+    private final List<Input> inputs = new ArrayList<>();
+    private int nextInput;
+    private String startPhase;
+
+    private State state = State.CREATED;
+    private SkillDefinition.PhaseSpec currentPhase;
+    private boolean lockPhase;
+    private boolean loopIsolatedPhase;
+    private boolean holdIsolatedEnd;
+    private boolean trailingDrainOnly;
+    private int tickCount;
+    private VdfException failure;
+    private AnchorHandoffListener anchorListener;
+
+    private SkillSession(SkillDefinition definition, SpaceTransform space) {
+        this.definition = definition;
+        this.space = space;
+        this.simulator = new SkillSimulator(definition, space);
+
+        Map<String, SkillDefinition.ParamSpec> defs = definition.params();
+        this.paramNames = new String[defs.size()];
+        this.paramValues = new double[defs.size()];
+        this.startingParams = new double[defs.size()];
+        int idx = 0;
+        for (Map.Entry<String, SkillDefinition.ParamSpec> e : defs.entrySet()) {
+            paramNames[idx] = e.getKey();
+            Double bound = definition.boundParams().get(e.getKey());
+            paramValues[idx] = e.getValue().clamp(bound != null ? bound : e.getValue().defaultValue());
+            idx++;
+        }
+        System.arraycopy(paramValues, 0, startingParams, 0, paramValues.length);
+        this.currentPhase = definition.phase(definition.initialPhase());
+        this.clock.reset(currentPhase.effectiveDuration());
+    }
+
+    public static SkillSession create(SkillDefinition definition) {
+        return new SkillSession(definition, new SpaceTransform.MutableOrigin());
+    }
+
+    public static SkillSession create(SkillDefinition definition, SpaceTransform space) {
+        return new SkillSession(definition, space);
+    }
+
+    public static SkillSession createAtPhase(
+            SkillDefinition definition, SpaceTransform space, String phaseId, boolean lockPhase) {
+        SkillSession session = new SkillSession(definition, space);
+        session.startAtPhase(phaseId, lockPhase);
+        return session;
+    }
+
+    public void setAnchorHandoffListener(AnchorHandoffListener listener) {
+        this.anchorListener = listener;
+    }
+
+    public void setLoopIsolatedPhase(boolean loop) {
+        this.loopIsolatedPhase = loop;
+    }
+
+    /** Keep sampling the isolated phase's final pose against its moving anchor until stopped. */
+    public void holdIsolatedEnd() {
+        if (!lockPhase || loopIsolatedPhase) throw new IllegalStateException("Expected a non-looping isolated phase");
+        holdIsolatedEnd = true;
+    }
+
+    public void setParam(String name, double value) {
+        if (definition.params().containsKey(name) && (state == State.RUNNING || state == State.PAUSED)) {
+            recordLiveParam(clock.effectTime(), name, value);
+        }
+        applyParam(name, value);
+    }
+
+    /** Records a live parameter change and discards scheduled future timeline events after the current cursor. */
+    public void setParamAndTruncateFuture(String name, double value) {
+        if (definition.params().containsKey(name) && (state == State.RUNNING || state == State.PAUSED)) {
+            inputs.subList(nextInput, inputs.size()).clear();
+            recordLiveParam(clock.effectTime(), name, value);
+        }
+        applyParam(name, value);
+    }
+
+    int recordedInputCount() {
+        return inputs.size();
+    }
+
+    /** Sets a live parameter that also survives seeks, without adding to the input timeline. */
+    public void setSyncedParam(String name, double value) {
+        int index = applyParam(name, value);
+        if (index >= 0) startingParams[index] = paramValues[index];
+    }
+
+    private int applyParam(String name, double value) {
+        SkillDefinition.ParamSpec spec = definition.params().get(name);
+        if (spec == null) return -1;
+        double clamped = spec.clamp(value);
+        for (int i = 0; i < paramNames.length; i++) {
+            if (paramNames[i].equals(name)) {
+                paramValues[i] = clamped;
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public double param(String name) {
+        for (int i = 0; i < paramNames.length; i++) {
+            if (paramNames[i].equals(name)) return paramValues[i];
+        }
+        return 0.0;
+    }
+
+    public void start() {
+        startAtPhase(definition.initialPhase(), false);
+    }
+
+    public void startAtPhase(String phaseId, boolean lockPhase) {
+        this.currentPhase = definition.phase(phaseId);
+        this.startPhase = phaseId;
+        this.lockPhase = lockPhase;
+        this.holdIsolatedEnd = false;
+        inputs.clear();
+        System.arraycopy(paramValues, 0, startingParams, 0, paramValues.length);
+        resetPlayback();
+    }
+
+    private void resetPlayback() {
+        this.currentPhase = definition.phase(startPhase);
+        this.nextInput = 0;
+        this.trailingDrainOnly = false;
+        this.failure = null;
+        this.tickCount = 0;
+        this.state = State.RUNNING;
+
+        space.resetForReplay();
+        simulator.resetAll();
+        prevSnapshot.clearAll();
+        currSnapshot.clearAll();
+        clock.reset(currentPhase.effectiveDuration());
+
+        evaluateCurrentTick(0.0);
+        prevSnapshot.copyFrom(currSnapshot);
+    }
+
+    public void setPaused(boolean paused) {
+        if (state == State.RUNNING && paused) {
+            state = State.PAUSED;
+        } else if (state == State.PAUSED && !paused) {
+            state = State.RUNNING;
+        }
+    }
+
+    public void stop() {
+        if (state == State.COMPLETED || state == State.FAILED) return;
+        state = State.COMPLETED;
+        trailingDrainOnly = false;
+        simulator.resetAll();
+        prevSnapshot.clearAll();
+        currSnapshot.clearAll();
+    }
+
+    public boolean signal(String name) {
+        return signal(SignalPayload.of(name));
+    }
+
+    public boolean signal(SignalPayload payload) {
+        if (payload == null || state != State.RUNNING || trailingDrainOnly) return false;
+        recordImmediate(new Input(clock.effectTime(), payload, null, 0.0));
+        return applySignal(payload);
+    }
+
+    /** Schedules an input on the effect clock. Replay to consume an input added at a past time. */
+    public void scheduleSignal(double effectTime, SignalPayload payload) {
+        if (payload == null) throw new IllegalArgumentException("Signal payload is required");
+        schedule(new Input(effectTime, payload, null, 0.0));
+    }
+
+    /** Schedules a parameter change on the same clock as signals. */
+    public void scheduleParam(double effectTime, String name, double value) {
+        if (definition.params().containsKey(name)) schedule(new Input(effectTime, null, name, value));
+    }
+
+    private void schedule(Input input) {
+        if (!Double.isFinite(input.time()) || input.time() < 0.0) {
+            throw new IllegalArgumentException("Input time must be finite and non-negative");
+        }
+        int index = inputs.size();
+        while (index > 0 && inputs.get(index - 1).time() > input.time()) index--;
+        inputs.add(index, input);
+        if (index < nextInput) nextInput++;
+    }
+
+    /** Rotates a running flight path at a contact without restarting the phase or its trail. */
+    public void scheduleAnchor(double effectTime, Vec3 origin, Vec3 forward) {
+        if (origin == null || forward == null) throw new IllegalArgumentException("Missing flight pose");
+        schedule(new Input(effectTime, null, null, 0, origin, forward));
+    }
+
+    private void recordLiveParam(double effectTime, String name, double value) {
+        for (int i = inputs.size() - 1; i >= 0; i--) {
+            Input existing = inputs.get(i);
+            if (existing.time() < effectTime - EPSILON) break;
+            if (Math.abs(existing.time() - effectTime) <= EPSILON
+                    && existing.signal() == null && existing.origin() == null
+                    && name.equals(existing.parameter())) {
+                inputs.set(i, new Input(effectTime, null, name, value));
+                return;
+            }
+        }
+        schedule(new Input(effectTime, null, name, value));
+    }
+
+    private void recordImmediate(Input input) {
+        inputs.subList(nextInput, inputs.size()).clear();
+        inputs.add(input);
+        nextInput++;
+    }
+
+    private boolean applySignal(SignalPayload payload) {
+        if (trailingDrainOnly || state != State.RUNNING) return false;
+        for (Map.Entry<String, Double> p : payload.params().entrySet()) {
+            applyParam(p.getKey(), p.getValue());
+        }
+        var transition = signalTransition(payload.name());
+        if (transition == null) return false;
+        performTransition(transition, payload);
+        return true;
+    }
+
+    private SkillDefinition.TransitionSpec signalTransition(String name) {
+        if (!lockPhase) {
+            var transitions = currentPhase.transitions();
+            for (int i = 0; i < transitions.size(); i++) {
+                var tr = transitions.get(i);
+                if (tr.trigger() == SkillDefinition.TransitionTrigger.SIGNAL && tr.signal().equals(name)) return tr;
+            }
+        }
+        return null;
+    }
+
+    public void tick(double dt) {
+        if (state != State.RUNNING || !Double.isFinite(dt) || dt < 0.0) return;
+
+        double end = clock.effectTime() + dt;
+        if (!Double.isFinite(end)) throw new IllegalArgumentException("Playback time overflow");
+        prevSnapshot.copyFrom(currSnapshot);
+        tickCount++;
+        int transitionsAtSameTime = 0;
+        while (state == State.RUNNING) {
+            while (nextInput < inputs.size() && inputs.get(nextInput).time() <= clock.effectTime() + EPSILON
+                    && state == State.RUNNING) {
+                Input input = inputs.get(nextInput++);
+                if (input.signal() != null) applySignal(input.signal());
+                else if (input.origin() != null) {
+                    Vec3 p = input.origin();
+                    space.anchorToWorld(p.x(), p.y(), p.z(), input.forward());
+                } else applyParam(input.parameter(), input.value());
+            }
+            if (state != State.RUNNING) return;
+
+            if (!trailingDrainOnly && checkAutomaticTransitions()) {
+                if (++transitionsAtSameTime > definition.phases().size()) {
+                    fail(new VdfException("PLAYBACK_TRANSITION_LOOP", currentPhase.id(),
+                            "Automatic transitions did not advance the effect clock"));
+                }
+                continue;
+            }
+            if (state != State.RUNNING || clock.effectTime() >= end) return;
+            double next = end;
+            if (!trailingDrainOnly && !holdIsolatedEnd) {
+                next = Math.min(next, clock.effectTime() + (automaticBoundaryTime() - clock.phaseTime()));
+            }
+            if (nextInput < inputs.size()) next = Math.min(next, inputs.get(nextInput).time());
+            double step = next - clock.effectTime();
+            if (step <= 0.0) return;
+            double simulationStep = step;
+            if (holdIsolatedEnd) {
+                simulationStep = Math.min(step, clock.phaseDuration() - clock.phaseTime());
+                clock.advanceHeld(step);
+            } else {
+                clock.advance(step);
+            }
+            transitionsAtSameTime = 0;
+            if (trailingDrainOnly) {
+                simulator.stepTrailingOnly(clock.effectTime(), step, currSnapshot);
+                if (!simulator.hasTrailingActivity()) state = State.COMPLETED;
+            } else {
+                evaluateCurrentTick(simulationStep);
+            }
+        }
+    }
+
+    public void seekTo(double targetSeconds, double fixedStepDt) {
+        if (!Double.isFinite(targetSeconds) || targetSeconds < 0.0 || !Double.isFinite(fixedStepDt) || fixedStepDt <= 0.0) {
+            throw new IllegalArgumentException("seekTo requires non-negative targetSeconds and positive fixedStepDt");
+        }
+        if (startPhase == null) startPhase = definition.initialPhase();
+        System.arraycopy(startingParams, 0, paramValues, 0, paramValues.length);
+        resetPlayback();
+        int steps = (int) Math.floor(targetSeconds / fixedStepDt);
+        double rem = targetSeconds - steps * fixedStepDt;
+        for (int i = 0; i < steps && state == State.RUNNING; i++) {
+            tick(fixedStepDt);
+        }
+        if (rem > EPSILON && state == State.RUNNING) {
+            tick(rem);
+        } else if (targetSeconds == 0.0) {
+            tick(0.0);
+        }
+    }
+
+    public void sample(double partialTick, RenderSnapshot out) {
+        interpolator.interpolate(prevSnapshot, currSnapshot, partialTick, out);
+    }
+
+    /** Samples changed live parameters or anchors without advancing the playback clock. */
+    public void refreshSnapshot() {
+        if (!trailingDrainOnly && (state == State.RUNNING || state == State.PAUSED)) evaluateCurrentTick(0.0);
+    }
+
+    public void sampleBetween(RenderSnapshot prev, RenderSnapshot curr, double partialTick, RenderSnapshot out) {
+        interpolator.interpolate(prev, curr, partialTick, out);
+    }
+
+    /** Rebuild a local preview on an edited definition, keeping its inputs and time within the same visit. */
+    public boolean restorePreviewFrom(SkillSession previous, double fixedStepDt) {
+        if (!definition.phases().containsKey(previous.currentPhaseId())
+                || !definition.phases().containsKey(previous.startPhase)) return false;
+        for (int i = 0; i < previous.paramNames.length; i++) {
+            String name = previous.paramNames[i];
+            double original = previous.definition.boundParams().getOrDefault(name, previous.definition.params().get(name).defaultValue());
+            if (previous.startingParams[i] != original) applyParam(name, previous.startingParams[i]);
+        }
+        startAtPhase(previous.startPhase, previous.lockPhase);
+        setLoopIsolatedPhase(previous.loopIsolatedPhase);
+        inputs.addAll(previous.inputs);
+
+        // Find the new entry time even when a preceding phase was lengthened or shortened.
+        while (clock.phaseVisit() < previous.phaseVisit() && state == State.RUNNING && !trailingDrainOnly) {
+            int visit = clock.phaseVisit();
+            tick(Math.max(0.0, phaseTimelineDuration() - clock.phaseTime()));
+            if (clock.phaseVisit() == visit) return false;
+        }
+        if (state != State.RUNNING || clock.phaseVisit() != previous.phaseVisit()
+                || !currentPhaseId().equals(previous.currentPhaseId())) return false;
+        double start = clock.effectTime() - clock.phaseTime();
+        double maxAge = Math.max(0.0, phaseTimelineDuration() - 2.0 * EPSILON);
+        double age = previous.trailingDrainOnly ? previous.phaseTime() : Math.min(previous.phaseTime(), maxAge);
+        seekTo(start + age, fixedStepDt);
+        if (state != State.RUNNING || !currentPhaseId().equals(previous.currentPhaseId())
+                || clock.phaseVisit() != previous.phaseVisit()) return false;
+        setPaused(previous.state == State.PAUSED);
+        return true;
+    }
+
+    private void evaluateCurrentTick(double dt) {
+        try {
+            simulator.stepPhaseTick(currentPhase, clock.phaseVisit(), clock.phaseTime(), clock.effectTime(), dt,
+                    paramNames, paramValues, paramNames.length, currSnapshot);
+        } catch (VdfException ex) {
+            fail(ex);
+        }
+    }
+
+    private void fail(VdfException ex) {
+        this.failure = ex;
+        this.state = State.FAILED;
+        simulator.resetAll();
+        prevSnapshot.clearAll();
+        currSnapshot.clearAll();
+    }
+
+    private double automaticBoundaryTime() {
+        double boundary = clock.phaseDuration();
+        if (!lockPhase) {
+            List<SkillDefinition.TransitionSpec> transitions = currentPhase.transitions();
+            for (int i = 0; i < transitions.size(); i++) {
+                var tr = transitions.get(i);
+                if (tr.trigger() == SkillDefinition.TransitionTrigger.TIME) {
+                    boundary = Math.min(boundary, tr.atSeconds());
+                }
+            }
+        }
+        return boundary;
+    }
+
+    /** Duration reachable on this visit, including any already recorded signal that ends it early. */
+    public double phaseTimelineDuration() {
+        double start = clock.effectTime() - clock.phaseTime();
+        double duration = automaticBoundaryTime();
+        for (int i = nextInput; i < inputs.size(); i++) {
+            Input input = inputs.get(i);
+            if (input.time() >= start + duration) break;
+            if (input.signal() != null && signalTransition(input.signal().name()) != null) {
+                return Math.max(0.0, input.time() - start);
+            }
+        }
+        return duration;
+    }
+
+    public double effectTimeAtPhaseFraction(double fraction) {
+        double start = Math.max(0.0, clock.effectTime() - clock.phaseTime());
+        double duration = phaseTimelineDuration();
+        // The exact end belongs to the next visit. Keep the last slider position inside this one.
+        double last = Math.max(0.0, duration - 2.0 * EPSILON);
+        return start + Math.min(Math.clamp(fraction, 0.0, 1.0) * duration, last);
+    }
+
+    private boolean checkAutomaticTransitions() {
+        if (holdIsolatedEnd) return false;
+        if (lockPhase) {
+            if (clock.isPhaseEnded()) {
+                if (loopIsolatedPhase) {
+                    clock.rewindPhase();
+                    evaluateCurrentTick(0.0);
+                    return true;
+                }
+                enterTrailingOrComplete();
+            }
+            return false;
+        }
+        List<SkillDefinition.TransitionSpec> transitions = currentPhase.transitions();
+        int n = transitions.size();
+        double pTime = clock.phaseTime();
+        for (int i = 0; i < n; i++) {
+            SkillDefinition.TransitionSpec tr = transitions.get(i);
+            if (tr.trigger() == SkillDefinition.TransitionTrigger.TIME && pTime + 1e-9 >= tr.atSeconds()) {
+                performTransition(tr, null);
+                return true;
+            }
+        }
+        if (clock.isPhaseEnded()) {
+            for (int i = 0; i < n; i++) {
+                SkillDefinition.TransitionSpec tr = transitions.get(i);
+                if (tr.trigger() == SkillDefinition.TransitionTrigger.COMPLETE) {
+                    performTransition(tr, null);
+                    return true;
+                }
+            }
+            enterTrailingOrComplete();
+        }
+        return false;
+    }
+
+    private void enterTrailingOrComplete() {
+        simulator.stepTrailingOnly(clock.effectTime(), 0.0, currSnapshot);
+        if (simulator.hasTrailingActivity()) {
+            trailingDrainOnly = true;
+        } else {
+            state = State.COMPLETED;
+        }
+    }
+
+    private void performTransition(SkillDefinition.TransitionSpec tr, SignalPayload payload) {
+        String fromPhaseId = currentPhase.id();
+        String anchorEl = tr.anchorElement();
+        Vec3 target = payload == null ? null : payload.targetPoint();
+        if (target != null) {
+            if (anchorListener != null) {
+                anchorListener.onAnchorHandoff(fromPhaseId, tr.targetPhase(), anchorEl, target.x(), target.y(), target.z());
+            }
+            space.anchorToWorld(target.x(), target.y(), target.z(), payload.worldForward());
+        } else if (anchorEl != null && anchorListener != null && simulator.readAnchor(anchorEl, anchorTmp)) {
+            anchorListener.onAnchorHandoff(fromPhaseId, tr.targetPhase(), anchorEl,
+                    anchorTmp[0], anchorTmp[1], anchorTmp[2]);
+        }
+        currentPhase = definition.phase(tr.targetPhase());
+        clock.enterPhase(currentPhase.effectiveDuration(), true);
+        evaluateCurrentTick(0.0);
+    }
+
+    public SkillDefinition definition() { return definition; }
+    public State state() { return state; }
+    public VdfException failure() { return failure; }
+    public String currentPhaseId() { return currentPhase.id(); }
+    public int phaseVisit() { return clock.phaseVisit(); }
+    public double effectTime() { return clock.effectTime(); }
+    public double phaseTime() { return clock.phaseTime(); }
+    public double phaseDuration() { return clock.phaseDuration(); }
+    public boolean isPhaseLocked() { return lockPhase; }
+    public boolean isTrailingDrain() { return trailingDrainOnly; }
+    public int tickCount() { return tickCount; }
+    public RenderSnapshot currentSnapshot() { return currSnapshot; }
+    public RenderSnapshot previousSnapshot() { return prevSnapshot; }
+}

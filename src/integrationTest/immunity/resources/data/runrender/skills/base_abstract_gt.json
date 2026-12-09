@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "id": "runrender:base_abstract_gt",
+  "abstract": true,
+  "variables": {
+    "base_dmg": 4,
+    "aoe_r": 4.0
+  },
+  "cooldown_ticks": 10,
+  "energy_cost": 0,
+  "stages": [
+    {
+      "id": "burst",
+      "max_active_per_server": 64,
+      "motion": { "mode": "STRAIGHT", "speed_per_tick": 1.5, "max_range": 12.0, "hit_radius": 0.6 },
+      "detector": { "shape": "POINT_SPHERE", "radius": "${aoe_r}", "radial_falloff": false },
+      "effects": { "damage": "${base_dmg}" }
+    }
+  ],
+  "vfx": { "asset": "runrender:arcane_lance" }
+}

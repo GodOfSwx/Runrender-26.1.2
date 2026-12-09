@@ -1,0 +1,429 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://runrender.dev/schemas/runrender-vdf.schema.json",
+  "title": "RunRender VDF v2 Schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["vdf_version", "id", "phases"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "vdf_version": { "type": "integer", "const": 2 },
+    "id": { "type": "string", "pattern": "^[a-z0-9_.-]+:[a-z0-9_./-]+$" },
+    "initial_phase": { "type": "string" },
+    "params": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          { "type": "number" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["default"],
+            "properties": {
+              "default": { "type": "number" },
+              "min": { "type": "number" },
+              "max": { "type": "number" }
+            }
+          }
+        ]
+      }
+    },
+    "paths": { "type": "object", "additionalProperties": { "$ref": "#/$defs/pathSpec" } },
+    "materials": { "type": "object", "additionalProperties": { "$ref": "#/$defs/materialSpec" } },
+    "phases": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": { "$ref": "#/$defs/phaseSpec" }
+    }
+  },
+  "$defs": {
+    "scalarExpr": {
+      "oneOf": [
+        { "type": "number" },
+        {
+          "type": "object",
+          "properties": {
+            "time": { "type": "string", "enum": ["EFFECT", "EFFECT_TIME", "PHASE", "PHASE_TIME", "ELEMENT", "AGE", "ELEMENT_AGE", "LIFE", "PROGRESS", "LIFE_PROGRESS"] },
+            "param": { "type": "string" },
+            "neg": { "$ref": "#/$defs/scalarExpr" },
+            "abs": { "$ref": "#/$defs/scalarExpr" },
+            "sin": { "$ref": "#/$defs/scalarExpr" },
+            "cos": { "$ref": "#/$defs/scalarExpr" },
+            "sqrt": { "$ref": "#/$defs/scalarExpr" },
+            "add": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/scalarExpr" } },
+            "sub": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/scalarExpr" } },
+            "mul": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/scalarExpr" } },
+            "div": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/scalarExpr" } },
+            "min": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/scalarExpr" } },
+            "max": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/scalarExpr" } },
+            "pow": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/scalarExpr" } },
+            "clamp": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "$ref": "#/$defs/scalarExpr" } },
+            "curve": { "$ref": "#/$defs/curve" },
+            "clock": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/scalarExpr" }] }
+          }
+        }
+      ]
+    },
+    "vec3Const": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+    "vectorExpr": {
+      "oneOf": [
+        { "type": "number" },
+        { "type": "array", "minItems": 3, "maxItems": 3, "items": { "$ref": "#/$defs/scalarExpr" } }
+      ]
+    },
+    "curve": {
+      "oneOf": [
+        { "type": "number" },
+        {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+        }
+      ]
+    },
+    "colorCurve": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "space": { "type": "string", "enum": ["LOCAL", "WORLD"], "default": "LOCAL" },
+    "pathSpec": {
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["POINT", "LINEAR", "BEZIER", "HELIX"], "default": "POINT" },
+        "space": { "$ref": "#/$defs/space" },
+        "offset": { "$ref": "#/$defs/vec3Const" },
+        "at": { "$ref": "#/$defs/vec3Const" },
+        "from": { "$ref": "#/$defs/vec3Const" },
+        "to": { "$ref": "#/$defs/vec3Const" },
+        "segments": { "type": "array" },
+        "center": { "$ref": "#/$defs/vec3Const" },
+        "axis": { "type": "string", "enum": ["X", "Y", "Z"] },
+        "startRadius": { "type": "number" },
+        "radius": { "type": "number" },
+        "endRadius": { "type": "number" },
+        "height": { "type": "number" },
+        "turns": { "type": "number" },
+        "startAngle": { "type": "number" }
+      }
+    },
+    "materialSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "oneOf": [
+            { "type": "array", "minItems": 3, "maxItems": 4, "items": { "$ref": "#/$defs/scalarExpr" } },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "rgb": { "$ref": "#/$defs/vectorExpr" },
+                "alpha": { "$ref": "#/$defs/scalarExpr" }
+              }
+            }
+          ]
+        },
+        "texture": { "type": "string" },
+        "blend": { "type": "string", "enum": ["ALPHA", "ADDITIVE"], "default": "ALPHA" }
+      }
+    },
+    "transitionSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["on"],
+      "properties": {
+        "on": { "type": "string", "enum": ["TIME", "COMPLETE", "SIGNAL"] },
+        "at": { "type": "number" },
+        "signal": { "type": "string" },
+        "to": { "type": "string" },
+        "anchor": { "type": "string" }
+      }
+    },
+    "phaseSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["elements"],
+      "properties": {
+        "duration": { "type": "number", "minimum": 0 },
+        "elements": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/elementSpec" } },
+        "next": { "$ref": "#/$defs/transitionSpec" },
+        "transitions": { "type": "array", "items": { "$ref": "#/$defs/transitionSpec" } }
+      }
+    },
+    "elementSpec": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" },
+        "delay": { "type": "number", "minimum": 0 },
+        "duration": { "type": "number", "exclusiveMinimum": 0 },
+        "lifetime": { "type": "number", "exclusiveMinimum": 0 },
+        "orientationSpace": { "$ref": "#/$defs/space" },
+        "path": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/pathSpec" }] },
+        "material": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/materialSpec" }] },
+        "offset": { "$ref": "#/$defs/vectorExpr" },
+        "baseRotation": { "$ref": "#/$defs/vec3Const" },
+        "baseRotationDeg": { "$ref": "#/$defs/vec3Const" },
+        "rotation": { "$ref": "#/$defs/vectorExpr" },
+        "rotationDeg": { "$ref": "#/$defs/vectorExpr" },
+        "scale": { "$ref": "#/$defs/vectorExpr" },
+        "kind": { "type": "string", "enum": ["NONE", "EMITTER", "PLANE", "RADIAL", "VOLUME", "MESH", "ARC", "DISTORTION", "RIBBON", "BEAM", "BILLBOARD", "PARTICLE"] },
+        "ground": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "offsetY": { "type": "number" },
+                "stepUp": { "type": "number", "minimum": 0 },
+                "maxDrop": { "type": "number", "exclusiveMinimum": 0 },
+                "alignNormal": { "type": "boolean" },
+                "tintFromBlock": { "type": "number", "minimum": 0, "maximum": 1 },
+                "whenMissing": { "type": "string", "enum": ["ORIGINAL", "HIDE"] }
+              }
+            }
+          ]
+        },
+        "beam": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "length": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "spin": { "$ref": "#/$defs/scalarExpr" },
+            "beam": { "type": "boolean" }
+          }
+        },
+        "billboard": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "length": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "spin": { "$ref": "#/$defs/scalarExpr" },
+            "beam": { "type": "boolean" }
+          }
+        },
+        "plane": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "width": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "radial": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "diameter": { "type": "number", "exclusiveMinimum": 0 },
+            "innerDiameter": { "type": "number", "minimum": 0 },
+            "facing": { "type": "string", "enum": ["CAMERA", "ELEMENT"] }
+          }
+        },
+        "ribbon": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "maxPoints": { "type": "integer", "minimum": 2 },
+            "spacing": { "type": "number", "exclusiveMinimum": 0 },
+            "lifetime": { "type": "number", "exclusiveMinimum": 0 },
+            "widthOverLife": { "$ref": "#/$defs/curve" },
+            "colorOverLife": { "$ref": "#/$defs/colorCurve" },
+            "facing": { "type": "string", "enum": ["CAMERA", "SURFACE", "TUBE"] },
+            "tileLength": { "type": "number", "minimum": 0 },
+            "uvTileLength": { "type": "number", "minimum": 0 },
+            "tubeSides": { "type": "integer", "minimum": 3, "maximum": 24 },
+            "sides": { "type": "integer", "minimum": 3, "maximum": 24 }
+          }
+        },
+        "volume": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shape": { "type": "string", "enum": ["SPHERE", "CYLINDER", "BOX", "PLUME", "FUNNEL"] },
+            "radius": { "type": "number", "exclusiveMinimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "noiseScale": { "type": "number", "exclusiveMinimum": 0 },
+            "density": { "type": "number", "exclusiveMinimum": 0 },
+            "absorption": { "type": "number", "minimum": 0 },
+            "emission": { "type": "number", "minimum": 0 },
+            "slices": { "type": "integer", "minimum": 2, "maximum": 32 },
+            "grid": { "type": "integer", "minimum": 3, "maximum": 17 },
+            "drift": { "$ref": "#/$defs/vec3Const" },
+            "turbulence": { "type": "number", "minimum": 0 },
+            "densityOverLife": { "$ref": "#/$defs/curve" },
+            "scaleOverLife": { "$ref": "#/$defs/curve" },
+            "coreColor": { "$ref": "#/$defs/vec3Const" },
+            "smokeColor": { "$ref": "#/$defs/vec3Const" },
+            "swirl": { "type": "number" }
+          }
+        },
+        "arc": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "distribution": { "type": "string", "enum": ["SPHERE", "CYLINDER", "CONE", "AXIAL", "RADIAL"] },
+            "arcCount": { "type": "integer", "minimum": 1, "maximum": 256 },
+            "segments": { "type": "integer", "minimum": 1, "maximum": 64 },
+            "minRadius": { "type": "number", "minimum": 0 },
+            "maxRadius": { "type": "number", "exclusiveMinimum": 0 },
+            "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 2 },
+            "glowWidth": { "type": "number", "minimum": 1, "maximum": 16 },
+            "coreRatio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+            "jitter": { "type": "number", "minimum": 0, "maximum": 4 },
+            "forkChance": { "type": "number", "minimum": 0, "maximum": 1 },
+            "pulseFrequency": { "type": "number", "minimum": 0, "maximum": 120 },
+            "seed": { "type": "integer" },
+            "surfaceFollow": { "type": "boolean" },
+            "surfaceSpan": { "type": "number", "exclusiveMinimum": 0 },
+            "surfaceColor": { "$ref": "#/$defs/vec3Const" }
+          }
+        },
+        "distortion": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "minRadius": { "type": "number", "minimum": 0, "maximum": 16 },
+            "maxRadius": { "type": "number", "exclusiveMinimum": 0, "maximum": 32 },
+            "thicknessRatio": { "type": "number", "exclusiveMinimum": 0.01, "maximum": 0.9 },
+            "strength": { "type": "number", "exclusiveMinimum": 0, "maximum": 4 },
+            "facets": { "type": "integer", "minimum": 8, "maximum": 64 },
+            "facing": { "type": "string", "enum": ["ELEMENT", "CAMERA"] }
+          }
+        },
+        "mesh": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shape": { "type": "string", "enum": ["CUBE", "PYRAMID", "SPHERE", "CONE", "CYLINDER", "TORUS", "ARC_BLADE", "RING_SHELL"] },
+            "resource": { "type": "string" },
+            "facets": { "type": "integer", "minimum": 3, "maximum": 64 },
+            "radius": { "type": "number", "minimum": 0.05, "maximum": 16 },
+            "tubeRadius": { "type": "number", "minimum": 0.01 },
+            "segments": { "type": "integer", "minimum": 4, "maximum": 64 },
+            "tubeSegments": { "type": "integer", "minimum": 4, "maximum": 24 },
+            "width": { "type": "number", "minimum": 0.01 },
+            "thickness": { "type": "number", "minimum": 0.01, "maximum": 4 },
+            "arcAngleDeg": { "type": "number", "minimum": 5, "maximum": 360 },
+            "arcAngle": { "type": "number", "minimum": 5, "maximum": 360 },
+            "taperStart": { "type": "number", "minimum": 0, "maximum": 1 },
+            "taperEnd": { "type": "number", "minimum": 0, "maximum": 1 },
+            "profileSegments": { "type": "integer", "minimum": 4, "maximum": 24 },
+            "closedBottom": { "type": "boolean" },
+            "shading": { "type": "number", "minimum": 0, "maximum": 1 },
+            "rimStrength": { "type": "number", "minimum": 0, "maximum": 2 },
+            "flipV": { "type": "boolean" },
+            "uvScrollU": { "type": "number", "minimum": -50, "maximum": 50 },
+            "uvScrollV": { "type": "number", "minimum": -50, "maximum": 50 },
+            "uvScroll": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+          }
+        },
+        "emit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["particle"],
+          "properties": {
+            "burst": { "type": "integer", "minimum": 0 },
+            "rate": { "$ref": "#/$defs/scalarExpr" },
+            "motion": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "shape": { "type": "string", "enum": ["POINT", "SPHERE", "BOX", "RING"] },
+                "spread": { "$ref": "#/$defs/vec3Const" },
+                "vel": { "$ref": "#/$defs/vec3Const" },
+                "velJitter": { "$ref": "#/$defs/vec3Const" },
+                "accel": { "$ref": "#/$defs/vec3Const" },
+                "drag": { "type": "number", "minimum": 0 },
+                "radialSpeed": { "type": "number" },
+                "spinSpeed": { "type": "number" },
+                "turbulence": { "type": "number", "minimum": 0 },
+                "terrainTint": { "type": "number", "minimum": 0, "maximum": 1 },
+                "sizeJitter": { "type": "number", "minimum": 0 },
+                "seed": { "type": "integer" },
+                "vortex": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "swirlSpeed": { "type": "number" },
+                    "pullIn": { "type": "number", "minimum": 0 },
+                    "lift": { "type": "number" },
+                    "baseRadius": { "type": "number", "minimum": 0 },
+                    "topRadius": { "type": "number", "minimum": 0 },
+                    "height": { "type": "number", "exclusiveMinimum": 0 }
+                  }
+                },
+                "bounce": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "enabled": { "type": "boolean" },
+                    "groundY": { "type": "number" },
+                    "groundOffsetY": { "type": "number" },
+                    "restitution": { "type": "number", "minimum": 0, "maximum": 1.2 },
+                    "friction": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "followTerrain": { "type": "boolean" },
+                    "stepUp": { "type": "number", "minimum": 0 },
+                    "maxDrop": { "type": "number", "exclusiveMinimum": 0 },
+                    "blockFaces": { "type": "boolean" }
+                  }
+                }
+              }
+            },
+            "particle": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["lifetime"],
+              "properties": {
+                "capacity": { "type": "integer", "minimum": 1 },
+                "lifetime": { "type": "number", "exclusiveMinimum": 0 },
+                "tiles": { "type": "integer", "minimum": 1 },
+                "sizeJitter": { "type": "number", "minimum": 0 },
+                "space": { "$ref": "#/$defs/space" },
+                "sizeOverLife": { "$ref": "#/$defs/curve" },
+                "alphaOverLife": { "$ref": "#/$defs/curve" },
+                "colorOverLife": { "$ref": "#/$defs/colorCurve" },
+                "mesh": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "shape": { "type": "string", "enum": ["CUBE", "PYRAMID", "SPHERE", "CONE", "CYLINDER", "TORUS", "ARC_BLADE", "RING_SHELL"] },
+                    "resource": { "type": "string" },
+                    "orientation": { "type": "string", "enum": ["EULER", "VELOCITY"] },
+                    "forwardAxis": { "type": "string", "enum": ["X", "+X", "Y", "+Y", "Z", "+Z"] },
+                    "facets": { "type": "integer", "minimum": 3, "maximum": 64 },
+                    "shading": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "rimStrength": { "type": "number", "minimum": 0, "maximum": 2 },
+                    "flipV": { "type": "boolean" },
+                    "terrainTexture": { "type": "boolean" }
+                  }
+                },
+                "trail": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "lifetime": { "type": "number", "exclusiveMinimum": 0 },
+                    "spacing": { "type": "number", "exclusiveMinimum": 0 },
+                    "maxPoints": { "type": "integer", "minimum": 2 },
+                    "widthOverLife": { "$ref": "#/$defs/curve" },
+                    "colorOverLife": { "$ref": "#/$defs/colorCurve" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

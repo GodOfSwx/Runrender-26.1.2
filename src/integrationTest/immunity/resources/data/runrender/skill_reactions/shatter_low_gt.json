@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "runrender:shatter_low_gt",
+  "priority": 5,
+  "ordered": false,
+  "existing": { "tags": ["frost"] },
+  "incoming": { "tags": ["burn"] },
+  "consume": "EXISTING",
+  "effects": { "damage": 1.0 }
+}

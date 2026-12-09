@@ -1,0 +1,29 @@
+{
+  "vdf_version": 2,
+  "id": "aimcheck:generic",
+  "params": {},
+  "phases": {
+    "show": {
+      "duration": 3,
+      "elements": [
+        {
+          "id": "shape",
+          "duration": 3,
+          "mesh": {
+            "shape": "TORUS",
+            "tubeRadius": 0.035
+          },
+          "material": {
+            "color": [
+              0.2,
+              0.85,
+              1,
+              0.66
+            ],
+            "blend": "ALPHA"
+          }
+        }
+      ]
+    }
+  }
+}

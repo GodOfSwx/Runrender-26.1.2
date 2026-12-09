@@ -1,0 +1,47 @@
+{
+  "schema_version": 2,
+  "display_name": "Immunity Test",
+  "target_filter": {
+    "mode": "PLAYERS_ONLY"
+  },
+  "cooldown_ticks": 20,
+  "energy_cost": 0.0,
+  "stage": {
+    "max_active_per_caster": 1,
+    "motion": { "mode": "CASTER_ATTACHED", "range": 5.2, "horizontal_only": true },
+    "detector": {
+      "shape": "CONE_SWEEP",
+      "half_angle_deg": 72.0,
+      "vertical_tolerance": 2.4,
+      "max_targets": 8,
+      "radial_falloff": true,
+      "selector": { "require_los": true, "priority": "NEAREST" }
+    },
+    "cadence": { "mode": "DELAYED_CONTACT", "delay_ticks": 3 },
+    "effects": {
+      "min_damage": 7.0,
+      "max_damage": 15.0,
+      "knockback_strength": 0.95,
+      "knockback_lift": 0.32,
+      "melee_damage_source": true
+    }
+  },
+  "mobility": {
+    "kind": "DASH",
+    "strength": 0.5
+  },
+  "damage_immunity": {
+    "on_cast": {
+      "duration_ticks": 6,
+      "damage_tag": "runrender:is_melee",
+      "knockback_strength": 1.0
+    },
+    "on_incoming_hit": {
+      "health_below": 0.3,
+      "cooldown_ticks": 100
+    }
+  },
+  "vfx": {
+    "asset": "runrender:prism_javelin"
+  }
+}

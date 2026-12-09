@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:void_orb_drop_hover_pull",
+  "max_ticks": 80,
+  "required": true,
+  "structure": "minecraft:empty"
+}

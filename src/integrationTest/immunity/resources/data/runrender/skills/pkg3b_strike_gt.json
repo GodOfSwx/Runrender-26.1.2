@@ -1,0 +1,24 @@
+{
+  "schema_version": 2,
+  "id": "runrender:pkg3b_strike_gt",
+  "display_name": "Pkg3B Strike GT",
+  "cooldown_ticks": 40,
+  "energy_cost": 20.0,
+  "passive_ids": ["runrender:berserk_exec_gt"],
+  "stage": {
+    "max_active_per_server": 64,
+    "motion": { "mode": "STRAIGHT", "speed_per_tick": 2.0, "max_range": 10.0, "hit_radius": 0.6 },
+    "detector": { "shape": "POINT_SPHERE", "radius": 0.0 },
+    "effects": { "damage": 4.0, "knockback_strength": 0.0, "knockback_lift": 0.0 },
+    "on_hit_effects": [
+      {
+        "kind": "DAMAGE",
+        "target": "TARGET",
+        "bypass_vanilla_iframes": true,
+        "when": { "has_status_tag": "curse", "role": "TARGET" },
+        "amount": 2.0
+      }
+    ]
+  },
+  "vfx": { "asset": "runrender:arcane_lance" }
+}

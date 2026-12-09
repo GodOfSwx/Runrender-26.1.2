@@ -1,0 +1,47 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:shape_3d",
+  "phases": {
+    "show": {
+      "duration": 4.0,
+      "elements": [
+        {
+          "id": "sphere_core",
+          "duration": 4.0,
+          "offset": [0.0, 1.1, 0.0],
+          "scale": [0.65, 0.65, 0.65],
+          "rotation": [0.2, { "mul": [{ "time": "ELEMENT" }, 1.2] }, 0.0],
+          "material": { "color": [0.28, 0.86, 1.0, 0.92], "blend": "ALPHA" },
+          "mesh": { "shape": "SPHERE", "shading": 0.85, "rimStrength": 0.55 }
+        },
+        {
+          "id": "torus_ring",
+          "duration": 4.0,
+          "offset": [0.0, 1.1, 0.0],
+          "scale": [1.35, 1.35, 1.35],
+          "rotation": [0.45, { "mul": [{ "time": "ELEMENT" }, -1.8] }, 0.35],
+          "material": { "color": [0.45, 0.92, 1.0, 0.72], "blend": "ADDITIVE" },
+          "mesh": { "shape": "TORUS", "shading": 0.55, "rimStrength": 1.1 }
+        },
+        {
+          "id": "cone_spire",
+          "duration": 4.0,
+          "offset": [-1.35, 0.8, 0.0],
+          "scale": [0.55, 1.1, 0.55],
+          "rotation": [0.0, { "mul": [{ "time": "ELEMENT" }, 2.0] }, 0.0],
+          "material": { "color": [1.0, 0.65, 0.25, 0.92], "blend": "ALPHA" },
+          "mesh": { "shape": "CONE", "shading": 0.88, "rimStrength": 0.4 }
+        },
+        {
+          "id": "pyramid_crystal",
+          "duration": 4.0,
+          "offset": [1.35, 0.85, 0.0],
+          "scale": [0.6, 1.05, 0.6],
+          "rotation": [0.3, { "mul": [{ "time": "ELEMENT" }, -2.2] }, 0.0],
+          "material": { "color": [0.85, 0.42, 1.0, 0.92], "blend": "ALPHA" },
+          "mesh": { "shape": "PYRAMID", "shading": 0.9, "rimStrength": 0.5 }
+        }
+      ]
+    }
+  }
+}

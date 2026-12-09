@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "display_name": "Aimcheck Beam",
+  "cooldown_ticks": 0,
+  "energy_cost": 0.0,
+  "stage": {
+    "max_active_per_caster": 1,
+    "motion": {
+      "mode": "CASTER_ATTACHED",
+      "range": 12.0,
+      "hit_radius": 0.25,
+      "launch_forward_offset": 1.45
+    },
+    "detector": { "shape": "RAY_CAPSULE" },
+    "cadence": { "mode": "PERIODIC", "duration_ticks": 260, "interval_ticks": 260 },
+    "effects": {
+      "damage": 0.0,
+      "knockback_strength": 0.0,
+      "length_param": "fixture_len"
+    }
+  },
+  "vfx": {
+    "asset": "aimcheck:beam"
+  }
+}

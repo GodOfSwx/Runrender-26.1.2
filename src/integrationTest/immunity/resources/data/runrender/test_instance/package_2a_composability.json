@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:package_2a_composability",
+  "max_ticks": 120,
+  "required": true,
+  "structure": "minecraft:empty"
+}

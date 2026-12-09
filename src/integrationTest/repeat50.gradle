@@ -1,0 +1,7 @@
+gradle.projectsEvaluated {
+    def p = gradle.rootProject
+    p.sourceSets.main.java.srcDir(p.file('src/integrationTest/immunity/java'))
+    p.sourceSets.main.resources.srcDir(p.file('src/integrationTest/immunity/resources'))
+    p.neoForge.runs.gameTestServer.gameDirectory = p.file('build/immunity-gametest')
+    p.neoForge.runs.gameTestServer.programArguments.addAll('--tests', 'runrender:final_dot', '--repeatCount', '50')
+}

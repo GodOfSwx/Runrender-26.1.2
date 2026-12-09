@@ -1,0 +1,1265 @@
+package dev.runrender.runtime.client;
+
+import dev.runrender.engine.rules.OrbitMotionMath;
+import dev.runrender.engine.rules.ThreeBeatEnvelope;
+import dev.runrender.model.CoordSpace;
+import dev.runrender.model.Orientation;
+import dev.runrender.model.SkillDefinition;
+import dev.runrender.playback.SignalPayload;
+import dev.runrender.playback.SkillSession;
+import dev.runrender.presentation.*;
+import dev.runrender.runtime.BlockSurfaceSweep;
+import dev.runrender.runtime.network.VfxPayloads;
+import dev.runrender.simulation.SpaceTransform;
+import dev.runrender.simulation.SurfaceContact;
+import dev.runrender.simulation.TerrainSample;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.*;
+
+import static dev.runrender.runtime.client.VfxGeometry.color;
+
+/** Client-side playback controller driving one Core Next SkillSession with entity/world anchoring and studio controls. */
+public final class VfxPlayback {
+    public static final double TICK_SECONDS = 1.0 / ThreeBeatEnvelope.TICKS_PER_SECOND;
+    public static final int MIN_VFX_FPS = 120;
+    public static final int SUBSTEPS_PER_TICK = MIN_VFX_FPS / (int) ThreeBeatEnvelope.TICKS_PER_SECOND;
+    public static final double SUBSTEP_SECONDS = TICK_SECONDS / SUBSTEPS_PER_TICK;
+
+    private final long id;
+    private final Identifier asset;
+    private final SkillDefinition definition;
+    private final SkillSession session;
+    private final VfxGeometry geometry;
+    private final DynamicSpace space;
+    private final WorkbenchAnchor editingAnchor;
+    private final RenderSnapshot interp = RenderSnapshot.createDefault();
+    private final RenderSnapshot[] subSnapshots = new RenderSnapshot[SUBSTEPS_PER_TICK + 1];
+    private final VolumeSlicer volumeSlicer = new VolumeSlicer();
+    private final VolumeSlicer.QuadOutput volumeQuads = new VolumeSlicer.QuadOutput(2048);
+    private final Map<String, Identifier> textureCache = new HashMap<>();
+    private final double[] particleBasis = new double[9];
+
+    private boolean looping;
+    private long serverStartTick = Long.MIN_VALUE;
+    private long serverExpiryTick = Long.MAX_VALUE;
+    private long simulatedServerTick;
+    private boolean replaySyncedInputs;
+    private boolean heldAtEnd;
+    private VfxPayloads.Control pendingBeamState;
+    private VfxPayloads.Control appliedBeamState;
+    private VfxPayloads.Control pendingWorldPosition;
+    private long worldPositionTick = Long.MIN_VALUE;
+
+    VfxPlayback(
+            long id,
+            Identifier asset,
+            SkillDefinition definition,
+            String isolatedPhase,
+            boolean loopIsolated,
+            int anchorEntityId,
+            boolean fromEyes,
+            Vec3 origin,
+            Placement placement,
+            Map<String, Double> initialParams
+    ) {
+        this.id = id;
+        this.asset = asset;
+        this.definition = definition;
+        this.geometry = new VfxGeometry(id);
+        this.looping = loopIsolated;
+        this.space = new DynamicSpace(origin, placement, anchorEntityId, fromEyes);
+        this.space.bindCurrentClientLevel();
+        this.editingAnchor = new WorkbenchAnchor(origin, space.viewFwdX, space.viewFwdZ);
+
+        boolean hasOutput = false;
+        for (SkillDefinition.PhaseSpec phase : definition.phases().values()) {
+            for (SkillDefinition.ElementSpec el : phase.elements()) {
+                if (el.visual() != null || el.emitter() != null) hasOutput = true;
+                if (el.material().texture() != null) {
+                    textureCache.computeIfAbsent(el.material().texture(), Identifier::parse);
+                }
+            }
+        }
+        if (!hasOutput) {
+            throw new IllegalArgumentException("VDF has no visual or particle output: " + asset);
+        }
+
+        this.session = SkillSession.create(definition, space);
+        if (initialParams != null) initialParams.forEach(session::setParam);
+        if (isolatedPhase != null && !isolatedPhase.isBlank()) {
+            this.session.startAtPhase(isolatedPhase, true);
+            this.session.setLoopIsolatedPhase(loopIsolated);
+        } else {
+            this.session.setAnchorHandoffListener((from, to, anchor, wx, wy, wz) -> {
+                if (this.space.anchorEntityId < 0) {
+                    this.space.anchorToWorld(wx, wy, wz);
+                }
+            });
+            this.session.start();
+        }
+        for (int i = 0; i < subSnapshots.length; i++) {
+            subSnapshots[i] = RenderSnapshot.createDefault();
+        }
+        captureInitialSubSnapshots();
+    }
+
+    public long id() { return id; }
+    public Identifier asset() { return asset; }
+    public SkillDefinition definition() { return definition; }
+    public VfxGeometry geometry() { return geometry; }
+    public boolean isEntityAnchored() { return space.anchorEntityId >= 0; }
+    public boolean isPaused() { return session.state() == SkillSession.State.PAUSED; }
+    public boolean isPhaseLocked() { return session.isPhaseLocked(); }
+    public boolean isLooping() { return looping; }
+    public String currentPhase() { return session.currentPhaseId(); }
+    public double phaseTime() { return session.phaseTime(); }
+    public double phaseDuration() { return session.phaseDuration(); }
+    double phaseTimelineDuration() { return session.phaseTimelineDuration(); }
+    public double effectTime() { return session.effectTime(); }
+    public SkillSession.State state() { return session.state(); }
+
+    public List<String> phaseIds() {
+        return List.copyOf(definition.phases().keySet());
+    }
+
+    public Map<String, SkillDefinition.ParamSpec> paramSpecs() {
+        return definition.params();
+    }
+
+    public double paramValue(String name) {
+        return session.param(name);
+    }
+
+    public double offsetX() { return space.offX; }
+    public double offsetY() { return space.offY; }
+    public double offsetZ() { return space.offZ; }
+    public double yawOffsetDeg() { return space.yawDeg; }
+
+    public void setPositionOffset(double dx, double dy, double dz) {
+        space.offX = dx;
+        space.offY = dy;
+        space.offZ = dz;
+        if (isPaused()) seekTo(session.effectTime());
+    }
+
+    public void setYawOffsetDeg(double deg) {
+        space.setYawOffsetDeg(deg);
+        if (isPaused()) seekTo(session.effectTime());
+    }
+
+    public void resetTransform() {
+        space.offX = 0.0;
+        space.offY = 0.0;
+        space.offZ = 0.0;
+        space.setYawOffsetDeg(0.0);
+        if (isPaused()) seekTo(session.effectTime());
+    }
+
+    public List<String> availableSignals() {
+        List<String> out = new ArrayList<>();
+        SkillDefinition.PhaseSpec phase = definition.phase(session.currentPhaseId());
+        for (SkillDefinition.TransitionSpec tr : phase.transitions()) {
+            if (tr.trigger() == SkillDefinition.TransitionTrigger.SIGNAL && tr.signal() != null) {
+                out.add(tr.signal());
+            }
+        }
+        return out;
+    }
+
+    public boolean tick(ClientLevel level) {
+        boolean synced = serverStartTick != Long.MIN_VALUE;
+        long gameTime = synced ? level.getGameTime() : 0L;
+        if (synced && gameTime >= serverExpiryTick) return false;
+        if (synced && session.state() == SkillSession.State.COMPLETED && !replaySyncedInputs) {
+            simulatedServerTick = Math.max(simulatedServerTick, gameTime);
+            return true;
+        }
+        space.setLevel(level);
+        space.syncWithEntity(level);
+        if (session.state() == SkillSession.State.FAILED) {
+            throw session.failure();
+        }
+        if (session.state() == SkillSession.State.PAUSED) {
+            return true;
+        }
+        if (synced) {
+            advanceSynced(gameTime);
+        } else if (session.state() == SkillSession.State.RUNNING) {
+            space.shiftTickAnchor();
+            stepOneGameTickWithSubsteps(TICK_SECONDS, space.anchorEntityId >= 0);
+        }
+        if (session.state() == SkillSession.State.FAILED) {
+            throw session.failure();
+        }
+        return synced || session.state() == SkillSession.State.RUNNING || session.state() == SkillSession.State.PAUSED;
+    }
+
+    void syncAnchor(ClientLevel level, double forwardOffset) {
+        syncAnchor(level, 0.0, 0.0, forwardOffset);
+    }
+
+    void syncAnchor(ClientLevel level, double rightOffset, double upOffset, double forwardOffset) {
+        boolean offsetChanged = space.forwardOffset != forwardOffset
+                || space.rightOffset != rightOffset
+                || space.upOffset != upOffset;
+        space.rightOffset = rightOffset;
+        space.upOffset = upOffset;
+        space.forwardOffset = forwardOffset;
+        space.syncWithEntity(level);
+        if (offsetChanged && session.tickCount() == 0 && serverStartTick == Long.MIN_VALUE) {
+            seekSessionWithSubsteps(0.0);
+        } else if (session.tickCount() == 0) {
+            space.captureBothTickAnchors();
+        }
+    }
+
+    void syncEntityPose(Vec3 origin, float yawDeg, float pitchDeg) {
+        if (space.anchorEntityId < 0 || space.handoffFrozen || space.serverPose) return;
+        Placement p = space.fromEyes
+                ? Placement.fromYawPitch(yawDeg, pitchDeg)
+                : Placement.horizontal(yawDeg);
+        space.syncLivePose(origin.x, origin.y, origin.z, p);
+    }
+
+    void useFixedEntityYaw(float yaw) {
+        space.fixedEntityYaw = yaw;
+    }
+
+    void configureOrbit(VfxPayloads.OrbitMotion orbit, Vec3 initialCenter) {
+        space.configureOrbit(orbit, initialCenter);
+    }
+
+    void extendServerExpiry(long expiresAtGameTime) {
+        this.serverExpiryTick = Math.max(this.serverExpiryTick, expiresAtGameTime);
+    }
+
+    void beginSynced(VfxPayloads.Start start, long gameTime) {
+        heldAtEnd = start.holdAtEnd();
+        if (heldAtEnd) session.holdIsolatedEnd();
+        serverStartTick = start.startGameTime();
+        serverExpiryTick = start.expiresAtGameTime();
+        simulatedServerTick = serverStartTick;
+        if (start.anchorPose() != null) {
+            if (start.anchorPose().action() == VfxPayloads.ControlAction.WORLD_POSITION) applyWorldPosition(start.anchorPose());
+            else applyBeamState(start.anchorPose());
+            space.captureBothTickAnchors();
+            seekSessionWithSubsteps(0.0);
+        }
+        for (var input : start.history()) acceptSyncedInput(input);
+        advanceSynced(gameTime);
+    }
+
+    void acceptSyncedInput(VfxPayloads.Control input) {
+        if (input.action() == VfxPayloads.ControlAction.WORLD_POSITION) {
+            if (space.orbitMotion != null) {
+                if (input.gameTime() >= worldPositionTick) {
+                    worldPositionTick = input.gameTime();
+                    space.freezeOrbitCenter(input.targetPoint());
+                }
+                return;
+            }
+            long latest = pendingWorldPosition == null ? worldPositionTick : pendingWorldPosition.gameTime();
+            if (space.serverWorldMotion && input.gameTime() >= latest) pendingWorldPosition = input;
+            return;
+        }
+        if (input.action() == VfxPayloads.ControlAction.ANCHOR_POSE || (appliedBeamState != null
+                && input.action() == VfxPayloads.ControlAction.SET_PARAM
+                && input.textArg().equals(appliedBeamState.textArg()))) {
+            long latest = pendingBeamState != null ? pendingBeamState.gameTime()
+                    : appliedBeamState == null ? Long.MIN_VALUE : appliedBeamState.gameTime();
+            if (input.gameTime() >= latest) {
+                pendingBeamState = input;
+                if (input.gameTime() <= simulatedServerTick) applyPendingBeamState(true);
+            }
+            return;
+        }
+        double elapsed = Math.max(0L, input.gameTime() - serverStartTick) * TICK_SECONDS;
+        switch (input.action()) {
+            case SIGNAL -> session.scheduleSignal(elapsed, new SignalPayload(input.textArg(), Map.of(),
+                    toCoreVector(input.targetPoint()), toCoreVector(input.worldForward())));
+            case SET_PARAM -> session.scheduleParam(elapsed, input.textArg(), input.numericArg());
+            case REDIRECT -> session.scheduleAnchor(elapsed + input.numericArg() * TICK_SECONDS,
+                    toCoreVector(input.targetPoint()), toCoreVector(input.worldForward()));
+            case STOP, ANCHOR_POSE, WORLD_POSITION, EXTEND -> throw new IllegalArgumentException("Unexpected timed VFX input");
+        }
+        boolean atTickStart = input.action() != VfxPayloads.ControlAction.REDIRECT || input.numericArg() == 0;
+        if (input.gameTime() < simulatedServerTick || input.gameTime() == simulatedServerTick && atTickStart) {
+            replaySyncedInputs = true;
+        }
+    }
+
+    private static dev.runrender.model.Vec3 toCoreVector(Vec3 point) {
+        return point == null ? null : new dev.runrender.model.Vec3(point.x, point.y, point.z);
+    }
+
+    private static final int MAX_CATCHUP_TICKS = 4;
+
+    void advanceSynced(long gameTime) {
+        if (gameTime < serverStartTick) return;
+        if (pendingBeamState != null && pendingBeamState.gameTime() <= gameTime) {
+            applyPendingBeamState(gameTime <= simulatedServerTick);
+        }
+        long targetTick = Math.max(simulatedServerTick, gameTime);
+        if (pendingWorldPosition != null && pendingWorldPosition.gameTime() <= targetTick
+                && (targetTick > simulatedServerTick || replaySyncedInputs)) {
+            applyWorldPosition(pendingWorldPosition);
+            pendingWorldPosition = null;
+        }
+        long lagTicks = targetTick - simulatedServerTick;
+        if ((replaySyncedInputs || lagTicks > MAX_CATCHUP_TICKS) && !heldAtEnd) {
+            space.orbitTickOffset = Math.max(0L, targetTick - serverStartTick - 1L);
+            seekSessionWithSubsteps((targetTick - serverStartTick) * TICK_SECONDS);
+            replaySyncedInputs = false;
+        } else {
+            if (replaySyncedInputs) {
+                seekSessionWithSubsteps(0.0);
+                simulatedServerTick = serverStartTick;
+                replaySyncedInputs = false;
+            }
+            for (long tick = simulatedServerTick; tick < targetTick && session.state() == SkillSession.State.RUNNING; tick++) {
+                space.orbitTickOffset = Math.max(0L, tick - serverStartTick);
+                space.shiftTickAnchor();
+                if (heldAtEnd && session.phaseTime() >= session.phaseDuration()) {
+                    stepOneGameTickWithSubsteps((targetTick - tick) * TICK_SECONDS, false);
+                    break;
+                }
+                stepOneGameTickWithSubsteps(TICK_SECONDS,
+                        space.anchorEntityId >= 0 || space.serverWorldMotion || space.orbitMotion != null);
+            }
+        }
+        simulatedServerTick = targetTick;
+    }
+
+    private void applyWorldPosition(VfxPayloads.Control move) {
+        worldPositionTick = move.gameTime();
+        space.useWorldPosition(move.targetPoint());
+    }
+
+    private void applyPendingBeamState(boolean alreadySimulated) {
+        boolean hadServerPose = space.serverPose;
+        applyBeamState(pendingBeamState);
+        pendingBeamState = null;
+        if (alreadySimulated || hadServerPose != space.serverPose) {
+            // Match the anchor baseline to the refreshed geometry for every render fraction.
+            space.captureBothTickAnchors();
+            session.refreshSnapshot();
+            captureInitialSubSnapshots();
+        }
+    }
+
+    private void applyBeamState(VfxPayloads.Control pose) {
+        appliedBeamState = pose;
+        if (pose.action() == VfxPayloads.ControlAction.ANCHOR_POSE) {
+            space.useServerPose(pose.targetPoint(), Placement.facing(pose.worldForward()));
+        } else if (space.serverPose) {
+            space.serverPose = false;
+            space.syncWithEntity(space.terrainLevel);
+        }
+        session.setSyncedParam(pose.textArg(), pose.numericArg());
+    }
+
+    public void setPaused(boolean paused) {
+        session.setPaused(paused);
+    }
+
+    public void stepTicks(int delta) {
+        if (delta == 0) return;
+        boolean wasPaused = isPaused();
+        if (delta > 0) {
+            if (wasPaused) session.setPaused(false);
+            for (int i = 0; i < delta && session.state() == SkillSession.State.RUNNING; i++) {
+                stepOneGameTickWithSubsteps(TICK_SECONDS, false);
+            }
+            if (wasPaused) session.setPaused(true);
+        } else {
+            double target = Math.max(0.0, session.effectTime() + delta * TICK_SECONDS);
+            seekSessionWithSubsteps(target);
+            session.setLoopIsolatedPhase(looping);
+            if (wasPaused) session.setPaused(true);
+        }
+    }
+
+    public Vec3 worldAnchorPosition() {
+        return new Vec3(anchorWorldX(), anchorWorldY(), anchorWorldZ());
+    }
+
+    double anchorWorldX() { return space.ox + space.worldOffX(); }
+    double anchorWorldY() { return space.oy + space.worldOffY(); }
+    double anchorWorldZ() { return space.oz + space.worldOffZ(); }
+
+    WorkbenchAnchor editingAnchor() {
+        return editingAnchor;
+    }
+
+    public boolean isFromEyes() {
+        return space.fromEyes;
+    }
+
+    public void stepOneTick() {
+        stepTicks(1);
+    }
+
+    public void restart() {
+        if (session.isPhaseLocked()) {
+            session.startAtPhase(session.currentPhaseId(), true);
+            session.setLoopIsolatedPhase(looping);
+        } else {
+            session.start();
+        }
+        captureInitialSubSnapshots();
+    }
+
+    public void isolatePhase(String phaseId, boolean lock, boolean loop) {
+        if (!definition.phases().containsKey(phaseId)) return;
+        this.looping = loop;
+        session.startAtPhase(phaseId, lock);
+        session.setLoopIsolatedPhase(loop);
+        captureInitialSubSnapshots();
+    }
+
+    public void setLooping(boolean loop) {
+        this.looping = loop;
+        session.setLoopIsolatedPhase(loop);
+    }
+
+    public void seekTo(double seconds) {
+        boolean wasPaused = isPaused();
+        seekSessionWithSubsteps(Math.max(0.0, seconds));
+        session.setLoopIsolatedPhase(looping);
+        if (wasPaused) session.setPaused(true);
+    }
+
+    void scrubPhase(double fraction) {
+        seekTo(session.effectTimeAtPhaseFraction(fraction));
+    }
+
+    VfxPlayback reloadedPreview(SkillDefinition edited) {
+        Vec3 origin = space.initialOrigin;
+        Placement placement = space.initialPlacement;
+        if (isEntityAnchored() && !space.handoffFrozen) {
+            origin = new Vec3(space.ox, space.oy, space.oz);
+            placement = space.currentPlacement();
+        }
+        var updated = new VfxPlayback(id, asset, edited, null, looping, space.anchorEntityId, space.fromEyes,
+                origin, placement, Map.of());
+        updated.setPositionOffset(offsetX(), offsetY(), offsetZ());
+        updated.setYawOffsetDeg(yawOffsetDeg());
+        updated.space.setLevel(space.terrainLevel);
+        if (!updated.session.restorePreviewFrom(session, SUBSTEP_SECONDS)) return null;
+        updated.captureInitialSubSnapshots();
+        return updated;
+    }
+
+    public void setParam(String name, double value) {
+        session.setParam(name, value);
+    }
+
+    public boolean signal(String signalName) {
+        return session.signal(SignalPayload.of(signalName));
+    }
+
+    public void stop() {
+        session.stop();
+    }
+
+    boolean isRenderable() {
+        return session.state() == SkillSession.State.RUNNING || session.state() == SkillSession.State.PAUSED;
+    }
+
+    private void captureInitialSubSnapshots() {
+        var curr = session.currentSnapshot();
+        for (RenderSnapshot snap : subSnapshots) {
+            snap.copyFrom(curr);
+        }
+    }
+
+    private void stepOneGameTickWithSubsteps(double tickDuration, boolean syncSubstepPose) {
+        if (tickDuration <= 0.0) return;
+        subSnapshots[0].copyFrom(subSnapshots[SUBSTEPS_PER_TICK]);
+        double baseSubDt = tickDuration / SUBSTEPS_PER_TICK;
+        for (int s = 0; s < SUBSTEPS_PER_TICK; s++) {
+            double subDt = (s == SUBSTEPS_PER_TICK - 1)
+                    ? Math.max(0.0, tickDuration - baseSubDt * (SUBSTEPS_PER_TICK - 1))
+                    : baseSubDt;
+            if (syncSubstepPose) {
+                if (space.orbitMotion != null) {
+                    space.applyOrbitSubstep((space.orbitTickOffset + (s + 1.0) / SUBSTEPS_PER_TICK) * TICK_SECONDS);
+                } else {
+                    space.applySubstepFraction((double) (s + 1) / SUBSTEPS_PER_TICK);
+                }
+            }
+            if (session.state() == SkillSession.State.RUNNING) {
+                session.tick(subDt);
+            }
+            subSnapshots[s + 1].copyFrom(session.currentSnapshot());
+        }
+    }
+
+    private void seekSessionWithSubsteps(double targetSeconds) {
+        if (targetSeconds < TICK_SECONDS) {
+            if (space.orbitMotion != null) {
+                space.applyOrbitSubstep(targetSeconds);
+                space.captureBothTickAnchors();
+            }
+            session.seekTo(targetSeconds, SUBSTEP_SECONDS);
+            captureInitialSubSnapshots();
+            return;
+        }
+        double prefix = targetSeconds - TICK_SECONDS;
+        if (space.orbitMotion != null) {
+            space.applyOrbitSubstep(prefix);
+            space.captureBothTickAnchors();
+        }
+        session.seekTo(prefix, SUBSTEP_SECONDS);
+        subSnapshots[SUBSTEPS_PER_TICK].copyFrom(session.currentSnapshot());
+        stepOneGameTickWithSubsteps(TICK_SECONDS, space.orbitMotion != null);
+    }
+
+    VfxGeometry extract(CameraRenderState state, float fraction) {
+        return extract(state, fraction, GpuMeshCache.isGpuAvailable());
+    }
+
+    VfxGeometry extract(CameraRenderState state, float fraction, boolean useGpuMeshes) {
+        geometry.begin(state);
+        if (isRenderable() && (appliedBeamState == null || appliedBeamState.numericArg() > 0.0)) {
+            float alpha = session.state() == SkillSession.State.PAUSED ? 1.0F : Math.clamp(fraction, 0.0F, 1.0F);
+            float scaled = alpha * SUBSTEPS_PER_TICK;
+            int subIdx = Math.min(SUBSTEPS_PER_TICK - 1, (int) scaled);
+            double subAlpha = Math.clamp(scaled - subIdx, 0.0, 1.0);
+            session.sampleBetween(subSnapshots[subIdx], subSnapshots[subIdx + 1], subAlpha, interp);
+            if (session.state() != SkillSession.State.PAUSED) {
+                space.applySubTickEntityPose(interp, alpha, fraction);
+            }
+            submitElements(interp.elements(), useGpuMeshes);
+            submitRibbons(interp.ribbons());
+            submitArcs(interp.arcs());
+            submitParticles(interp.particles(), useGpuMeshes);
+            submitTrails(interp.trails());
+            submitVolumes(state, interp.volumes());
+        }
+        return geometry;
+    }
+
+    private void submitElements(FrameBuffer fb, boolean useGpuMeshes) {
+        int n = fb.count();
+        for (int i = 0; i < n; i++) {
+            if (!fb.active(i)) continue;
+            byte kind = fb.visualKind(i);
+            if (kind == FrameBuffer.KIND_RADIAL_CAMERA || kind == FrameBuffer.KIND_RADIAL_ELEMENT) {
+                double diameter = fb.geomWidth(i);
+                geometry.radial(fb.x(i), fb.y(i), fb.z(i), diameter * fb.scaleX(i), diameter * fb.scaleY(i),
+                        fb.geomHeight(i) / diameter, kind == FrameBuffer.KIND_RADIAL_ELEMENT ? fb.rawBasis() : null,
+                        i * 9, color(fb.a(i), fb.r(i), fb.g(i), fb.b(i)), fb.additive(i));
+                continue;
+            }
+            if (kind == FrameBuffer.KIND_MESH) {
+                var meshId = texId(fb.meshResource(i));
+                if (meshId == null) continue;
+                Minecraft game = Minecraft.getInstance();
+                ResourceManager rm = game != null ? game.getResourceManager() : null;
+                ObjMesh objMesh = ObjMeshCache.resolve(rm, meshId, fb.axialBeam(i));
+                if (objMesh.quadCount() == 0) continue;
+                var texture = texId(fb.texture(i));
+                if (texture == null && objMesh.defaultTextureMap() != null) {
+                    texture = ObjMeshCache.resolveDefaultTexture(rm, meshId, objMesh.defaultTextureMap());
+                }
+                int argb = color(fb.a(i), fb.r(i), fb.g(i), fb.b(i));
+                double ageSec = fb.age(i);
+                float scrollU = (float) (fb.meshScrollU(i) * ageSec);
+                float scrollV = (float) (fb.meshScrollV(i) * ageSec);
+                if (useGpuMeshes && objMesh.triangleCount() > 0) {
+                    geometry.gpuMesh(objMesh, texture, fb.x(i), fb.y(i), fb.z(i),
+                            fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i),
+                            fb.rawBasis(), i * 9, argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i),
+                            scrollU, scrollV, 1f, 1f);
+                } else {
+                    var batch = geometry.meshBatch(texture, fb.additive(i));
+                    geometry.mesh(batch, objMesh, fb.x(i), fb.y(i), fb.z(i),
+                            fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i),
+                            fb.rawBasis(), i * 9, argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i),
+                            scrollU, scrollV);
+                }
+                continue;
+            }
+            if (kind == FrameBuffer.KIND_DISTORTION) {
+                geometry.distortion(fb.x(i), fb.y(i), fb.z(i),
+                        fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i),
+                        fb.rawBasis(), i * 9,
+                        color(fb.a(i), fb.r(i), fb.g(i), fb.b(i)),
+                        fb.geomWidth(i), fb.geomHeight(i),
+                        fb.meshScrollV(i), fb.meshScrollU(i),
+                        (int) Math.round(fb.spinAngle(i)), fb.axialBeam(i),
+                        fb.age(i), fb.duration(i));
+                continue;
+            }
+            if (kind != FrameBuffer.KIND_BILLBOARD && kind != FrameBuffer.KIND_PLANE) continue;
+            var texture = texId(fb.texture(i));
+            var batch = geometry.batch(texture, fb.additive(i));
+            int argb = color(fb.a(i), fb.r(i), fb.g(i), fb.b(i));
+            double width = fb.geomWidth(i) * fb.scaleX(i);
+            double height = fb.geomHeight(i) * fb.scaleY(i);
+
+            if (kind == FrameBuffer.KIND_PLANE) {
+                geometry.plane(batch, fb.x(i), fb.y(i), fb.z(i), width, height, fb.rawBasis(), i * 9, argb);
+            } else if (fb.axialBeam(i)) {
+                if (texture == null) {
+                    geometry.beam(geometry.capsuleBatch(fb.additive(i)), fb.x(i), fb.y(i), fb.z(i),
+                            fb.basisAt(i, 6), fb.basisAt(i, 7), fb.basisAt(i, 8),
+                            width, height, argb);
+                } else {
+                    geometry.beginStrip();
+                    geometry.stripPoint(fb.x(i), fb.y(i), fb.z(i), width, argb);
+                    geometry.stripPoint(
+                            fb.x(i) + fb.basisAt(i, 6) * height,
+                            fb.y(i) + fb.basisAt(i, 7) * height,
+                            fb.z(i) + fb.basisAt(i, 8) * height,
+                            width, argb);
+                    geometry.beamQuads += geometry.finishStrip(batch);
+                }
+            } else if (geometry.billboard(batch, fb.x(i), fb.y(i), fb.z(i), width, height, fb.spinAngle(i), argb)) {
+                geometry.billboards++;
+            }
+        }
+    }
+
+    private void submitRibbons(RibbonBuffer rb) {
+        int strips = rb.stripCount();
+        for (int s = 0; s < strips; s++) {
+            int len = rb.stripLength(s);
+            if (len < 2) continue;
+            int start = rb.stripStart(s);
+            var tex = texId(rb.texture(s));
+            var batch = geometry.batch(tex, rb.additive(s));
+            byte facing = rb.facingMode(s);
+            geometry.beginStrip(rb.tileLength(s));
+            for (int k = 0; k < len; k++) {
+                int p = start + k;
+                geometry.stripPoint(rb.x(p), rb.y(p), rb.z(p), rb.width(p),
+                        color(rb.a(p), rb.r(p), rb.g(p), rb.b(p)),
+                        rb.nx(p), rb.ny(p), rb.nz(p), rb.dist(p));
+            }
+            if (facing == RibbonBuffer.FACING_TUBE) {
+                geometry.ribbonQuads += geometry.finishTubeStrip(batch, rb.tubeSides(s));
+            } else if (facing == RibbonBuffer.FACING_SURFACE) {
+                geometry.ribbonQuads += (tex == null && rb.additive(s))
+                        ? geometry.finishSurfaceGlowStrip(batch, 0.34)
+                        : geometry.finishSurfaceStrip(batch);
+            } else {
+                geometry.ribbonQuads += (tex == null && rb.additive(s))
+                        ? geometry.finishGlowStrip(batch, 0.34)
+                        : geometry.finishStrip(batch);
+            }
+        }
+    }
+
+    private void submitArcs(ArcBuffer ab) {
+        int strips = ab.stripCount();
+        for (int s = 0; s < strips; s++) {
+            int len = ab.nodeCount(s);
+            if (len < 2) continue;
+            int start = ab.nodeStart(s);
+            var texture = texId(ab.texture(s));
+            var batch = geometry.batch(texture, ab.additive(s));
+            geometry.beginStrip();
+            for (int k = 0; k < len; k++) {
+                int p = start + k;
+                geometry.stripPoint(ab.x(p), ab.y(p), ab.z(p), ab.width(p),
+                        color(ab.a(p), ab.r(p), ab.g(p), ab.b(p)));
+            }
+            geometry.arcQuads += texture == null
+                    ? geometry.finishGlowStrip(batch, ab.coreRatio(s))
+                    : geometry.finishStrip(batch);
+        }
+    }
+
+    private void submitParticles(ParticleBuffer pb, boolean useGpuMeshes) {
+        int count = pb.count();
+        Minecraft game = null;
+        ResourceManager rm = null;
+        for (int i = 0; i < count; i++) {
+            int argb = color(pb.a(i), pb.r(i), pb.g(i), pb.b(i));
+            float sz = pb.size(i);
+            String meshRaw = pb.meshResource(i);
+            if (meshRaw != null) {
+                if (game == null) {
+                    game = Minecraft.getInstance();
+                    rm = game != null ? game.getResourceManager() : null;
+                }
+                var meshId = texId(meshRaw);
+                if (meshId == null) continue;
+                ObjMesh objMesh = ObjMeshCache.resolve(rm, meshId, pb.meshFlipV(i));
+                if (objMesh.quadCount() == 0) continue;
+                var tex = texId(pb.texture(i));
+                if (tex == null && objMesh.defaultTextureMap() != null) {
+                    tex = ObjMeshCache.resolveDefaultTexture(rm, meshId, objMesh.defaultTextureMap());
+                }
+                if (pb.orientMode(i) == ParticleBuffer.ORIENT_VELOCITY) {
+                    int basisOffset = i * 9;
+                    float[] renderBasis = pb.rawBasis();
+                    for (int element = 0; element < 9; element++) {
+                        particleBasis[element] = renderBasis[basisOffset + element];
+                    }
+                } else {
+                    Orientation.setIdentity(particleBasis, 0);
+                    Orientation.rotateEuler(particleBasis, 0, pb.rotX(i), pb.rotY(i), pb.rotZ(i));
+                }
+                float u0 = pb.u0(i), v0 = pb.v0(i);
+                float du = pb.u1(i) - u0, dv = pb.v1(i) - v0;
+                boolean additive = pb.additive(i);
+                if (useGpuMeshes && objMesh.triangleCount() > 0) {
+                    geometry.gpuMesh(objMesh, tex, pb.x(i), pb.y(i), pb.z(i), sz, sz, sz, particleBasis, 0,
+                            argb, pb.meshShading(i), pb.meshRim(i), additive, u0, v0, du, dv);
+                } else {
+                    geometry.mesh(geometry.meshBatch(tex, additive), objMesh,
+                            pb.x(i), pb.y(i), pb.z(i), sz, sz, sz, particleBasis, 0,
+                            argb, pb.meshShading(i), pb.meshRim(i), additive, u0, v0, du, dv);
+                }
+                geometry.particles++;
+                continue;
+            }
+            var tex = texId(pb.texture(i));
+            if (tex == null) {
+                if (sz > 0 && net.minecraft.util.ARGB.alpha(argb) > 0) {
+                    geometry.radial(pb.x(i), pb.y(i), pb.z(i), sz, sz, 0.0, null, 0, argb, pb.additive(i));
+                    geometry.particles++;
+                }
+            } else if (geometry.billboard(geometry.batch(tex, pb.additive(i)), pb.x(i), pb.y(i), pb.z(i),
+                    sz, sz, pb.rotZ(i), argb, pb.u0(i), pb.v0(i), pb.u1(i), pb.v1(i))) {
+                geometry.particles++;
+            }
+        }
+    }
+
+    private void submitTrails(TrailBuffer tb) {
+        int strips = tb.stripCount();
+        for (int s = 0; s < strips; s++) {
+            int len = tb.stripLength(s);
+            if (len < 2) continue;
+            int start = tb.stripStart(s);
+            var tex = texId(tb.stripTexture(s));
+            var batch = geometry.batch(tex, tb.stripAdditive(s));
+            geometry.beginStrip();
+            for (int k = 0; k < len; k++) {
+                int p = start + k;
+                geometry.stripPoint(tb.x(p), tb.y(p), tb.z(p), tb.width(p),
+                        color(tb.a(p), tb.r(p), tb.g(p), tb.b(p)));
+            }
+            geometry.particleTrailQuads += (tex == null && tb.stripAdditive(s))
+                    ? geometry.finishGlowStrip(batch, 0.34)
+                    : geometry.finishStrip(batch);
+        }
+    }
+
+    private void submitVolumes(CameraRenderState state, VolumeBuffer vb) {
+        if (vb.count() == 0) return;
+        volumeSlicer.sliceInto(vb, state.pos.x, state.pos.y, state.pos.z, volumeQuads);
+        int qCount = volumeQuads.quadCount();
+        if (qCount == 0) return;
+
+        var smokeBatch = geometry.batch(null);
+        for (int q = 0; q < qCount; q++) {
+            int v = q * 4;
+            int c0 = color(volumeQuads.va(v),     volumeQuads.vr(v),     volumeQuads.vg(v),     volumeQuads.vb(v));
+            int c1 = color(volumeQuads.va(v + 1), volumeQuads.vr(v + 1), volumeQuads.vg(v + 1), volumeQuads.vb(v + 1));
+            int c2 = color(volumeQuads.va(v + 2), volumeQuads.vr(v + 2), volumeQuads.vg(v + 2), volumeQuads.vb(v + 2));
+            int c3 = color(volumeQuads.va(v + 3), volumeQuads.vr(v + 3), volumeQuads.vg(v + 3), volumeQuads.vb(v + 3));
+            geometry.volumeQuad(smokeBatch,
+                    volumeQuads.vx(v),     volumeQuads.vy(v),     volumeQuads.vz(v),     c0,
+                    volumeQuads.vx(v + 1), volumeQuads.vy(v + 1), volumeQuads.vz(v + 1), c1,
+                    volumeQuads.vx(v + 2), volumeQuads.vy(v + 2), volumeQuads.vz(v + 2), c2,
+                    volumeQuads.vx(v + 3), volumeQuads.vy(v + 3), volumeQuads.vz(v + 3), c3);
+        }
+    }
+
+    private Identifier texId(String raw) {
+        return raw == null ? null : textureCache.computeIfAbsent(raw, Identifier::parse);
+    }
+
+    public record Placement(Vec3 right, Vec3 up, Vec3 forward) {
+        public static Placement facing(Vec3 look) {
+            Vec3 fwd = look.lengthSqr() < 1e-8 ? new Vec3(0, 0, 1) : look.normalize();
+            Vec3 r = new Vec3(fwd.z, 0, -fwd.x).normalize();
+            if (r.lengthSqr() == 0) r = new Vec3(1, 0, 0);
+            return new Placement(r, fwd.cross(r), fwd);
+        }
+
+        public static Placement horizontal(float yawDeg) {
+            return fromYawPitch(yawDeg, 0.0f);
+        }
+
+        public static Placement fromYawPitch(float yawDeg, float pitchDeg) {
+            double yaw = Math.toRadians(yawDeg);
+            double pitch = Math.toRadians(pitchDeg);
+            double cp = Math.cos(pitch);
+            Vec3 look = new Vec3(-Math.sin(yaw) * cp, -Math.sin(pitch), Math.cos(yaw) * cp);
+            Vec3 right = new Vec3(Math.cos(yaw), 0, Math.sin(yaw));
+            return new Placement(right, look.cross(right), look);
+        }
+    }
+
+    static final class DynamicSpace implements SpaceTransform {
+        final Vec3 initialOrigin;
+        final Placement initialPlacement;
+        final int anchorEntityId;
+        final boolean fromEyes;
+        private final LevelTerrainSampler terrainSampler = new LevelTerrainSampler();
+        private ClientLevel terrainLevel;
+        double ox, oy, oz;
+        double rightOffset, upOffset, forwardOffset;
+        double offX, offY, offZ;
+        double yawDeg, cosYaw = 1.0, sinYaw = 0.0;
+        double viewRightX = -1.0, viewRightZ = 0.0, viewFwdX = 0.0, viewFwdZ = 1.0;
+        private double rightX, rightY, rightZ, upX, upY, upZ, fwdX, fwdY, fwdZ;
+        private boolean hasLivePose;
+        private double liveOx, liveOy, liveOz;
+        private Vec3 liveRight, liveUp, liveForward;
+        private boolean handoffFrozen;
+        private boolean serverPose;
+        private boolean serverWorldMotion;
+        private VfxPayloads.OrbitMotion orbitMotion;
+        private boolean orbitFrozenCenter;
+        private double orbitCenterX, orbitCenterY, orbitCenterZ;
+        private long orbitTickOffset;
+        private final double[] orbitPoseScratch = new double[6];
+        private static final double[] IDENTITY_BASIS = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        private float fixedEntityYaw = Float.NaN;
+        private boolean hasTickHistory;
+        private double prevRawOx, prevRawOy, prevRawOz;
+        private double currRawOx, currRawOy, currRawOz;
+        private double prevTickOx, prevTickOy, prevTickOz;
+        private double currTickOx, currTickOy, currTickOz;
+        private final double[] prevRawBasis = new double[9];
+        private final double[] currRawBasis = new double[9];
+        private final double[] subRawBasis = new double[9];
+        private final double[] prevTickBasis = new double[9];
+        private final double[] currTickBasis = new double[9];
+        private final double[] interpTickBasis = new double[9];
+        private final double[] liveBasis = new double[9];
+        private final double[] deltaRot = new double[9];
+        private final double[] qTmpA = new double[4];
+        private final double[] qTmpB = new double[4];
+
+        DynamicSpace(Vec3 origin, Placement p, int anchorEntityId, boolean fromEyes) {
+            this.initialOrigin = origin;
+            this.initialPlacement = p;
+            this.ox = origin.x;
+            this.oy = origin.y;
+            this.oz = origin.z;
+            setBasisVectors(p.right, p.up, p.forward);
+            this.anchorEntityId = anchorEntityId;
+            this.fromEyes = fromEyes;
+            syncHorizontalView();
+            captureBothTickAnchors();
+        }
+
+        private void setBasisVectors(Vec3 r, Vec3 u, Vec3 f) {
+            this.rightX = r.x; this.rightY = r.y; this.rightZ = r.z;
+            this.upX = u.x;    this.upY = u.y;    this.upZ = u.z;
+            this.fwdX = f.x;   this.fwdY = f.y;   this.fwdZ = f.z;
+        }
+
+        Placement currentPlacement() {
+            return new Placement(
+                    new Vec3(rightX, rightY, rightZ),
+                    new Vec3(upX, upY, upZ),
+                    new Vec3(fwdX, fwdY, fwdZ));
+        }
+
+        void syncHorizontalView() {
+            this.viewFwdX = -rightZ;
+            this.viewFwdZ = rightX;
+            this.viewRightX = -rightX;
+            this.viewRightZ = -rightZ;
+        }
+
+        double worldOffX() { return viewRightX * offX + viewFwdX * offZ; }
+        double worldOffY() { return offY; }
+        double worldOffZ() { return viewRightZ * offX + viewFwdZ * offZ; }
+
+        void setYawOffsetDeg(double deg) {
+            this.yawDeg = deg;
+            double rad = Math.toRadians(deg);
+            this.cosYaw = Math.cos(rad);
+            this.sinYaw = Math.sin(rad);
+        }
+
+        void setOrigin(double x, double y, double z) {
+            this.ox = x;
+            this.oy = y;
+            this.oz = z;
+        }
+
+        void resetOrigin() {
+            this.ox = initialOrigin.x;
+            this.oy = initialOrigin.y;
+            this.oz = initialOrigin.z;
+        }
+
+        @Override
+        public void anchorToWorld(double x, double y, double z) {
+            setOrigin(x - worldOffX(), y - worldOffY(), z - worldOffZ());
+            handoffFrozen = true;
+        }
+
+        @Override
+        public void anchorToWorld(double x, double y, double z, dev.runrender.model.Vec3 worldForward) {
+            if (worldForward != null) {
+                Placement facing = Placement.facing(new Vec3(worldForward.x(), worldForward.y(), worldForward.z()));
+                setBasisVectors(facing.right(), facing.up(), facing.forward());
+                syncHorizontalView();
+            }
+            anchorToWorld(x, y, z);
+        }
+
+        @Override
+        public void resetForReplay() {
+            if (hasLivePose) {
+                this.ox = liveOx;
+                this.oy = liveOy;
+                this.oz = liveOz;
+                setBasisVectors(liveRight, liveUp, liveForward);
+            } else {
+                resetOrigin();
+                this.ox += forwardOffset * initialPlacement.forward.x;
+                this.oy += forwardOffset * initialPlacement.forward.y;
+                this.oz += forwardOffset * initialPlacement.forward.z;
+                setBasisVectors(initialPlacement.right, initialPlacement.up, initialPlacement.forward);
+            }
+            syncHorizontalView();
+            handoffFrozen = false;
+            captureBothTickAnchors();
+        }
+
+        void setLevel(ClientLevel level) {
+            if (level != null) this.terrainLevel = level;
+        }
+
+        void bindCurrentClientLevel() {
+            try {
+                Minecraft mc = Minecraft.getInstance();
+                if (mc != null && mc.level != null) this.terrainLevel = mc.level;
+            } catch (RuntimeException ignored) {
+                // Safe no-op in headless unit tests.
+            }
+        }
+
+        @Override
+        public boolean sampleTerrain(double worldX, double refY, double worldZ,
+                                     double stepUp, double maxDrop, TerrainSample out) {
+            return terrainSampler.sampleMinecraft(terrainLevel, worldX, refY, worldZ, stepUp, maxDrop, out);
+        }
+
+        @Override
+        public boolean sweepBlocks(double x, double y, double z, double endX, double endY, double endZ,
+                                   SurfaceContact out) {
+            return BlockSurfaceSweep.current().sweep(terrainLevel, x, y, z, endX, endY, endZ, out);
+        }
+
+        void configureOrbit(VfxPayloads.OrbitMotion orbit, Vec3 initialCenter) {
+            this.orbitMotion = orbit;
+            this.orbitFrozenCenter = anchorEntityId < 0;
+            this.orbitCenterX = initialCenter.x;
+            this.orbitCenterY = initialCenter.y;
+            this.orbitCenterZ = initialCenter.z;
+            applyOrbitSubstep(0.0);
+        }
+
+        void freezeOrbitCenter(Vec3 frozenCenter) {
+            this.orbitFrozenCenter = true;
+            this.orbitCenterX = frozenCenter.x;
+            this.orbitCenterY = frozenCenter.y;
+            this.orbitCenterZ = frozenCenter.z;
+        }
+
+        void applyOrbitSubstep(double elapsedSeconds) {
+            if (orbitMotion == null) return;
+            if (!orbitFrozenCenter && anchorEntityId >= 0 && terrainLevel != null) {
+                Entity target = terrainLevel.getEntity(anchorEntityId);
+                if (target != null) {
+                    orbitCenterX = target.getX();
+                    orbitCenterY = target.getY();
+                    orbitCenterZ = target.getZ();
+                }
+            }
+            OrbitMotionMath.computePose(
+                    orbitCenterX, orbitCenterY, orbitCenterZ,
+                    orbitMotion.baseAngleDeg(),
+                    orbitMotion.startRadius(), orbitMotion.endRadius(),
+                    orbitMotion.angularSpeedDegPerSec(), orbitMotion.heightOffset(),
+                    elapsedSeconds, orbitMotion.durationSeconds(), orbitPoseScratch);
+            this.ox = orbitPoseScratch[0];
+            this.oy = orbitPoseScratch[1];
+            this.oz = orbitPoseScratch[2];
+            double tanX = orbitPoseScratch[3], tanZ = orbitPoseScratch[5];
+            float tanYaw = (float) OrbitMotionMath.baseYawDegFromDir(tanX, tanZ);
+            Placement p = Placement.horizontal(tanYaw);
+            setBasisVectors(p.right, p.up, p.forward);
+            this.liveOx = this.ox;
+            this.liveOy = this.oy;
+            this.liveOz = this.oz;
+            this.liveRight = p.right;
+            this.liveUp = p.up;
+            this.liveForward = p.forward;
+            this.hasLivePose = true;
+            syncHorizontalView();
+        }
+
+        void syncWithEntity(ClientLevel level) {
+            if (orbitMotion != null) {
+                if (level != null) this.terrainLevel = level;
+                applyOrbitSubstep(0.0);
+                return;
+            }
+            if (anchorEntityId < 0 || level == null || handoffFrozen || serverPose) return;
+            Entity target = level.getEntity(anchorEntityId);
+            if (target == null) return;
+            Placement p = fromEyes
+                    ? Placement.fromYawPitch(target.getYRot(), target.getXRot())
+                    : Placement.horizontal(Float.isNaN(fixedEntityYaw) ? target.getYRot() : fixedEntityYaw);
+            syncLivePose(target.getX(), fromEyes ? target.getEyeY() : target.getY(), target.getZ(), p);
+        }
+
+        void useServerPose(Vec3 origin, Placement placement) {
+            serverPose = true;
+            handoffFrozen = false;
+            syncLivePose(origin.x, origin.y, origin.z, placement);
+        }
+
+        void useWorldPosition(Vec3 origin) {
+            serverWorldMotion = true;
+            if (!handoffFrozen) syncLivePose(origin.x, origin.y, origin.z, initialPlacement);
+        }
+
+        void syncLivePose(double x, double y, double z, Placement p) {
+            if (handoffFrozen) return;
+            setBasisVectors(p.right, p.up, p.forward);
+            double fOff = serverPose ? 0.0 : forwardOffset;
+            double rOff = serverPose ? 0.0 : rightOffset;
+            double uOff = serverPose ? 0.0 : upOffset;
+            this.ox = x + fOff * fwdX + uOff * upX + rOff * (-rightX);
+            this.oy = y + fOff * fwdY + uOff * upY + rOff * (-rightY);
+            this.oz = z + fOff * fwdZ + uOff * upZ + rOff * (-rightZ);
+            this.liveOx = this.ox;
+            this.liveOy = this.oy;
+            this.liveOz = this.oz;
+            this.liveRight = p.right;
+            this.liveUp = p.up;
+            this.liveForward = p.forward;
+            this.hasLivePose = true;
+            syncHorizontalView();
+        }
+
+        void captureBothTickAnchors() {
+            currRawOx = ox;
+            currRawOy = oy;
+            currRawOz = oz;
+            writeRawBasis(currRawBasis);
+            prevRawOx = currRawOx;
+            prevRawOy = currRawOy;
+            prevRawOz = currRawOz;
+            System.arraycopy(currRawBasis, 0, prevRawBasis, 0, 9);
+
+            currTickOx = ox + worldOffX();
+            currTickOy = oy + worldOffY();
+            currTickOz = oz + worldOffZ();
+            writeCombinedBasis(rightX, rightY, rightZ, upX, upY, upZ, fwdX, fwdY, fwdZ, currTickBasis);
+            prevTickOx = currTickOx;
+            prevTickOy = currTickOy;
+            prevTickOz = currTickOz;
+            System.arraycopy(currTickBasis, 0, prevTickBasis, 0, 9);
+            hasTickHistory = true;
+        }
+
+        void shiftTickAnchor() {
+            if (!hasTickHistory) {
+                captureBothTickAnchors();
+                return;
+            }
+            prevRawOx = currRawOx;
+            prevRawOy = currRawOy;
+            prevRawOz = currRawOz;
+            System.arraycopy(currRawBasis, 0, prevRawBasis, 0, 9);
+            currRawOx = ox;
+            currRawOy = oy;
+            currRawOz = oz;
+            writeRawBasis(currRawBasis);
+
+            prevTickOx = currTickOx;
+            prevTickOy = currTickOy;
+            prevTickOz = currTickOz;
+            System.arraycopy(currTickBasis, 0, prevTickBasis, 0, 9);
+            currTickOx = ox + worldOffX();
+            currTickOy = oy + worldOffY();
+            currTickOz = oz + worldOffZ();
+            writeCombinedBasis(rightX, rightY, rightZ, upX, upY, upZ, fwdX, fwdY, fwdZ, currTickBasis);
+        }
+
+        void applySubstepFraction(double tickFraction) {
+            if ((anchorEntityId < 0 && !serverWorldMotion) || handoffFrozen || !hasTickHistory) return;
+            double t = Math.clamp(tickFraction, 0.0, 1.0);
+            this.ox = prevRawOx + (currRawOx - prevRawOx) * t;
+            this.oy = prevRawOy + (currRawOy - prevRawOy) * t;
+            this.oz = prevRawOz + (currRawOz - prevRawOz) * t;
+            FrameInterpolator.slerpBasis(prevRawBasis, 0, currRawBasis, 0, t, qTmpA, qTmpB, subRawBasis, 0);
+            this.rightX = subRawBasis[0]; this.rightY = subRawBasis[1]; this.rightZ = subRawBasis[2];
+            this.upX    = subRawBasis[3]; this.upY    = subRawBasis[4]; this.upZ    = subRawBasis[5];
+            this.fwdX   = subRawBasis[6]; this.fwdY   = subRawBasis[7]; this.fwdZ   = subRawBasis[8];
+            syncHorizontalView();
+        }
+
+        private void writeRawBasis(double[] out) {
+            out[0] = rightX; out[1] = rightY; out[2] = rightZ;
+            out[3] = upX;    out[4] = upY;    out[5] = upZ;
+            out[6] = fwdX;   out[7] = fwdY;   out[8] = fwdZ;
+        }
+
+        void applySubTickEntityPose(RenderSnapshot snapshot, double tickAlpha, float fraction) {
+            if (orbitMotion != null && hasTickHistory && !handoffFrozen) {
+                if (!orbitFrozenCenter && anchorEntityId >= 0 && terrainLevel != null) {
+                    Entity target = terrainLevel.getEntity(anchorEntityId);
+                    if (target != null) {
+                        Vec3 live = target.getPosition(fraction);
+                        snapshot.elements().applyAnchorDelta(
+                                orbitCenterX, orbitCenterY, orbitCenterZ,
+                                live.x, live.y, live.z, IDENTITY_BASIS);
+                        snapshot.volumes().applyAnchorDelta(
+                                orbitCenterX, orbitCenterY, orbitCenterZ,
+                                live.x, live.y, live.z, IDENTITY_BASIS);
+                    }
+                }
+                return;
+            }
+            if (anchorEntityId < 0 || handoffFrozen || serverPose || terrainLevel == null || !hasTickHistory) return;
+            Entity target = terrainLevel.getEntity(anchorEntityId);
+            if (target == null) return;
+            Vec3 livePos = fromEyes ? target.getEyePosition(fraction) : target.getPosition(fraction);
+            float yaw = Float.isNaN(fixedEntityYaw) ? target.getViewYRot(fraction) : fixedEntityYaw;
+            float pitch = fromEyes ? target.getViewXRot(fraction) : 0.0F;
+            applyLiveEntityPoseToSnapshot(snapshot, tickAlpha, livePos.x, livePos.y, livePos.z, yaw, pitch);
+        }
+
+        void applyLiveEntityPoseToSnapshot(
+                RenderSnapshot snapshot, double tickAlpha,
+                double baseX, double baseY, double baseZ, float yawDeg, float pitchDeg
+        ) {
+            if (!hasTickHistory) return;
+            double yawRad = Math.toRadians(yawDeg);
+            double pitchRad = Math.toRadians(pitchDeg);
+            double cp = Math.cos(pitchRad);
+            double fx = -Math.sin(yawRad) * cp;
+            double fy = -Math.sin(pitchRad);
+            double fz = Math.cos(yawRad) * cp;
+            double rx = Math.cos(yawRad);
+            double rz = Math.sin(yawRad);
+            double ux = fy * rz;
+            double uy = fz * rx - fx * rz;
+            double uz = -fy * rx;
+
+            double liveOffX = (-rx) * offX + (-rz) * offZ;
+            double liveOffZ = (-rz) * offX + rx * offZ;
+            double liveAx = baseX + forwardOffset * fx + upOffset * ux + rightOffset * (-rx) + liveOffX;
+            double liveAy = baseY + forwardOffset * fy + upOffset * uy + offY;
+            double liveAz = baseZ + forwardOffset * fz + upOffset * uz + rightOffset * (-rz) + liveOffZ;
+            writeCombinedBasis(rx, 0.0, rz, ux, uy, uz, fx, fy, fz, liveBasis);
+
+            double t = Math.clamp(tickAlpha, 0.0, 1.0);
+            double tickAx = prevTickOx + (currTickOx - prevTickOx) * t;
+            double tickAy = prevTickOy + (currTickOy - prevTickOy) * t;
+            double tickAz = prevTickOz + (currTickOz - prevTickOz) * t;
+            FrameInterpolator.slerpBasis(prevTickBasis, 0, currTickBasis, 0, t, qTmpA, qTmpB, interpTickBasis, 0);
+
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 3; col++) {
+                    deltaRot[col * 3 + row] = liveBasis[row] * interpTickBasis[col]
+                            + liveBasis[3 + row] * interpTickBasis[3 + col]
+                            + liveBasis[6 + row] * interpTickBasis[6 + col];
+                }
+            }
+
+            snapshot.elements().applyAnchorDelta(tickAx, tickAy, tickAz, liveAx, liveAy, liveAz, deltaRot);
+            snapshot.volumes().applyAnchorDelta(tickAx, tickAy, tickAz, liveAx, liveAy, liveAz, deltaRot);
+        }
+
+        private void writeCombinedBasis(
+                double rx, double ry, double rz,
+                double ux, double uy, double uz,
+                double fx, double fy, double fz,
+                double[] out
+        ) {
+            if (this.yawDeg != 0.0) {
+                double nrx = rx * cosYaw - rz * sinYaw, nrz = rx * sinYaw + rz * cosYaw;
+                double nux = ux * cosYaw - uz * sinYaw, nuz = ux * sinYaw + uz * cosYaw;
+                double nfx = fx * cosYaw - fz * sinYaw, nfz = fx * sinYaw + fz * cosYaw;
+                rx = nrx; rz = nrz;
+                ux = nux; uz = nuz;
+                fx = nfx; fz = nfz;
+            }
+            out[0] = rx; out[1] = ry; out[2] = rz;
+            out[3] = ux; out[4] = uy; out[5] = uz;
+            out[6] = fx; out[7] = fy; out[8] = fz;
+        }
+
+        @Override
+        public void resolvePoint(CoordSpace coordSpace, double[] p, int o) {
+            double lx = p[o], ly = p[o + 1], lz = p[o + 2];
+            double wx, wy, wz;
+            if (coordSpace == CoordSpace.WORLD) {
+                wx = lx;
+                wy = ly;
+                wz = lz;
+            } else {
+                wx = rightX * lx + upX * ly + fwdX * lz;
+                wy = rightY * lx + upY * ly + fwdY * lz;
+                wz = rightZ * lx + upZ * ly + fwdZ * lz;
+            }
+            if (yawDeg != 0.0) {
+                double rx = wx * cosYaw - wz * sinYaw;
+                double rz = wx * sinYaw + wz * cosYaw;
+                wx = rx;
+                wz = rz;
+            }
+            p[o] = ox + worldOffX() + wx;
+            p[o + 1] = oy + worldOffY() + wy;
+            p[o + 2] = oz + worldOffZ() + wz;
+        }
+
+        @Override
+        public void resolveVector(CoordSpace coordSpace, double[] v, int o) {
+            double lx = v[o], ly = v[o + 1], lz = v[o + 2];
+            double wx, wy, wz;
+            if (coordSpace == CoordSpace.WORLD) {
+                wx = lx;
+                wy = ly;
+                wz = lz;
+            } else {
+                wx = rightX * lx + upX * ly + fwdX * lz;
+                wy = rightY * lx + upY * ly + fwdY * lz;
+                wz = rightZ * lx + upZ * ly + fwdZ * lz;
+            }
+            if (yawDeg != 0.0) {
+                double rx = wx * cosYaw - wz * sinYaw;
+                double rz = wx * sinYaw + wz * cosYaw;
+                wx = rx;
+                wz = rz;
+            }
+            v[o] = wx;
+            v[o + 1] = wy;
+            v[o + 2] = wz;
+        }
+
+        @Override
+        public void resolveBasis(CoordSpace coordSpace, double[] b, int o) {
+            if (coordSpace == CoordSpace.WORLD && yawDeg == 0.0) return;
+            for (int col = 0; col < 3; col++) {
+                resolveVector(coordSpace, b, o + col * 3);
+            }
+        }
+    }
+}

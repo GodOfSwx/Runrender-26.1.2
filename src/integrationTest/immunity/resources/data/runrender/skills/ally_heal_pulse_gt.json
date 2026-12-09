@@ -1,0 +1,20 @@
+{
+  "schema_version": 2,
+  "id": "runrender:ally_heal_pulse_gt",
+  "cooldown_ticks": 10,
+  "energy_cost": 0,
+  "target_filter": {
+    "mode": "ALLY_ONLY"
+  },
+  "stage": {
+    "max_active_per_server": 64,
+    "motion": { "mode": "STATIONARY", "cast_range": 2.0 },
+    "detector": { "shape": "POINT_SPHERE", "radius": 4.0, "radial_falloff": false },
+    "cadence": { "mode": "PERIODIC", "initial_pulse_delay_ticks": 0, "duration_ticks": 6, "interval_ticks": 10 },
+    "effects": {
+      "damage": 0.0,
+      "heal": "4.0 + caster.missing_hp * 0.2"
+    }
+  },
+  "vfx": { "asset": "runrender:void_orb_drop" }
+}

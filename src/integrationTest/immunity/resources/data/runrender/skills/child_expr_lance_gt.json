@@ -1,0 +1,14 @@
+{
+  "extends": "runrender:base_abstract_gt",
+  "id": "runrender:child_expr_lance_gt",
+  "stages": [
+    {
+      "id": "burst",
+      "effects": {
+        "damage": "${base_dmg} + target.missing_hp * 0.5 + target.stacks('runrender:frost_tag') * 2",
+        "knockback_strength": 0.0,
+        "knockback_lift": 0.0
+      }
+    }
+  ]
+}

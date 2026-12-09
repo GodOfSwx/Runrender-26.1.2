@@ -1,0 +1,598 @@
+package dev.runrender.runtime.client;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.runrender.definition.VdfJsonReader;
+import dev.runrender.model.CoordSpace;
+import dev.runrender.model.SkillDefinition;
+import dev.runrender.playback.SignalPayload;
+import dev.runrender.playback.SkillSession;
+import dev.runrender.presentation.ParticleBuffer;
+import dev.runrender.runtime.network.VfxPayloads;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionf;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class SyncedVfxPlaybackTest {
+    @Test
+    void aLateRicochetReplaysTheReflectedPathWithoutRestartingTheFlight() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","phases":{"flight":{"duration":1,"elements":[{
+                 "id":"body","duration":1,"path":{"kind":"LINEAR","space":"LOCAL","from":[0,0,0],"to":[0,0,4]},
+                 "plane":{"width":1,"height":1}}]}}}
+                """);
+        var bounce = new VfxPayloads.Control(1, VfxPayloads.ControlAction.REDIRECT, 102, "", 0.5,
+                new Vec3(0, 0, 1), new Vec3(0, 0, -1));
+        var live = playback(def);
+        live.beginSynced(start(List.of()), 100);
+        live.advanceSynced(104);
+        live.acceptSyncedInput(bounce);
+        live.advanceSynced(104);
+        var late = playback(def);
+        late.beginSynced(start(List.of(bounce)), 104);
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        for (var effect : List.of(live, late)) {
+            assertEquals(0.2, effect.effectTime(), 1e-8);
+            // 0.5 blocks to the wall, then 0.3 blocks back along -Z.
+            assertEquals(0.2, vertexBounds(effect.extract(camera, 1).batch(null, false)).avgZ(), 1e-5);
+        }
+    }
+
+    @Test
+    void movingWorldAnchorInterpolatesBetweenServerPositionsAndStartsAtTheLatestOnJoin() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:moving","phases":{"move":{"duration":4,"elements":[
+                   {"id":"body","duration":4,"plane":{"width":2,"height":2}}
+                ]}}}
+                """);
+        Vec3 start = new Vec3(1, 10, 3), end = new Vec3(2, 6, 5);
+        var zero = VfxPayloads.Control.worldPosition(1, 100, start);
+        var move = VfxPayloads.Control.worldPosition(1, 102, end);
+        var live = playback(def);
+        live.beginSynced(movingStart(zero), 100);
+        live.advanceSynced(101);
+        live.acceptSyncedInput(move);
+        live.advanceSynced(102);
+
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        assertEquals(9.0, vertexBounds(live.extract(camera, 0.5F).batch(null, false)).maxY(), 1e-6);
+        assertEquals(end, live.worldAnchorPosition());
+
+        var late = playback(def);
+        late.beginSynced(movingStart(move), 103);
+        late.acceptSyncedInput(zero);
+        late.advanceSynced(104);
+        assertEquals(end, late.worldAnchorPosition());
+    }
+
+    private static VfxPayloads.Start movingStart(VfxPayloads.Control state) {
+        return new VfxPayloads.Start(1, Identifier.parse("test:moving"), "", false, 100, 180,
+                VfxPayloads.ANCHOR_WORLD, -1, 1, 10, 3, 0, 0, Map.of(), List.of(), 0, false, state);
+    }
+
+    @Test
+    void liveAndLateBeamUseTheSameMuzzleAndLengthParameter() {
+        var def = beamDefinition();
+        var muzzle = new Vec3(3, 5, 7);
+        var aim = new Vec3(1, 0, 0);
+        var pose = VfxPayloads.Control.anchorPose(1, 102, muzzle, aim, "rayLength", 8);
+        var live = beam(def);
+        live.beginSynced(start(List.of()), 100);
+        live.acceptSyncedInput(pose);
+        live.advanceSynced(102);
+        live.acceptSyncedInput(VfxPayloads.Control.anchorPose(1, 101, Vec3.ZERO, aim, "rayLength", 1));
+        live.advanceSynced(103);
+
+        var late = beam(def);
+        late.beginSynced(new VfxPayloads.Start(1, Identifier.parse("test:sync"), "", false, 100, 340,
+                VfxPayloads.ANCHOR_ENTITY_EYES, 12, 0, 0, 0, 0, 0, Map.of(), List.of(), 2, false, pose), 103);
+        assertEquals(muzzle, live.worldAnchorPosition());
+        assertEquals(muzzle, late.worldAnchorPosition());
+        assertEquals(8, live.paramValue("rayLength"));
+        assertEquals(8, late.paramValue("rayLength"));
+
+        live.acceptSyncedInput(VfxPayloads.Control.anchorPose(1, 104, muzzle, aim, "rayLength", 0));
+        live.advanceSynced(104);
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        assertEquals(0, live.extract(camera, 1).count());
+    }
+
+    @Test
+    void beamAppliesPoseOnTheCurrentTickThenResumesEyeFollowingWithTheAuthoredOffset() {
+        var def = beamDefinition();
+        var live = beam(def);
+        live.syncAnchor(null, 2);
+        live.beginSynced(beamStart(100, VfxPayloads.Control.setParam(1, 100, "rayLength", 6)), 100);
+        live.syncEntityPose(new Vec3(1, 2, 3), 0, 0);
+        assertEquals(new Vec3(1, 2, 5), live.worldAnchorPosition());
+
+        live.advanceSynced(102);
+        double time = live.effectTime();
+        var muzzle = new Vec3(5, 6, 7);
+        live.acceptSyncedInput(VfxPayloads.Control.anchorPose(1, 102, muzzle, new Vec3(1, 0, 0), "rayLength", 4));
+        assertEquals(time, live.effectTime());
+        assertEquals(muzzle, live.worldAnchorPosition());
+        assertEquals(4, live.paramValue("rayLength"));
+        live.syncEntityPose(Vec3.ZERO, 90, 0);
+        assertEquals(muzzle, live.worldAnchorPosition());
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        var lockedFrame = live.extract(camera, 0.3F);
+        assertEquals(9.0, vertexBounds(lockedFrame.capsuleBatch(true)).maxX(), 1e-5);
+
+        var freeAim = VfxPayloads.Control.setParam(1, 103, "rayLength", 0);
+        live.acceptSyncedInput(freeAim);
+        live.advanceSynced(103);
+        live.syncEntityPose(new Vec3(1, 2, 3), -90, 0);
+        assertEquals(3, live.worldAnchorPosition().x, 1e-6);
+        assertEquals(3, live.worldAnchorPosition().z, 1e-6);
+        assertEquals(0, live.extract(camera, 1).count());
+
+        var late = beam(def);
+        late.syncAnchor(null, 2);
+        late.beginSynced(beamStart(100, freeAim), 105);
+        late.syncEntityPose(new Vec3(1, 2, 3), -90, 0);
+        assertEquals(live.worldAnchorPosition(), late.worldAnchorPosition());
+        assertEquals(0, late.extract(camera, 1).count());
+    }
+
+    private static VfxPayloads.Start beamStart(long startTick, VfxPayloads.Control state) {
+        return new VfxPayloads.Start(1, Identifier.parse("test:sync"), "", false, startTick, 340,
+                VfxPayloads.ANCHOR_ENTITY_EYES, 12, 0, 0, 0, 0, 0, Map.of(), List.of(), 2, false, state);
+    }
+
+    private static SkillDefinition beamDefinition() {
+        return VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync",
+                 "params":{"rayLength":{"default":0,"min":0,"max":20}},
+                 "materials":{"glow":{"blend":"ADDITIVE"}},
+                 "phases":{"ray":{"duration":5,"elements":[
+                   {"id":"ray","duration":5,"material":"glow","scale":[1,{"param":"rayLength"},1],"beam":{"width":0.2,"length":1}}
+                 ]}}}
+                """);
+    }
+
+    private static VfxPlayback beam(SkillDefinition def) {
+        return new VfxPlayback(1, Identifier.parse(def.id()), def, null, false, 12, true, Vec3.ZERO,
+                VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+    }
+
+    private static SkillDefinition definition() {
+        return VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","initial_phase":"travel","phases":{
+                  "travel":{"duration":0.6,"elements":[{"id":"head","duration":0.6,"billboard":{"width":1,"height":1}}],
+                            "transitions":[{"on":"SIGNAL","signal":"hit","to":"impact","anchor":"head"},
+                                           {"on":"COMPLETE","to":"miss"}]},
+                  "impact":{"duration":1,"elements":[{"id":"flash","duration":1,"billboard":{"width":1,"height":1}}]},
+                  "miss":{"duration":0.1,"elements":[{"id":"fade","duration":0.1,"billboard":{"width":1,"height":1}}]}
+                }}
+                """);
+    }
+
+    @Test
+    void liveAndLateClientsReplayTheSameTimedHitAfterTheEffectCompleted() {
+        var definition = definition();
+        var hit = VfxPayloads.Control.signal(1, 105, "hit", new Vec3(8, 9, 10));
+        var live = playback(definition);
+        live.beginSynced(start(List.of()), 100);
+        live.advanceSynced(116);
+        assertEquals("miss", live.currentPhase());
+        assertFalse(live.isRenderable());
+        live.acceptSyncedInput(hit);
+        live.advanceSynced(116);
+
+        var late = playback(definition);
+        late.beginSynced(start(List.of(hit)), 116);
+        assertEquals("impact", live.currentPhase());
+        assertEquals("impact", late.currentPhase());
+        assertTrue(live.isRenderable());
+        assertEquals(0.55, live.phaseTime(), 1e-9);
+        assertEquals(live.phaseTime(), late.phaseTime(), 1e-9);
+        assertEquals(hit.targetPoint(), live.worldAnchorPosition());
+        assertEquals(hit.targetPoint(), late.worldAnchorPosition());
+    }
+
+    @Test
+    void workbenchOffsetIsAppliedOnceAtAnAuthoredHandoff() {
+        var local = playback(definition());
+        local.setPositionOffset(1, 2, 3);
+        local.tick(null);
+        assertTrue(local.signal("hit"));
+        assertEquals(new Vec3(-1, 2, 3), local.worldAnchorPosition());
+
+        var facingEast = new VfxPlayback(2, Identifier.parse("test:sync"), definition(), null, false, -1, false,
+                Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(-90, 0), Map.of());
+        facingEast.setPositionOffset(1, 2, 3);
+        facingEast.tick(null);
+        assertEquals(3.0, facingEast.worldAnchorPosition().x, 1e-6);
+        assertEquals(2.0, facingEast.worldAnchorPosition().y, 1e-6);
+        assertEquals(1.0, facingEast.worldAnchorPosition().z, 1e-6);
+    }
+
+    @Test
+    void entityHandoffReplaysTheCapturedWorldDirection() {
+        var space = new VfxPlayback.DynamicSpace(Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), 42, false);
+        var session = SkillSession.create(definition(), space);
+        session.start();
+        session.scheduleSignal(0.25, new SignalPayload("hit", Map.of(),
+                new dev.runrender.model.Vec3(8, 9, 10), new dev.runrender.model.Vec3(1, 0, 0)));
+        session.tick(0.35);
+        assertArrayEquals(new double[]{1, 0, 0}, forward(space), 1e-9);
+        session.seekTo(0.20, VfxPlayback.TICK_SECONDS);
+        assertArrayEquals(new double[]{0, 0, 1}, forward(space), 1e-9);
+        session.seekTo(0.35, VfxPlayback.TICK_SECONDS);
+        assertArrayEquals(new double[]{1, 0, 0}, forward(space), 1e-9);
+    }
+
+    @Test
+    void startHistoryAcceptsOnlyTimedChangesForTheSameInstance() {
+        assertThrows(IllegalArgumentException.class, () -> start(List.of(VfxPayloads.Control.stop(1))));
+        assertThrows(IllegalArgumentException.class,
+                () -> start(List.of(VfxPayloads.Control.setParam(2, 100, "power", 1))));
+    }
+
+    @Test
+    void plasmaBeamKeepsLiveLookDirectionAndLocalSparkVelocityAcrossSyncedLengthUpdates() {
+        String json = """
+                {
+                  "vdf_version": 2,
+                  "id": "test:skill/plasma_beam",
+                  "initial_phase": "beam",
+                  "params": {
+                    "beamLength": { "default": 24.0, "min": 0.5, "max": 48.0 }
+                  },
+                  "phases": {
+                    "beam": {
+                      "duration": 1.20,
+                      "elements": [
+                        {
+                          "id": "outer_halo",
+                          "duration": 1.20,
+                          "path": { "kind": "POINT", "space": "LOCAL", "offset": [0, -0.16, 0] },
+                          "orientationSpace": "LOCAL",
+                          "scale": [1.0, { "param": "beamLength" }, 1.0],
+                          "material": { "color": [0.46, 0.16, 1.0, 0.62], "blend": "ADDITIVE" },
+                          "beam": { "width": 0.62, "length": 1.0 }
+                        },
+                        {
+                          "id": "beam_sparks",
+                          "duration": 1.15,
+                          "path": { "kind": "POINT", "space": "LOCAL", "offset": [0, -0.16, 0] },
+                          "material": { "color": [0.75, 0.92, 1.0, 1.0], "blend": "ADDITIVE" },
+                          "emit": {
+                            "burst": 6,
+                            "rate": 24,
+                            "motion": { "shape": "RING", "spread": [0.22, 0.22, 0.10], "vel": [0, 0, 14.0], "velJitter": [0.5, 0.5, 1.0], "drag": 1.2, "seed": 911 },
+                            "particle": { "capacity": 32, "lifetime": 0.45, "space": "LOCAL" }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+                """;
+        SkillDefinition beamDef = VdfJsonReader.load(json);
+
+        Vec3 eyeOrigin = new Vec3(10.0, 65.0, 20.0);
+        VfxPlayback.Placement initialSouth = VfxPlayback.Placement.fromYawPitch(0.0f, 0.0f);
+        var playback = new VfxPlayback(
+                1L,
+                Identifier.parse("runrender:skill/plasma_beam"),
+                beamDef,
+                null,
+                false,
+                42,
+                true,
+                eyeOrigin,
+                initialSouth,
+                Map.of("beamLength", 24.0)
+        );
+        var start = new VfxPayloads.Start(
+                1L,
+                Identifier.parse("runrender:skill/plasma_beam"),
+                "",
+                false,
+                100L,
+                136L,
+                VfxPayloads.ANCHOR_ENTITY_EYES,
+                42,
+                eyeOrigin.x,
+                eyeOrigin.y,
+                eyeOrigin.z,
+                0.0f,
+                0.0f,
+                Map.of("beamLength", 24.0),
+                List.of(),
+                0.85,
+                false
+        );
+        playback.syncAnchor(null, 0.85);
+        playback.beginSynced(start, 100L);
+
+        // Rotate caster to look East (+X) and Up (+Y) while firing, then receive a late SET_PARAM beamLength update.
+        playback.syncEntityPose(eyeOrigin, -90.0f, -25.0f);
+        playback.advanceSynced(105L);
+        playback.acceptSyncedInput(VfxPayloads.Control.setParam(1L, 105L, "beamLength", 8.5));
+        playback.advanceSynced(106L);
+
+        Vec3 turnedLook = VfxPlayback.Placement.fromYawPitch(-90.0f, -25.0f).forward();
+        Vec3 expectedAnchor = eyeOrigin.add(turnedLook.scale(0.85));
+        Vec3 actualAnchor = playback.worldAnchorPosition();
+        assertEquals(expectedAnchor.x, actualAnchor.x, 1e-6);
+        assertEquals(expectedAnchor.y, actualAnchor.y, 1e-6);
+        assertEquals(expectedAnchor.z, actualAnchor.z, 1e-6);
+
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        for (float fraction : new float[]{0.0F, 0.5F, 1.0F}) {
+            VfxGeometry extracted = playback.extract(camera, fraction);
+            assertTrue(extracted.beamQuads > 0, "Expected beam capsule geometry");
+            Bounds bounds = vertexBounds(extracted.capsuleBatch(true));
+            assertTrue(bounds.maxX > eyeOrigin.x + 7.5,
+                    "Expected beam to extend East (+X) at fraction=" + fraction + ", maxX=" + bounds.maxX);
+            assertTrue(bounds.maxY > eyeOrigin.y + 3.0,
+                    "Expected beam to aim Up (+Y) at fraction=" + fraction + ", maxY=" + bounds.maxY);
+            assertTrue(Math.abs(bounds.avgZ - eyeOrigin.z) < 0.8,
+                    "Beam must not snap back to initial South (+Z) direction, avgZ=" + bounds.avgZ);
+        }
+
+        // Verify beam_sparks also travel East/Up along the beam instead of locked world +Z (South).
+        var simSpace = new VfxPlayback.DynamicSpace(eyeOrigin, VfxPlayback.Placement.fromYawPitch(-90.0f, -25.0f), 42, true);
+        var session = SkillSession.create(beamDef, simSpace);
+        session.start();
+        for (int t = 0; t < 5; t++) session.tick(VfxPlayback.TICK_SECONDS);
+        ParticleBuffer particles = session.currentSnapshot().particles();
+        assertTrue(particles.count() > 0, "Expected emitted beam_sparks particles");
+        double meanDx = 0.0, meanDy = 0.0, meanDz = 0.0;
+        for (int i = 0; i < particles.count(); i++) {
+            meanDx += particles.x(i) - eyeOrigin.x;
+            meanDy += particles.y(i) - eyeOrigin.y;
+            meanDz += particles.z(i) - eyeOrigin.z;
+        }
+        meanDx /= particles.count();
+        meanDy /= particles.count();
+        meanDz /= particles.count();
+        assertTrue(meanDx > 1.0, "Expected beam sparks to travel East (+X), meanDx=" + meanDx);
+        assertTrue(meanDy > 0.35, "Expected beam sparks to travel Up (+Y), meanDy=" + meanDy);
+        assertTrue(Math.abs(meanDz) < 0.5, "Expected beam sparks not to drift South (+Z), meanDz=" + meanDz);
+    }
+
+    private record Bounds(double maxX, double maxY, double avgX, double avgZ) {}
+
+    private static Bounds vertexBounds(VfxGeometry.QuadBatch batch) {
+        double[] stats = {Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, 0.0, 0.0, 0.0};
+        batch.render(new PoseStack().last(), new VertexConsumer() {
+            @Override public VertexConsumer addVertex(float x, float y, float z) {
+                stats[0] = Math.max(stats[0], x);
+                stats[1] = Math.max(stats[1], y);
+                stats[2] += x;
+                stats[3] += z;
+                stats[4] += 1.0;
+                return this;
+            }
+            @Override public VertexConsumer setColor(int r, int g, int b, int a) { return this; }
+            @Override public VertexConsumer setColor(int color) { return this; }
+            @Override public VertexConsumer setUv(float u, float v) { return this; }
+            @Override public VertexConsumer setUv1(int u, int v) { return this; }
+            @Override public VertexConsumer setUv2(int u, int v) { return this; }
+            @Override public VertexConsumer setNormal(float x, float y, float z) { return this; }
+            @Override public VertexConsumer setLineWidth(float width) { return this; }
+        });
+        assertTrue(stats[4] > 0, "Expected non-empty beam batch vertices");
+        return new Bounds(stats[0], stats[1], stats[2] / stats[4], stats[3] / stats[4]);
+    }
+
+    private static double[] forward(VfxPlayback.DynamicSpace space) {
+        double[] direction = {0, 0, 1};
+        space.resolveVector(CoordSpace.LOCAL, direction, 0);
+        return direction;
+    }
+
+    private static VfxPlayback playback(SkillDefinition definition) {
+        return new VfxPlayback(1, Identifier.parse("test:sync"), definition, null, false, -1, false,
+                Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+    }
+
+    private static VfxPayloads.Start start(List<VfxPayloads.Control> history) {
+        return new VfxPayloads.Start(1, Identifier.parse("test:sync"), "", false, 100, 340,
+                VfxPayloads.ANCHOR_WORLD, -1, 0, 0, 0, 0, 0, Map.of(), history);
+    }
+
+    @Test
+    void subTickEntityPoseCorrectionTracksSmoothCameraTurnBetweenTicks() {
+        SkillDefinition beamDef = VdfJsonReader.load("""
+                {
+                  "vdf_version": 2,
+                  "id": "test:subtick_follow",
+                  "phases": {
+                    "beam": {
+                      "duration": 1.0,
+                      "elements": [
+                        {
+                          "id": "forward_mesh",
+                          "duration": 1.0,
+                          "path": { "kind": "POINT", "space": "LOCAL", "offset": [0, 0, 2.0] },
+                          "orientationSpace": "LOCAL",
+                          "radial": { "diameter": 0.5, "innerDiameter": 0.0, "facing": "ELEMENT" }
+                        }
+                      ]
+                    }
+                  }
+                }
+                """);
+        var space = new VfxPlayback.DynamicSpace(Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0.0f, 0.0f), 99, true);
+        var session = SkillSession.create(beamDef, space);
+        session.start();
+        space.shiftTickAnchor();
+        session.tick(VfxPlayback.TICK_SECONDS);
+
+        var snap = dev.runrender.presentation.RenderSnapshot.createDefault();
+        session.sample(0.5, snap);
+        assertEquals(2.0, snap.elements().z(0), 1e-6);
+
+        // Simulate smooth mid-tick camera turn (-90 yaw -> +X forward) and entity step (+1 X):
+        // element at local [0, 0, 2] must smoothly track to (1 + 2 = 3, 0, 0) and rotate forward to +X.
+        space.applyLiveEntityPoseToSnapshot(snap, 0.5, 1.0, 0.0, 0.0, -90.0f, 0.0f);
+        assertEquals(3.0, snap.elements().x(0), 1e-6);
+        assertEquals(0.0, snap.elements().y(0), 1e-6);
+        assertEquals(0.0, snap.elements().z(0), 1e-6);
+        assertEquals(1.0, snap.elements().basisAt(0, 6), 1e-6);
+        assertEquals(0.0, snap.elements().basisAt(0, 8), 1e-6);
+    }
+
+    @Test
+    void sixtyFpsSubtickKeyframesTrackCurvedMotionWithout20HzChordJitter() {
+        assertTrue(VfxPlayback.MIN_VFX_FPS >= 120);
+        assertTrue(VfxPlayback.SUBSTEPS_PER_TICK >= 6);
+
+        // Orbit radius = 1.0 at angular speed 20 rad/s (1.0 rad per 20Hz game tick):
+        // a pure 20Hz keyframe would cut across the secant chord to radius ~0.878 at midpoint,
+        // while 120Hz sub-tick keyframes evaluate directly at 1/6-tick (1/120s) slices and interpolate smoothly up to display FPS.
+        SkillDefinition orbitDef = VdfJsonReader.load("""
+                {
+                  "vdf_version": 2,
+                  "id": "test:orbit_60fps",
+                  "phases": {
+                    "spin": {
+                      "duration": 1.0,
+                      "elements": [{
+                        "id": "orb",
+                        "duration": 1.0,
+                        "path": {
+                          "kind": "HELIX",
+                          "space": "LOCAL",
+                          "center": [0.0, 0.0, 0.0],
+                          "axis": "Y",
+                          "startRadius": 1.0,
+                          "endRadius": 1.0,
+                          "height": 0.0,
+                          "turns": 3.183098861837907
+                        },
+                        "plane": { "width": 0.4, "height": 0.4 }
+                      }]
+                    }
+                  }
+                }
+                """);
+        var playback = new VfxPlayback(4L, Identifier.parse("test:orbit_60fps"), orbitDef,
+                null, false, -1, false, Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        assertTrue(playback.tick(null));
+
+        var cam = new CameraRenderState();
+        cam.pos = new Vec3(0.0, 3.0, 0.0);
+        cam.orientation = new Quaternionf();
+
+        VfxGeometry f1 = playback.extract(cam, 1.0F / 3.0F);
+        Bounds b1 = vertexBounds(f1.batch(null, false));
+        double r1 = Math.hypot(b1.avgX, b1.avgZ);
+        assertTrue(f1.planeQuads > 0);
+        assertEquals(Math.cos(1.0 / 3.0), b1.avgX, 1e-4);
+        assertEquals(Math.sin(1.0 / 3.0), b1.avgZ, 1e-4);
+        assertTrue(r1 > 0.999, "Expected 60Hz orbital keyframe on unit circle at fraction=1/3, radius=" + r1);
+
+        VfxGeometry f2 = playback.extract(cam, 2.0F / 3.0F);
+        Bounds b2 = vertexBounds(f2.batch(null, false));
+        double r2 = Math.hypot(b2.avgX, b2.avgZ);
+        assertEquals(Math.cos(2.0 / 3.0), b2.avgX, 1e-4);
+        assertEquals(Math.sin(2.0 / 3.0), b2.avgZ, 1e-4);
+        assertTrue(r2 > 0.999, "Expected 120Hz orbital keyframe on unit circle at fraction=2/3, radius=" + r2);
+
+        // High-FPS interpolation (e.g. 1200 FPS = 60 render frames per tick, 10 steps per 120Hz substep) stays smooth and tight to the circle.
+        double prevAngle = 0.0;
+        for (int frame = 1; frame <= 5; frame++) {
+            VfxGeometry highFps = playback.extract(cam, frame / 60.0F);
+            Bounds bh = vertexBounds(highFps.batch(null, false));
+            double angle = Math.atan2(bh.avgZ, bh.avgX);
+            assertTrue(angle > prevAngle, "Expected monotonic high-FPS angular interpolation at frame=" + frame);
+            assertTrue(Math.hypot(bh.avgX, bh.avgZ) > 0.996,
+                    "Expected minimal chord sag inside 120Hz substep at frame=" + frame);
+            prevAngle = angle;
+        }
+    }
+
+    @Test
+    void advanceSyncedCapsLargeTickGapsAndMatchesContinuousStepping() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","phases":{"flight":{"duration":2.0,"elements":[{
+                 "id":"body","duration":2.0,"path":{"kind":"LINEAR","space":"LOCAL","from":[0,0,0],"to":[0,0,4]},
+                 "plane":{"width":1,"height":1}}]}}}
+                """);
+        var stepped = playback(def);
+        var jumped = playback(def);
+        stepped.beginSynced(start(List.of()), 100);
+        jumped.beginSynced(start(List.of()), 100);
+
+        for (long t = 101; t <= 120; t++) {
+            stepped.advanceSynced(t);
+        }
+        // Jump > MAX_CATCHUP_TICKS (4) in a single call
+        jumped.advanceSynced(120);
+
+        var cam = new CameraRenderState();
+        cam.pos = Vec3.ZERO;
+        cam.orientation = new Quaternionf();
+        assertEquals(stepped.effectTime(), jumped.effectTime(), 1e-8);
+        assertEquals(
+                vertexBounds(stepped.extract(cam, 0.0F).batch(null, false)).avgZ(),
+                vertexBounds(jumped.extract(cam, 0.0F).batch(null, false)).avgZ(),
+                1e-6);
+    }
+
+    @Test
+    void orbitAnchoredPlaybackInterpolatesAroundCenterWithoutTickPackets() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:orbit_sync","phases":{"spin":{"duration":2.0,"elements":[{
+                 "id":"orb","duration":2.0,"path":{"kind":"POINT","space":"LOCAL","at":[0,0,0]},
+                 "plane":{"width":0.5,"height":0.5}}]}}}
+                """);
+        var orbitConfig = new VfxPayloads.OrbitMotion(2.0, 2.0, 360.0, 0.0, 1.5, 2.0);
+        var orbitStart = new VfxPayloads.Start(
+                77L, Identifier.parse("test:orbit_sync"), "", false,
+                100L, 140L, VfxPayloads.ANCHOR_WORLD, -1,
+                10.0, 64.0, 10.0, 0.0F, 0.0F,
+                Map.of(), List.of(), 0.0, false, null, 0.0, 0.0, orbitConfig);
+        var pb = playback(def);
+        pb.configureOrbit(orbitConfig, new Vec3(10.0, 64.0, 10.0));
+        pb.beginSynced(orbitStart, 100L);
+
+        var cam = new CameraRenderState();
+        cam.pos = Vec3.ZERO;
+        cam.orientation = new Quaternionf();
+
+        // Advance 5 ticks = 0.25s = 90 deg at 360 deg/s -> from +Z (+2) to -X (-2) around (10, 64, 10)
+        for (long t = 101; t <= 105; t++) {
+            pb.advanceSynced(t);
+        }
+        Bounds bQuarter = vertexBounds(pb.extract(cam, 1.0F).batch(null, false));
+        assertEquals(8.0, bQuarter.avgX(), 0.05);
+        assertTrue(bQuarter.maxY() >= 65.5 && bQuarter.maxY() <= 65.8, "Expected y near 65.5, maxY=" + bQuarter.maxY());
+        assertEquals(10.0, bQuarter.avgZ(), 0.05);
+
+        // Freeze anchor at new center (20, 70, 20) simulating HOLD_LAST_POSITION on anchor loss
+        pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(77L, 105L, new Vec3(20.0, 70.0, 20.0)));
+        for (long t = 106; t <= 110; t++) {
+            pb.advanceSynced(t);
+        }
+        // After 0.50s (180 deg) from (20, 70, 20), position is at -Z: (20, 71.5, 18)
+        Bounds bHalf = vertexBounds(pb.extract(cam, 1.0F).batch(null, false));
+        assertEquals(20.0, bHalf.avgX(), 0.05);
+        assertTrue(bHalf.maxY() >= 71.5 && bHalf.maxY() <= 71.8, "Expected y near 71.5, maxY=" + bHalf.maxY());
+        assertEquals(18.0, bHalf.avgZ(), 0.05);
+    }
+}

@@ -1,0 +1,47 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:tube_3d",
+  "phases": {
+    "show": {
+      "duration": 3.2,
+      "elements": [
+        {
+          "id": "helix_tube",
+          "duration": 3.2,
+          "path": {
+            "kind": "HELIX",
+            "space": "LOCAL",
+            "center": [0.0, 0.2, 0.0],
+            "axis": "Y",
+            "startRadius": 1.2,
+            "endRadius": 0.35,
+            "height": 2.3,
+            "turns": 2.5
+          },
+          "material": { "color": [0.35, 0.88, 1.0, 0.96], "blend": "ALPHA" },
+          "ribbon": {
+            "facing": "TUBE",
+            "tubeSides": 10,
+            "maxPoints": 56,
+            "spacing": 0.04,
+            "lifetime": 1.05,
+            "widthOverLife": [[0.0, 0.22], [0.5, 0.15], [1.0, 0.02]],
+            "colorOverLife": [
+              [0.0, [0.85, 0.98, 1.0, 1.0]],
+              [0.5, [0.25, 0.75, 1.0, 0.92]],
+              [1.0, [0.12, 0.35, 0.92, 0.0]]
+            ]
+          }
+        },
+        {
+          "id": "core_orb",
+          "duration": 3.2,
+          "offset": [0.0, 1.35, 0.0],
+          "scale": [0.42, 0.42, 0.42],
+          "material": { "color": [0.72, 0.95, 1.0, 0.9], "blend": "ADDITIVE" },
+          "mesh": { "shape": "SPHERE", "shading": 0.5, "rimStrength": 1.2 }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "vdf_version": 2,
+  "id": "corenext:smoke_plume",
+  "phases": {
+    "cloud": {
+      "duration": 2.0,
+      "elements": [
+        {
+          "id": "plume",
+          "duration": 2.0,
+          "volume": {
+            "shape": "PLUME",
+            "radius": 1.0,
+            "height": 2.2,
+            "noiseScale": 1.8,
+            "density": 0.95,
+            "absorption": 0.55,
+            "emission": 0.28,
+            "slices": 10,
+            "grid": 7,
+            "drift": [0.1, 0.65, 0.05],
+            "turbulence": 0.5,
+            "coreColor": [1.0, 0.68, 0.3],
+            "smokeColor": [0.42, 0.45, 0.5],
+            "densityOverLife": [[0, 0.5], [0.2, 1.0], [1, 0.0]],
+            "scaleOverLife": [[0, 0.8], [1, 1.35]]
+          }
+        }
+      ]
+    }
+  }
+}

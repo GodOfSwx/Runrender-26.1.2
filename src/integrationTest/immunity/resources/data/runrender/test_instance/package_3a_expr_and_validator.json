@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:package_3a_expr_and_validator",
+  "max_ticks": 120,
+  "required": true,
+  "structure": "minecraft:empty"
+}

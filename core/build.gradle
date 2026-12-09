@@ -1,0 +1,180 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.tasks.Classpath
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import java.nio.file.Files
+import java.util.jar.JarFile
+
+plugins {
+    id 'java-library'
+    id 'jacoco'
+}
+
+group = 'dev.runrender'
+version = '0.6.0-core'
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain { languageVersion = JavaLanguageVersion.of(25) }
+    withSourcesJar()
+}
+
+sourceSets {
+    main {
+        java.srcDirs = [rootProject.file('src/core/java')]
+        resources.srcDirs = []
+    }
+    test {
+        java.srcDirs = [rootProject.file('src/core/test/java')]
+        resources.srcDirs = [rootProject.file('src/core/test/resources')]
+    }
+}
+
+dependencies {
+    implementation 'com.google.code.gson:gson:2.10.1'
+    testImplementation platform('org.junit:junit-bom:5.10.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('compileJava', JavaCompile) {
+    options.compilerArgs.addAll(['-Xlint:all', '-Werror'])
+}
+
+abstract class VerifyCoreBoundaryTask extends DefaultTask {
+    private static final List<String> FORBIDDEN_CLASS_PREFIXES = [
+            'net/minecraft/', 'net/neoforged/', 'net/minecraftforge/', 'net/fabricmc/',
+            'dev/runrender/runtime/', 'dev/runrender/engine/', 'dev/archetype/', 'org/lwjgl/', 'org/joml/', 'com/mojang/'
+    ]
+    private static final java.util.regex.Pattern FORBIDDEN_PLATFORM_OR_LEGACY =
+            java.util.regex.Pattern.compile(
+                    '\\b(?:net\\.minecraft|net\\.neoforged|net\\.minecraftforge|net\\.fabricmc|dev\\.runrender\\.runtime|dev\\.runrender\\.engine|dev\\.archetype|org\\.lwjgl|org\\.joml|com\\.mojang)\\.'
+            )
+    private static final Map<String, Set<String>> FORBIDDEN_LAYER_IMPORTS = [
+            'model': ['definition', 'playback', 'simulation', 'presentation'] as Set,
+            'definition': ['playback', 'simulation', 'presentation'] as Set,
+            'presentation': ['definition', 'playback', 'simulation'] as Set,
+            'simulation': ['definition', 'playback'] as Set
+    ]
+
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getProductionSources()
+
+    @Classpath
+    abstract ConfigurableFileCollection getRuntimeArtifacts()
+
+    @TaskAction
+    void verify() {
+        def violations = []
+        productionSources.files.each { sourceFile ->
+            String pkg = null
+            sourceFile.eachLine('UTF-8') { line, lineNumber ->
+                if (FORBIDDEN_PLATFORM_OR_LEGACY.matcher(line).find()) {
+                    violations << "${sourceFile.name}:${lineNumber} references forbidden platform or legacy :core package"
+                }
+                def m = (line =~ /^\s*package\s+dev\.runrender\.([a-z]+)\s*;/)
+                if (m.find()) {
+                    pkg = m.group(1)
+                }
+                if (pkg != null && FORBIDDEN_LAYER_IMPORTS.containsKey(pkg)) {
+                    def banned = FORBIDDEN_LAYER_IMPORTS[pkg]
+                    def imp = (line =~ /^\s*import\s+(?:static\s+)?dev\.runrender\.([a-z]+)\./)
+                    if (imp.find() && banned.contains(imp.group(1))) {
+                        violations << "${sourceFile.name}:${lineNumber} (${pkg}) must not import layer '${imp.group(1)}'"
+                    }
+                }
+            }
+        }
+        runtimeArtifacts.files.each { artifact ->
+            if (artifact.isDirectory()) {
+                def root = artifact.toPath()
+                Files.walk(root).withCloseable { paths ->
+                    paths.filter { Files.isRegularFile(it) }.forEach { path ->
+                        def entry = root.relativize(path).toString().replace('\\', '/')
+                        if (FORBIDDEN_CLASS_PREFIXES.any { entry.startsWith(it) }) {
+                            violations << "runtime dir ${artifact.name} contains forbidden class ${entry}"
+                        }
+                    }
+                }
+            } else if (artifact.isFile() && artifact.name.endsWith('.jar')) {
+                new JarFile(artifact).withCloseable { jar ->
+                    def entries = jar.entries()
+                    while (entries.hasMoreElements()) {
+                        def entry = entries.nextElement().name
+                        if (FORBIDDEN_CLASS_PREFIXES.any { entry.startsWith(it) }) {
+                            violations << "runtime jar ${artifact.name} contains forbidden class ${entry}"
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException('core boundary violations:\n - ' + violations.join('\n - '))
+        }
+    }
+}
+
+def allocTestPattern = '*ZeroAllocationTest*'
+
+tasks.named('test') {
+    useJUnitPlatform()
+    filter.excludeTestsMatching(allocTestPattern)
+}
+
+tasks.register('allocationTest', Test) {
+    group = 'verification'
+    description = 'Runs exact-zero allocation tests without coverage instrumentation.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    filter.includeTestsMatching(allocTestPattern)
+    jacoco.enabled = false
+    shouldRunAfter tasks.named('test')
+}
+
+tasks.register('verifyCoreBoundary', VerifyCoreBoundaryTask) {
+    group = 'verification'
+    description = 'Enforces zero platform/engine/runtime/legacy dependencies and strict one-way internal package layers.'
+    productionSources.from(sourceSets.main.allJava)
+    runtimeArtifacts.from(configurations.runtimeClasspath)
+}
+
+jacoco { toolVersion = '0.8.14' }
+
+tasks.named('jacocoTestReport') {
+    dependsOn tasks.named('test')
+    reports { xml.required = true; html.required = true }
+}
+
+tasks.named('jacocoTestCoverageVerification') {
+    dependsOn tasks.named('test')
+    violationRules {
+        rule {
+            limit { counter = 'LINE'; value = 'COVEREDRATIO'; minimum = 0.85 }
+            limit { counter = 'BRANCH'; value = 'COVEREDRATIO'; minimum = 0.68 }
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('allocationTest')
+    dependsOn tasks.named('verifyCoreBoundary')
+    dependsOn tasks.named('jacocoTestCoverageVerification'), tasks.named('jacocoTestReport')
+}
+
+base {
+    archivesName = 'runrender-core'
+}

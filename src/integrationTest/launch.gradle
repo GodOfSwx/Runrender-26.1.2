@@ -1,0 +1,33 @@
+gradle.beforeProject { p ->
+    if (p.parent == null) {
+        p.pluginManager.withPlugin('net.neoforged.moddev') {
+            def work = p.file(p.providers.gradleProperty('aimTestRun').get())
+            def port = p.providers.gradleProperty('aimTestPort').get()
+            p.neoForge.runs.create('aimObserver') {
+                client()
+                gameDirectory = new File(work, 'observer')
+                programArguments.addAll '--username', 'AimWatcher', '--width', '1920', '--height', '1080'
+                systemProperty 'runrender.aimTestPort', port
+                jvmArgument '-Xmx2G'
+            }
+            p.neoForge.runs.create('aimCaster') {
+                client()
+                gameDirectory = new File(work, 'caster')
+                programArguments.addAll '--username', 'AimCaster', '--quickPlayMultiplayer', "127.0.0.1:${port}".toString(),
+                        '--width', '1920', '--height', '1080'
+                jvmArgument '-Xmx2G'
+            }
+            p.neoForge.runs.create('aimServer') {
+                server()
+                gameDirectory = new File(work, 'server')
+                programArgument '--nogui'
+                jvmArgument '-Xmx2G'
+            }
+        }
+    }
+}
+
+gradle.projectsEvaluated {
+    def p = gradle.rootProject
+    p.sourceSets.main.java.srcDir(p.file('src/integrationTest/java'))
+}

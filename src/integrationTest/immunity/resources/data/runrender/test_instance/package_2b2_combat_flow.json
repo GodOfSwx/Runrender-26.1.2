@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:package_2b2_combat_flow",
+  "max_ticks": 160,
+  "required": true,
+  "structure": "minecraft:empty"
+}

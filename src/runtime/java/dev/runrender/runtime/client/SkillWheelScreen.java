@@ -1,0 +1,374 @@
+package dev.runrender.runtime.client;
+
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.runrender.engine.rules.SkillWheelMath;
+import dev.runrender.engine.rules.ThreeBeatEnvelope;
+import dev.runrender.runtime.network.EnginePayloads;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.navigation.ScreenRectangle;
+import net.minecraft.client.gui.render.TextureSetup;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.state.gui.GuiElementRenderState;
+import net.minecraft.network.chat.Component;
+import net.neoforged.neoforge.client.network.ClientPacketDistributor;
+import org.joml.Matrix3x2f;
+import org.joml.Matrix3x2fc;
+import org.lwjgl.glfw.GLFW;
+
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Translucent radial skill-selection wheel supporting both quick-tap toggle and hold-and-release casting UX.
+ */
+public final class SkillWheelScreen extends Screen {
+    private static final double INNER_DEADZONE = 20.0;
+    private static final long OPEN_ANIM_MS = 110L;
+
+    private final long openedAtMs;
+    private boolean awaitingHoldRelease;
+    private int scrollSelected = -1;
+    private double lastMouseX;
+    private double lastMouseY;
+    private boolean hasMousePos;
+
+    public SkillWheelScreen(boolean keyCurrentlyHeld) {
+        super(Component.translatable("screen.runrender.skill_wheel.title"));
+        this.openedAtMs = System.currentTimeMillis();
+        this.awaitingHoldRelease = keyCurrentlyHeld;
+    }
+
+    @Override
+    public boolean isPauseScreen() {
+        return false;
+    }
+
+    @Override
+    public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+        // Keep the live world visible and unblurred behind the skill wheel.
+    }
+
+    @Override
+    protected void init() {
+        super.init();
+        if (!hasMousePos) {
+            lastMouseX = this.width * 0.5;
+            lastMouseY = this.height * 0.5;
+        }
+    }
+
+    @Override
+    public void tick() {
+        if (minecraft == null || minecraft.player == null || !minecraft.player.isAlive() || minecraft.player.isSpectator()) {
+            onClose();
+            return;
+        }
+        if (awaitingHoldRelease && !EngineClientInput.isWheelKeyPhysicallyDown(minecraft)) {
+            handleWheelKeyRelease();
+        }
+    }
+
+    @Override
+    public void mouseMoved(double mx, double my) {
+        this.lastMouseX = mx;
+        this.lastMouseY = my;
+        this.hasMousePos = true;
+        int hover = pointerSector(mx, my);
+        if (hover >= 0) {
+            this.scrollSelected = -1;
+        }
+    }
+
+    @Override
+    public boolean mouseScrolled(double mx, double my, double scrollX, double scrollY) {
+        List<EnginePayloads.SkillOption> options = resolveOptions();
+        if (options.isEmpty() || scrollY == 0.0) {
+            return super.mouseScrolled(mx, my, scrollX, scrollY);
+        }
+        int cur = activeSector(mx, my, options);
+        if (cur < 0) cur = currentEquippedIndex(options);
+        int dir = scrollY > 0.0 ? -1 : 1;
+        scrollSelected = Math.floorMod(Math.max(0, cur) + dir, options.size());
+        return true;
+    }
+
+    @Override
+    public boolean mouseClicked(MouseButtonEvent e, boolean doubled) {
+        List<EnginePayloads.SkillOption> options = resolveOptions();
+        if (e.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            int chosen = activeSector(e.x(), e.y(), options);
+            if (chosen >= 0) {
+                selectAndClose(options.get(chosen).skillId());
+            } else {
+                onClose();
+            }
+            return true;
+        }
+        if (e.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
+            onClose();
+            return true;
+        }
+        return super.mouseClicked(e, doubled);
+    }
+
+    @Override
+    public boolean mouseReleased(MouseButtonEvent e) {
+        if (awaitingHoldRelease && EngineClientInput.CYCLE_SKILL_KEY.matchesMouse(e)) {
+            handleWheelKeyRelease();
+            return true;
+        }
+        return super.mouseReleased(e);
+    }
+
+    @Override
+    public boolean keyPressed(KeyEvent e) {
+        int key = e.key();
+        if (key == GLFW.GLFW_KEY_ESCAPE) {
+            onClose();
+            return true;
+        }
+        if (!awaitingHoldRelease && EngineClientInput.CYCLE_SKILL_KEY.matches(e)) {
+            onClose();
+            return true;
+        }
+        List<EnginePayloads.SkillOption> options = resolveOptions();
+        if (!options.isEmpty()) {
+            if (key >= GLFW.GLFW_KEY_1 && key <= GLFW.GLFW_KEY_9) {
+                int slot = key - GLFW.GLFW_KEY_1;
+                if (slot < options.size()) {
+                    selectAndClose(options.get(slot).skillId());
+                    return true;
+                }
+            }
+            if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
+                int chosen = activeSector(lastMouseX, lastMouseY, options);
+                if (chosen >= 0) {
+                    selectAndClose(options.get(chosen).skillId());
+                    return true;
+                }
+            }
+            if (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT
+                    || key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN) {
+                int cur = activeSector(lastMouseX, lastMouseY, options);
+                if (cur < 0) cur = currentEquippedIndex(options);
+                int delta = (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_UP) ? -1 : 1;
+                scrollSelected = Math.floorMod(Math.max(0, cur) + delta, options.size());
+                return true;
+            }
+        }
+        return super.keyPressed(e);
+    }
+
+    @Override
+    public boolean keyReleased(KeyEvent e) {
+        if (awaitingHoldRelease && EngineClientInput.CYCLE_SKILL_KEY.matches(e)) {
+            handleWheelKeyRelease();
+            return true;
+        }
+        return super.keyReleased(e);
+    }
+
+    private void handleWheelKeyRelease() {
+        awaitingHoldRelease = false;
+        List<EnginePayloads.SkillOption> options = resolveOptions();
+        int chosen = activeSector(lastMouseX, lastMouseY, options);
+        long heldMs = Math.max(0L, System.currentTimeMillis() - openedAtMs);
+        if (SkillWheelMath.shouldCloseOnKeyRelease(heldMs, SkillWheelMath.DEFAULT_HOLD_THRESHOLD_MS, chosen)) {
+            if (chosen >= 0 && chosen < options.size()) {
+                selectAndClose(options.get(chosen).skillId());
+            } else {
+                onClose();
+            }
+        }
+    }
+
+    private void selectAndClose(String skillId) {
+        if (skillId != null && !skillId.isBlank() && minecraft != null && minecraft.getConnection() != null) {
+            ClientPacketDistributor.sendToServer(new EnginePayloads.SelectSkill(skillId));
+        }
+        onClose();
+    }
+
+    private List<EnginePayloads.SkillOption> resolveOptions() {
+        List<EnginePayloads.SkillOption> catalog = EngineClientState.catalog();
+        if (!catalog.isEmpty()) return catalog;
+        var hud = EngineClientState.current();
+        if (!hud.activeSkillId().isEmpty()) {
+            return List.of(new EnginePayloads.SkillOption(
+                    hud.activeSkillId(), hud.displayName(), 0.0, hud.cooldownTotalTicks(), hud.maxCharges()));
+        }
+        return List.of();
+    }
+
+    private int pointerSector(double mx, double my) {
+        List<EnginePayloads.SkillOption> options = resolveOptions();
+        return SkillWheelMath.sectorIndex(mx - this.width * 0.5, my - this.height * 0.5, options.size(), INNER_DEADZONE);
+    }
+
+    private int activeSector(double mx, double my, List<EnginePayloads.SkillOption> options) {
+        int pointer = SkillWheelMath.sectorIndex(
+                mx - this.width * 0.5, my - this.height * 0.5, options.size(), INNER_DEADZONE);
+        if (pointer >= 0) return pointer;
+        return scrollSelected >= 0 && scrollSelected < options.size() ? scrollSelected : -1;
+    }
+
+    private static int currentEquippedIndex(List<EnginePayloads.SkillOption> options) {
+        String activeId = EngineClientState.current().activeSkillId();
+        for (int i = 0; i < options.size(); i++) {
+            if (options.get(i).skillId().equals(activeId)) return i;
+        }
+        return 0;
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+        this.lastMouseX = mouseX;
+        this.lastMouseY = mouseY;
+        this.hasMousePos = true;
+
+        List<EnginePayloads.SkillOption> options = resolveOptions();
+        double anim = Math.clamp((System.currentTimeMillis() - openedAtMs) / (double) OPEN_ANIM_MS, 0.0, 1.0);
+        double ease = 1.0 - Math.pow(1.0 - anim, 3.0);
+
+        float cx = this.width * 0.5f;
+        float cy = this.height * 0.5f;
+        float minDim = Math.min(this.width, this.height);
+        float outerR = (float) (Math.clamp(minDim * 0.34, 86.0, 134.0) * (0.78 + 0.22 * ease));
+        float innerR = (float) (Math.clamp(minDim * 0.11, 28.0, 42.0) * (0.78 + 0.22 * ease));
+
+        int hovered = activeSector(mouseX, mouseY, options);
+        int equipped = currentEquippedIndex(options);
+
+        g.submitGuiElementRenderState(new WheelRenderState(
+                new Matrix3x2f(g.pose()),
+                g.peekScissorStack(),
+                cx, cy, innerR, outerR,
+                options.size(), hovered, equipped));
+
+        super.extractRenderState(g, mouseX, mouseY, partialTick);
+
+        if (options.isEmpty()) {
+            g.centeredText(this.font, Component.translatable("screen.runrender.skill_wheel.empty"),
+                    (int) cx, (int) cy - 4, 0xFFB8CBE0);
+            return;
+        }
+
+        // Draw labels centered within each radial sector
+        int n = options.size();
+        float labelR = (innerR + outerR) * 0.52f;
+        int maxSliceW = (int) Math.max(44, Math.min(82, (n <= 4 ? 80 : 340.0 / n)));
+        for (int i = 0; i < n; i++) {
+            EnginePayloads.SkillOption opt = options.get(i);
+            double ang = SkillWheelMath.sectorCenterAngleRad(i, n);
+            float pop = (i == hovered) ? 3.5f : 0.0f;
+            int sx = Math.round(cx + (float) Math.cos(ang) * (labelR + pop));
+            int sy = Math.round(cy + (float) Math.sin(ang) * (labelR + pop));
+            String name = Component.translatable(opt.displayName()).getString();
+            String fitted = this.font.plainSubstrByWidth(name, maxSliceW);
+            int textCol = i == hovered ? 0xFFFFFFFF : (i == equipped ? 0xFF9DF0FF : 0xFFD0DEEE);
+            if (i < 9) {
+                String slotTag = Integer.toString(i + 1);
+                g.centeredText(this.font, slotTag, sx, sy - 11, i == hovered ? 0xFF7BE8FF : 0xFF7C94AE);
+                g.centeredText(this.font, fitted, sx, sy - 1, textCol);
+            } else {
+                g.centeredText(this.font, fitted, sx, sy - 4, textCol);
+            }
+        }
+
+        // Draw center hub summary for hovered or currently equipped skill
+        int inspectIdx = hovered >= 0 ? hovered : Math.clamp(equipped, 0, n - 1);
+        EnginePayloads.SkillOption focusOpt = options.get(inspectIdx);
+        String focusName = Component.translatable(focusOpt.displayName()).getString();
+        String fittedFocus = this.font.plainSubstrByWidth(focusName, Math.max(46, (int) (innerR * 1.85f)));
+        g.centeredText(this.font, fittedFocus, (int) cx, (int) cy - 10,
+                hovered >= 0 ? 0xFFFFFFFF : 0xFF8BE8FF);
+
+        String stats = String.format(Locale.ROOT, "%.0f⚡ · %.1fs",
+                focusOpt.energyCost(), focusOpt.cooldownTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND);
+        g.centeredText(this.font, stats, (int) cx, (int) cy + 2, 0xFF9BC2DB);
+
+        String keyName = EngineClientInput.CYCLE_SKILL_KEY.getTranslatedKeyMessage().getString();
+        Component hint = Component.translatable(
+                awaitingHoldRelease ? "screen.runrender.skill_wheel.hint_hold" : "screen.runrender.skill_wheel.hint_tap",
+                keyName);
+        g.centeredText(this.font, hint, (int) cx, (int) (cy + outerR + 14), 0xCCB6CCE2);
+    }
+
+    private record WheelRenderState(
+            Matrix3x2fc pose,
+            ScreenRectangle scissorArea,
+            float cx,
+            float cy,
+            float innerR,
+            float outerR,
+            int count,
+            int hovered,
+            int equipped
+    ) implements GuiElementRenderState {
+        @Override
+        public RenderPipeline pipeline() {
+            return RenderPipelines.GUI;
+        }
+
+        @Override
+        public TextureSetup textureSetup() {
+            return TextureSetup.noTexture();
+        }
+
+        @Override
+        public ScreenRectangle bounds() {
+            int pad = (int) Math.ceil(outerR + 12.0f);
+            return new ScreenRectangle((int) Math.floor(cx) - pad, (int) Math.floor(cy) - pad, pad * 2, pad * 2);
+        }
+
+        @Override
+        public void buildVertices(VertexConsumer vc) {
+            // Subtle outer ring backdrop and center hub disk
+            drawAnnulus(vc, 48, 0.0, Math.PI * 2.0, Math.max(2.0f, innerR - 4.0f), outerR + 8.0f, 0x55060C14);
+            drawAnnulus(vc, 36, 0.0, Math.PI * 2.0, 0.0f, Math.max(4.0f, innerR - 4.0f), 0xD80B131F);
+            drawAnnulus(vc, 36, 0.0, Math.PI * 2.0, Math.max(2.0f, innerR - 5.5f), Math.max(3.5f, innerR - 3.5f),
+                    hovered >= 0 ? 0xCC56DCFF : 0x99496B8E);
+
+            if (count <= 0) return;
+
+            double step = (Math.PI * 2.0) / count;
+            double gap = count > 1 ? Math.min(0.032, step * 0.08) : 0.0;
+            int segsPerSlice = Math.max(4, (int) Math.ceil(48.0 / count));
+
+            for (int i = 0; i < count; i++) {
+                double mid = SkillWheelMath.sectorCenterAngleRad(i, count);
+                double a0 = mid - step * 0.5 + gap;
+                double a1 = mid + step * 0.5 - gap;
+                boolean isHov = i == hovered;
+                boolean isEq = i == equipped;
+
+                float rIn = innerR + 1.0f;
+                float rOut = isHov ? outerR + 6.0f : outerR;
+                int fillCol = isHov ? 0xE61F5178 : (isEq ? 0xD013344D : 0xBA0E1926);
+                int rimCol = isHov ? 0xFF66E6FF : (isEq ? 0xDD3AC0E0 : 0x88425E7C);
+
+                drawAnnulus(vc, segsPerSlice, a0, a1, rIn, rOut, fillCol);
+                drawAnnulus(vc, segsPerSlice, a0, a1, rOut - (isHov ? 2.6f : 1.6f), rOut, rimCol);
+            }
+        }
+
+        private void drawAnnulus(VertexConsumer vc, int segs, double a0, double a1, float rIn, float rOut, int argb) {
+            if (segs <= 0 || rOut <= rIn) return;
+            double da = (a1 - a0) / segs;
+            for (int s = 0; s < segs; s++) {
+                double t0 = a0 + s * da;
+                double t1 = a0 + (s + 1) * da;
+                float c0 = (float) Math.cos(t0), s0 = (float) Math.sin(t0);
+                float c1 = (float) Math.cos(t1), s1 = (float) Math.sin(t1);
+                vc.addVertexWith2DPose(pose, cx + c0 * rOut, cy + s0 * rOut).setColor(argb);
+                vc.addVertexWith2DPose(pose, cx + c0 * rIn,  cy + s0 * rIn ).setColor(argb);
+                vc.addVertexWith2DPose(pose, cx + c1 * rIn,  cy + s1 * rIn ).setColor(argb);
+                vc.addVertexWith2DPose(pose, cx + c1 * rOut, cy + s1 * rOut).setColor(argb);
+            }
+        }
+    }
+}

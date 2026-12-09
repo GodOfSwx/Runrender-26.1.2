@@ -1,0 +1,170 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:void_singularity",
+  "params": {
+    "radius": { "default": 5.5, "min": 0.5, "max": 24.0 },
+    "diameter": { "default": 11.0, "min": 1.0, "max": 48.0 }
+  },
+  "phases": {
+    "pull": {
+      "duration": 2.25,
+      "transitions": [
+        { "on": "SIGNAL", "signal": "hit", "to": "pop" },
+        { "on": "COMPLETE", "to": "pop" }
+      ],
+      "elements": [
+        {
+          "id": "singularity_core",
+          "duration": 2.25,
+          "offset": [0.0, 0.95, 0.0],
+          "rotation": [0.25, { "mul": [{ "time": "ELEMENT" }, 3.8] }, 0.15],
+          "scale": [
+            { "curve": [[0.0, 0.12], [0.12, 0.44], [0.88, 0.48], [1.0, 0.18]] },
+            { "curve": [[0.0, 0.12], [0.12, 0.44], [0.88, 0.48], [1.0, 0.18]] },
+            { "curve": [[0.0, 0.12], [0.12, 0.44], [0.88, 0.48], [1.0, 0.18]] }
+          ],
+          "material": { "color": [0.14, 0.06, 0.24, 0.96], "blend": "ALPHA" },
+          "mesh": { "shape": "SPHERE", "facets": 14, "shading": 0.45, "rimStrength": 2.0 }
+        },
+        {
+          "id": "accretion_torus",
+          "duration": 2.25,
+          "offset": [0.0, 0.95, 0.0],
+          "baseRotationDeg": [20.0, 0.0, 10.0],
+          "rotation": [0.0, { "mul": [{ "time": "ELEMENT" }, 6.4] }, 0.0],
+          "scale": [
+            { "curve": [[0.0, 0.2], [0.12, 1.35], [0.88, 1.15], [1.0, 0.35]] },
+            1.0,
+            { "curve": [[0.0, 0.2], [0.12, 1.35], [0.88, 1.15], [1.0, 0.35]] }
+          ],
+          "material": { "color": [0.76, 0.36, 1.0, 0.88], "blend": "ADDITIVE" },
+          "mesh": { "shape": "TORUS", "radius": 1.0, "tubeRadius": 0.06, "segments": 32, "tubeSegments": 8, "shading": 0.3, "rimStrength": 1.8 }
+        },
+        {
+          "id": "outer_field_torus",
+          "duration": 2.25,
+          "offset": [0.0, 0.2, 0.0],
+          "rotation": [0.0, { "mul": [{ "time": "ELEMENT" }, -1.8] }, 0.0],
+          "scale": [
+            { "mul": [{ "param": "radius" }, { "curve": [[0.0, 0.25], [0.1, 0.96], [0.9, 0.96], [1.0, 0.2]] }] },
+            1.0,
+            { "mul": [{ "param": "radius" }, { "curve": [[0.0, 0.25], [0.1, 0.96], [0.9, 0.96], [1.0, 0.2]] }] }
+          ],
+          "material": {
+            "color": [0.55, 0.24, 0.95, { "curve": [[0.0, 0.0], [0.1, 0.68], [0.88, 0.62], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": { "shape": "TORUS", "radius": 1.0, "tubeRadius": 0.025, "segments": 36, "tubeSegments": 6, "shading": 0.3, "rimStrength": 1.5 }
+        },
+        {
+          "id": "vortex_shards",
+          "duration": 2.2,
+          "offset": [0.0, 0.4, 0.0],
+          "material": { "color": [0.80, 0.46, 1.0, 0.95], "blend": "ADDITIVE" },
+          "emit": {
+            "burst": 10,
+            "rate": 14,
+            "motion": {
+              "shape": "RING",
+              "spread": [3.6, 0.3, 3.6],
+              "vel": [0.0, 0.25, 0.0],
+              "seed": 491,
+              "spinSpeed": 7.5,
+              "vortex": {
+                "swirlSpeed": 5.4,
+                "pullIn": 4.8,
+                "lift": 0.55,
+                "baseRadius": 0.4,
+                "topRadius": 4.8,
+                "height": 1.6
+              }
+            },
+            "particle": {
+              "space": "LOCAL",
+              "capacity": 48,
+              "lifetime": 1.15,
+              "sizeOverLife": [[0.0, 0.24], [0.7, 0.2], [1.0, 0.05]],
+              "alphaOverLife": [[0.0, 0.0], [0.15, 0.95], [0.85, 0.85], [1.0, 0.0]],
+              "mesh": { "shape": "PYRAMID", "orientation": "VELOCITY", "shading": 0.5, "rimStrength": 1.4 }
+            }
+          }
+        }
+      ]
+    },
+    "pop": {
+      "duration": 0.9,
+      "elements": [
+        {
+          "id": "pop_flash",
+          "duration": 0.24,
+          "offset": [0.0, 0.95, 0.0],
+          "scale": [
+            { "curve": [[0.0, 0.2], [0.35, 1.45], [1.0, 0.1]] },
+            { "curve": [[0.0, 0.2], [0.35, 1.45], [1.0, 0.1]] },
+            { "curve": [[0.0, 0.2], [0.35, 1.45], [1.0, 0.1]] }
+          ],
+          "material": {
+            "color": [0.88, 0.55, 1.0, { "curve": [[0.0, 1.0], [0.6, 0.85], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": { "shape": "SPHERE", "facets": 14, "shading": 0.2, "rimStrength": 2.0 }
+        },
+        {
+          "id": "pop_shock_ring",
+          "duration": 0.55,
+          "offset": [0.0, 0.65, 0.0],
+          "scale": [
+            { "mul": [{ "param": "radius" }, { "curve": [[0.0, 0.06], [0.35, 0.66], [1.0, 1.02]] }] },
+            1.0,
+            { "mul": [{ "param": "radius" }, { "curve": [[0.0, 0.06], [0.35, 0.66], [1.0, 1.02]] }] }
+          ],
+          "material": {
+            "color": [0.82, 0.42, 1.0, { "curve": [[0.0, 0.98], [0.55, 0.65], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": { "shape": "TORUS", "radius": 1.0, "tubeRadius": 0.06, "segments": 36, "tubeSegments": 8, "shading": 0.25, "rimStrength": 1.9 }
+        },
+        {
+          "id": "pop_distortion",
+          "duration": 0.55,
+          "offset": [0.0, 0.85, 0.0],
+          "baseRotationDeg": [90.0, 0.0, 0.0],
+          "material": { "color": [0.85, 0.72, 1.0, 0.9], "blend": "ALPHA" },
+          "distortion": {
+            "minRadius": 0.4,
+            "maxRadius": 5.5,
+            "thicknessRatio": 0.24,
+            "strength": 0.78,
+            "facets": 36,
+            "facing": "ELEMENT"
+          }
+        },
+        {
+          "id": "pop_burst_shards",
+          "duration": 0.85,
+          "offset": [0.0, 0.9, 0.0],
+          "material": { "color": [0.86, 0.52, 1.0, 0.96], "blend": "ADDITIVE" },
+          "emit": {
+            "burst": 16,
+            "rate": 0,
+            "motion": {
+              "shape": "SPHERE",
+              "spread": [0.4, 0.4, 0.4],
+              "radialSpeed": 8.0,
+              "velJitter": [1.1, 0.8, 1.1],
+              "seed": 509
+            },
+            "particle": {
+              "space": "LOCAL",
+              "capacity": 24,
+              "lifetime": 0.75,
+              "sizeOverLife": [[0.0, 0.3], [0.6, 0.2], [1.0, 0.05]],
+              "alphaOverLife": [[0.0, 1.0], [0.7, 0.8], [1.0, 0.0]],
+              "mesh": { "shape": "CONE", "facets": 8, "orientation": "VELOCITY", "shading": 0.35, "rimStrength": 1.4 }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

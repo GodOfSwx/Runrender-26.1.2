@@ -1,0 +1,99 @@
+{
+  "schema_version": 2,
+  "id": "runrender:berserk_exec_gt",
+  "display_name": "Berserk Execution GT",
+  "enabled": true,
+  "rules": [
+    {
+      "hook": "ON_HIT",
+      "when": {
+        "any_of": [
+          { "has_status_tag": "curse", "role": "TARGET" },
+          { "backstab": true }
+        ]
+      },
+      "icd_ticks": 0,
+      "effects": [
+        {
+          "kind": "CLEANSE_STATUS",
+          "target": "TARGET",
+          "cleanse": { "tag": "curse", "max_remove": 1 }
+        },
+        {
+          "kind": "HEAL",
+          "target": "SELF",
+          "amount": 2.0
+        },
+        {
+          "kind": "MODIFY_ENERGY",
+          "target": "SELF",
+          "amount": 15.0
+        }
+      ]
+    },
+    {
+      "hook": "ON_OVERKILL",
+      "when": { "left": "overkill_amount", "op": ">=", "right": 0.5 },
+      "icd_ticks": 0,
+      "effects": [
+        {
+          "kind": "APPLY_STATUS",
+          "target": "SELF",
+          "status": {
+            "id": "runrender:exec_frenzy_gt",
+            "kind": "HASTE",
+            "duration_ticks": 80,
+            "potency": 0.2,
+            "stat_modifiers": {
+              "damage_dealt_delta": 0.5,
+              "cooldown_haste_delta": 1.0
+            }
+          }
+        },
+        {
+          "kind": "HEAL",
+          "target": "SELF",
+          "amount": "min(6, overkill_amount)"
+        }
+      ]
+    },
+    {
+      "hook": "ON_SHIELD_BREAK",
+      "icd_ticks": 4,
+      "effects": [
+        {
+          "kind": "APPLY_STATUS",
+          "target": "SELF",
+          "status": {
+            "id": "runrender:shield_break_surge_gt",
+            "kind": "HASTE",
+            "duration_ticks": 80,
+            "potency": 0.25,
+            "stat_modifiers": {
+              "damage_taken_delta": -0.5,
+              "cc_resist_delta": 1.0
+            }
+          }
+        },
+        {
+          "kind": "MODIFY_COOLDOWN",
+          "target": "SELF",
+          "cooldown_skill_id": "runrender:pkg3b_strike_gt",
+          "amount": -10
+        }
+      ]
+    },
+    {
+      "hook": "ON_DAMAGED",
+      "when": { "has_status_tag": "probe_ondmg", "role": "SELF" },
+      "icd_ticks": 0,
+      "effects": [
+        {
+          "kind": "MODIFY_ENERGY",
+          "target": "SELF",
+          "amount": 25.0
+        }
+      ]
+    }
+  ]
+}

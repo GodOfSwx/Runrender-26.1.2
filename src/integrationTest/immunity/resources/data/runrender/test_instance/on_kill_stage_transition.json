@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:on_kill_stage_transition",
+  "max_ticks": 80,
+  "required": true,
+  "structure": "minecraft:empty"
+}

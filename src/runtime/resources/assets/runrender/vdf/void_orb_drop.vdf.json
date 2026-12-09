@@ -1,0 +1,92 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:void_orb_drop",
+  "params": {
+    "radius": { "default": 3.0, "min": 0.5, "max": 12.0 }
+  },
+  "phases": {
+    "flight": {
+      "duration": 4.0,
+      "transitions": [
+        { "on": "SIGNAL", "signal": "activate", "to": "pull" }
+      ],
+      "elements": [
+        {
+          "id": "flight_black_orb",
+          "duration": 4.0,
+          "scale": [0.42, 0.42, 0.42],
+          "material": { "color": [0.05, 0.03, 0.08, 0.98], "blend": "ALPHA" },
+          "mesh": { "shape": "SPHERE", "facets": 14, "shading": 0.35, "rimStrength": 1.6 }
+        },
+        {
+          "id": "flight_violet_aura",
+          "duration": 4.0,
+          "scale": [0.56, 0.56, 0.56],
+          "material": { "color": [0.68, 0.25, 0.98, 0.55], "blend": "ADDITIVE" },
+          "mesh": { "shape": "SPHERE", "facets": 12, "shading": 0.2, "rimStrength": 1.8 }
+        }
+      ]
+    },
+    "pull": {
+      "duration": 5.0,
+      "elements": [
+        {
+          "id": "void_core_sphere",
+          "duration": 5.0,
+          "scale": [
+            { "curve": [[0.0, 0.42], [0.08, 0.65], [0.92, 0.65], [1.0, 0.15]] },
+            { "curve": [[0.0, 0.42], [0.08, 0.65], [0.92, 0.65], [1.0, 0.15]] },
+            { "curve": [[0.0, 0.42], [0.08, 0.65], [0.92, 0.65], [1.0, 0.15]] }
+          ],
+          "material": { "color": [0.04, 0.02, 0.07, 0.98], "blend": "ALPHA" },
+          "mesh": { "shape": "SPHERE", "facets": 16, "shading": 0.4, "rimStrength": 2.0 }
+        },
+        {
+          "id": "void_field_ring",
+          "duration": 5.0,
+          "orientationSpace": "WORLD",
+          "rotation": [0.0, { "mul": [{ "time": "ELEMENT" }, -1.8] }, 0.0],
+          "scale": [
+            { "mul": [{ "param": "radius" }, { "curve": [[0.0, 0.3], [0.08, 1.0], [0.92, 1.0], [1.0, 0.2]] }] },
+            1.0,
+            { "mul": [{ "param": "radius" }, { "curve": [[0.0, 0.3], [0.08, 1.0], [0.92, 1.0], [1.0, 0.2]] }] }
+          ],
+          "material": { "color": [0.64, 0.24, 0.96, 0.72], "blend": "ADDITIVE" },
+          "mesh": { "shape": "TORUS", "radius": 1.0, "tubeRadius": 0.03, "segments": 36, "tubeSegments": 6, "shading": 0.25, "rimStrength": 1.5 }
+        },
+        {
+          "id": "purple_inward_vortex",
+          "duration": 5.0,
+          "material": { "color": [0.76, 0.38, 1.0, 0.95], "blend": "ADDITIVE" },
+          "emit": {
+            "burst": 16,
+            "rate": 24,
+            "motion": {
+              "shape": "SPHERE",
+              "spread": [3.0, 1.4, 3.0],
+              "vel": [0.0, 0.0, 0.0],
+              "seed": 771,
+              "spinSpeed": 5.0,
+              "vortex": {
+                "swirlSpeed": 4.2,
+                "pullIn": 5.2,
+                "lift": 0.0,
+                "baseRadius": 0.18,
+                "topRadius": 0.45,
+                "height": 1.2
+              }
+            },
+            "particle": {
+              "space": "LOCAL",
+              "capacity": 48,
+              "lifetime": 0.65,
+              "sizeOverLife": [[0.0, 0.14], [0.5, 0.2], [1.0, 0.05]],
+              "alphaOverLife": [[0.0, 0.8], [0.6, 1.0], [1.0, 0.0]],
+              "mesh": { "shape": "SPHERE", "facets": 8, "shading": 0.2, "rimStrength": 1.2 }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

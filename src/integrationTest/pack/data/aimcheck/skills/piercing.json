@@ -1,0 +1,33 @@
+{
+  "schema_version": 2,
+  "display_name": "Aimcheck Piercing",
+  "allow_lock_on": false,
+  "cooldown_ticks": 0,
+  "energy_cost": 0.0,
+  "stage": {
+    "max_active_per_server": 64,
+    "motion": {
+      "mode": "STRAIGHT",
+      "speed_per_tick": 5.0,
+      "max_range": 14.0,
+      "hit_radius": 0.25,
+      "launch_forward_offset": 1.45,
+      "pierce_entities": true,
+      "rehit_on_reentry": true
+    },
+    "detector": {
+      "shape": "POINT_SPHERE",
+      "radius": 0.0
+    },
+    "cadence": { "mode": "INSTANT_CONTACT" },
+    "effects": {
+      "min_damage": 4.0,
+      "max_damage": 4.0,
+      "knockback_strength": 0.0,
+      "knockback_lift": 0.0
+    }
+  },
+  "vfx": {
+    "asset": "aimcheck:generic"
+  }
+}

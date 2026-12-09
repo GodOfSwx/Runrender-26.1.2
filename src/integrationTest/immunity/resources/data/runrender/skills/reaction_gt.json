@@ -1,0 +1,35 @@
+{
+  "schema_version": 2,
+  "id": "runrender:reaction_gt",
+  "display_name": "Reaction GameTest",
+  "cooldown_ticks": 60,
+  "energy_cost": 5.0,
+  "stage": {
+    "max_active_per_caster": 1,
+    "motion": { "mode": "CASTER_ATTACHED", "range": 1.5, "horizontal_only": true },
+    "detector": {
+      "shape": "CONE_SWEEP",
+      "half_angle_deg": 45.0,
+      "vertical_tolerance": 2.4,
+      "max_targets": 8,
+      "radial_falloff": true,
+      "selector": { "require_los": true, "priority": "NEAREST" }
+    },
+    "cadence": { "mode": "DELAYED_CONTACT", "delay_ticks": 0 },
+    "effects": {
+      "damage": 0.0,
+      "melee_damage_source": true
+    }
+  },
+  "damage_immunity": {
+    "on_cast": {
+      "duration_ticks": 20,
+      "heal_amount": 3.0,
+      "cooldown_reduction_ticks": 20,
+      "reflect_damage": 4.0
+    }
+  },
+  "vfx": {
+    "asset": "runrender:aegis_ward"
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:arc_blade_3d",
+  "phases": {
+    "slash": {
+      "duration": 1.4,
+      "elements": [
+        {
+          "id": "crescent_blade",
+          "duration": 1.4,
+          "offset": [0.0, 1.0, 0.0],
+          "scale": [1.9, 1.9, 1.9],
+          "rotation": [0.22, { "mul": [{ "time": "ELEMENT" }, 7.5] }, -0.18],
+          "material": {
+            "color": [0.42, 0.9, 1.0, { "curve": [[0.0, 0.0], [0.12, 0.96], [0.72, 0.82], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": { "shape": "ARC_BLADE", "shading": 0.6, "rimStrength": 1.25 }
+        },
+        {
+          "id": "shock_shell",
+          "duration": 1.4,
+          "offset": [0.0, 0.12, 0.0],
+          "scale": [
+            { "curve": [[0.0, 0.5], [0.5, 2.2], [1.0, 2.7]] },
+            0.35,
+            { "curve": [[0.0, 0.5], [0.5, 2.2], [1.0, 2.7]] }
+          ],
+          "material": {
+            "color": [0.75, 0.95, 1.0, { "curve": [[0.0, 0.85], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": { "shape": "RING_SHELL", "shading": 0.35, "rimStrength": 0.9 }
+        },
+        {
+          "id": "shard_sparks",
+          "duration": 1.4,
+          "offset": [0.0, 1.0, 0.0],
+          "material": { "color": [0.55, 0.92, 1.0, 0.95], "blend": "ALPHA" },
+          "emit": {
+            "burst": 10,
+            "rate": 16,
+            "motion": {
+              "shape": "RING",
+              "spread": [0.6, 0.15, 0.6],
+              "vel": [0.0, 1.8, 0.0],
+              "radialSpeed": 3.4,
+              "accel": [0.0, -9.8, 0.0],
+              "spinSpeed": 6.5,
+              "seed": 31
+            },
+            "particle": {
+              "capacity": 28,
+              "lifetime": 0.75,
+              "sizeOverLife": [[0.0, 0.16], [0.7, 0.12], [1.0, 0.0]],
+              "alphaOverLife": [[0.0, 1.0], [1.0, 0.0]],
+              "mesh": { "shape": "PYRAMID", "shading": 0.85, "rimStrength": 0.6 }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,122 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:prism_javelin",
+  "initial_phase": "charge",
+  "params": {
+    "power": { "default": 1.0, "min": 0.8, "max": 1.35 }
+  },
+  "paths": {
+    "flight_line": { "kind": "LINEAR", "space": "LOCAL", "from": [0, 0, 0], "to": [0, 0, 21.45] }
+  },
+  "phases": {
+    "charge": {
+      "duration": 2.25,
+      "elements": [
+        {
+          "id": "charge_prism",
+          "duration": 2.25,
+          "rotation": [0, 0, {"mul": [{"time": "ELEMENT"}, 2.2]}],
+          "scale": [
+            {"curve": [[0, 0.24], [0.18, 0.65], [1, 0.90]]},
+            {"curve": [[0, 0.24], [0.18, 0.65], [1, 0.90]]},
+            {"curve": [[0, 0.35], [0.22, 0.66], [1, 0.80]]}
+          ],
+          "material": {
+            "color": [0.81, 0.96, 1, {"curve": [[0, 0], [0.06, 0.82], [0.22, 1], [1, 1]]}],
+            "blend": "ALPHA"
+          },
+          "mesh": { "resource": "runrender:models/vfx/prism_javelin.obj", "shading": 0.82, "rimStrength": 0.31 }
+        }
+      ],
+      "transitions": [
+        { "on": "SIGNAL", "signal": "release", "to": "flight" },
+        { "on": "COMPLETE", "to": "flight", "anchor": "charge_prism" }
+      ]
+    },
+    "flight": {
+      "duration": 1.65,
+      "elements": [
+        {
+          "id": "flying_prism",
+          "duration": 1.65,
+          "path": "flight_line",
+          "rotation": [0, 0, {"mul": [{"time": "ELEMENT"}, 5.4]}],
+          "scale": [
+            {"param": "power"},
+            {"param": "power"},
+            1.0
+          ],
+          "material": { "color": [0.87, 0.97, 1.0, 1.0], "blend": "ALPHA" },
+          "mesh": { "resource": "runrender:models/vfx/prism_javelin.obj", "shading": 0.82, "rimStrength": 0.34 }
+        },
+        {
+          "id": "flight_wake",
+          "duration": 1.65,
+          "path": "flight_line",
+          "offset": [0, 0, -1.02],
+          "material": { "color": [0.18, 0.62, 1.0, 0.7], "blend": "ADDITIVE" },
+          "ribbon": {
+            "facing": "TUBE", "tubeSides": 6, "maxPoints": 30, "spacing": 0.075, "lifetime": 0.22,
+            "widthOverLife": [[0, 0.077], [0.48, 0.054], [1, 0.004]],
+            "colorOverLife": [[0, [0.56, 0.97, 1, 0.78]], [0.55, [0.30, 0.65, 1, 0.45]], [1, [0.30, 0.25, 0.90, 0]]]
+          }
+        }
+      ],
+      "transitions": [
+        { "on": "SIGNAL", "signal": "hit", "to": "impact" },
+        { "on": "COMPLETE", "to": "impact", "anchor": "flying_prism" }
+      ]
+    },
+    "impact": {
+      "duration": 0.88,
+      "elements": [
+        {
+          "id": "impact_core",
+          "duration": 0.17,
+          "scale": [
+            {"curve": [[0, 0.12], [0.28, 0.38], [1, 0.63]]},
+            {"curve": [[0, 0.12], [0.28, 0.38], [1, 0.63]]},
+            {"curve": [[0, 0.12], [0.28, 0.38], [1, 0.63]]}
+          ],
+          "material": { "color": [0.34, 0.7, 1.0, {"curve": [[0, 0.78], [0.34, 0.48], [1, 0]]}], "blend": "ADDITIVE" },
+          "mesh": { "shape": "SPHERE", "facets": 8, "shading": 0.25, "rimStrength": 0.2 }
+        },
+        {
+          "id": "impact_crown",
+          "duration": 0.65,
+          "orientationSpace": "WORLD",
+          "scale": [
+            {"mul": [{"param": "power"}, {"curve": [[0, 0.4], [0.42, 1.65], [1, 2.5]]}]},
+            {"curve": [[0, 0.76], [1, 0.21]]},
+            {"mul": [{"param": "power"}, {"curve": [[0, 0.4], [0.42, 1.65], [1, 2.5]]}]}
+          ],
+          "material": {
+            "color": [0.21, 0.70, 1.0, {"curve": [[0, 0.95], [0.35, 0.78], [1, 0]]}],
+            "blend": "ALPHA"
+          },
+          "mesh": { "shape": "TORUS", "radius": 0.67, "tubeRadius": 0.08, "segments": 28, "tubeSegments": 8,
+                    "shading": 0.55, "rimStrength": 0.34 }
+        },
+        {
+          "id": "impact_splinters",
+          "duration": 0.88,
+          "material": { "color": [0.32, 0.72, 1.0, 1.0], "blend": "ALPHA" },
+          "emit": {
+            "burst": 17,
+            "motion": {
+              "shape": "RING", "spread": [0.17, 0.12, 0.17],
+              "vel": [0, 1.8, 0], "velJitter": [0.45, 0.8, 0.45], "radialSpeed": 3.2,
+              "accel": [0, -6.2, 0], "drag": 1.1, "spinSpeed": 1.5, "seed": 651
+            },
+            "particle": {
+              "capacity": 20, "lifetime": 0.76, "sizeJitter": 0.25,
+              "sizeOverLife": [[0, 0.24], [0.7, 0.17], [1, 0.09]],
+              "alphaOverLife": [[0, 1], [0.56, 0.95], [1, 0]],
+              "mesh": { "shape": "CONE", "facets": 6, "orientation": "VELOCITY", "shading": 0.66, "rimStrength": 0.52 }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

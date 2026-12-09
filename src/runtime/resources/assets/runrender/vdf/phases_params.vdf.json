@@ -1,0 +1,67 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:phases_params",
+  "initial_phase": "advance",
+  "params": {
+    "scale": { "default": 1.0, "min": 0.35, "max": 2.5 },
+    "spinRate": { "default": 2.2, "min": 0.0, "max": 8.0 }
+  },
+  "phases": {
+    "advance": {
+      "duration": 1.0,
+      "elements": [
+        {
+          "id": "orbiter",
+          "duration": 1.0,
+          "path": { "kind": "LINEAR", "space": "LOCAL", "from": [0.0, 0.0, -1.2], "to": [0.0, 0.0, 0.0] },
+          "scale": [
+            { "mul": [0.75, { "param": "scale" }] },
+            { "mul": [0.75, { "param": "scale" }] },
+            { "mul": [0.75, { "param": "scale" }] }
+          ],
+          "material": { "color": [0.4, 0.9, 1.0, 0.9], "blend": "ADDITIVE" },
+          "mesh": { "shape": "SPHERE", "shading": 0.6, "rimStrength": 0.95 }
+        }
+      ],
+      "next": { "on": "COMPLETE", "to": "hold", "anchor": "orbiter" }
+    },
+    "hold": {
+      "duration": 2.5,
+      "elements": [
+        {
+          "id": "spin_ring",
+          "duration": 2.5,
+          "scale": [{ "param": "scale" }, { "param": "scale" }, { "param": "scale" }],
+          "baseRotation": [1.5707963, 0.0, 0.0],
+          "rotation": [0.0, { "mul": [{ "time": "PHASE" }, { "param": "spinRate" }] }, 0.0],
+          "material": { "color": [0.95, 0.85, 0.4, 0.95], "blend": "ADDITIVE" },
+          "radial": { "diameter": 1.6, "innerDiameter": 1.05, "facing": "ELEMENT" }
+        }
+      ],
+      "transitions": [
+        { "on": "SIGNAL", "signal": "trigger", "to": "burst" },
+        { "on": "TIME", "at": 2.4, "to": "burst" }
+      ]
+    },
+    "burst": {
+      "duration": 0.9,
+      "elements": [
+        {
+          "id": "pulse_ring",
+          "duration": 0.9,
+          "baseRotation": [1.5707963, 0.0, 0.0],
+          "scale": [
+            { "mul": [{ "param": "scale" }, { "add": [1.0, { "mul": [{ "time": "LIFE" }, 1.5] }] }] },
+            { "mul": [{ "param": "scale" }, { "add": [1.0, { "mul": [{ "time": "LIFE" }, 1.5] }] }] },
+            { "mul": [{ "param": "scale" }, { "add": [1.0, { "mul": [{ "time": "LIFE" }, 1.5] }] }] }
+          ],
+          "material": {
+            "color": [0.6, 0.95, 1.0, { "curve": [[0, 1.0], [1, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "radial": { "diameter": 1.4, "innerDiameter": 0.9, "facing": "ELEMENT" }
+        }
+      ]
+    }
+  }
+}

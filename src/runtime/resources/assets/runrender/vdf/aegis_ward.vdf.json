@@ -1,0 +1,50 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:aegis_ward",
+  "phases": {
+    "ward": {
+      "duration": 2.0,
+      "elements": [
+        {
+          "id": "ward_shell",
+          "duration": 2.0,
+          "offset": [0.0, 1.0, 0.0],
+          "scale": [
+            { "add": [2.25, { "mul": [0.08, { "sin": { "mul": [{ "time": "ELEMENT" }, 8.0] } }] }] },
+            { "add": [2.25, { "mul": [0.08, { "sin": { "mul": [{ "time": "ELEMENT" }, 8.0] } }] }] },
+            { "add": [2.25, { "mul": [0.08, { "sin": { "mul": [{ "time": "ELEMENT" }, 8.0] } }] }] }
+          ],
+          "material": {
+            "color": [0.24, 0.78, 1.0, { "curve": [[0.0, 0.0], [0.08, 0.42], [0.85, 0.34], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": { "shape": "SPHERE", "facets": 22, "shading": 0.12, "rimStrength": 2.0 }
+        },
+        {
+          "id": "ward_ring_a",
+          "duration": 2.0,
+          "offset": [0.0, 0.95, 0.0],
+          "rotation": [0.22, { "mul": [{ "time": "ELEMENT" }, 3.4] }, 0.14],
+          "material": {
+            "color": [0.38, 0.88, 1.0, { "curve": [[0.0, 0.0], [0.08, 0.85], [0.85, 0.72], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": { "shape": "TORUS", "radius": 1.15, "tubeRadius": 0.045, "segments": 32, "tubeSegments": 8,
+                    "shading": 0.35, "rimStrength": 1.6 }
+        },
+        {
+          "id": "ward_ring_b",
+          "duration": 2.0,
+          "offset": [0.0, 0.95, 0.0],
+          "rotation": [-0.30, { "mul": [{ "time": "ELEMENT" }, -4.0] }, 0.75],
+          "material": {
+            "color": [0.95, 0.84, 0.38, { "curve": [[0.0, 0.0], [0.08, 0.78], [0.85, 0.65], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "mesh": { "shape": "TORUS", "radius": 1.24, "tubeRadius": 0.036, "segments": 32, "tubeSegments": 8,
+                    "shading": 0.35, "rimStrength": 1.6 }
+        }
+      ]
+    }
+  }
+}

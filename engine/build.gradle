@@ -1,0 +1,147 @@
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.tasks.Classpath
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import java.nio.file.Files
+import java.util.jar.JarFile
+
+plugins {
+    id 'java-library'
+    id 'jacoco'
+}
+
+group = rootProject.property('mod_group_id')
+version = rootProject.property('mod_version')
+
+repositories {
+    mavenCentral()
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+sourceSets {
+    main {
+        java.srcDirs = [rootProject.file('src/engine/java')]
+        resources.srcDirs = [rootProject.file('src/engine/resources')]
+    }
+    test {
+        java.srcDirs = [rootProject.file('src/engine/test/java')]
+    }
+}
+
+dependencies {
+    implementation 'com.google.code.gson:gson:2.10.1'
+    testImplementation platform('org.junit:junit-bom:5.10.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
+    options.compilerArgs.addAll(['-Xlint:all', '-Werror'])
+}
+
+abstract class VerifyEngineBoundaryTask extends DefaultTask {
+    private static final List<String> FORBIDDEN_CLASS_PREFIXES = [
+            'net/minecraft/', 'net/neoforged/', 'net/minecraftforge/', 'net/fabricmc/',
+            'dev/runrender/core/', 'dev/runrender/runtime/',
+            'dev/runrender/model/', 'dev/runrender/definition/', 'dev/runrender/playback/',
+            'dev/runrender/simulation/', 'dev/runrender/presentation/', 'dev/runrender/expr/',
+            'org/lwjgl/', 'org/joml/', 'com/mojang/'
+    ]
+    private static final java.util.regex.Pattern FORBIDDEN_PLATFORM_OR_SIBLING =
+            java.util.regex.Pattern.compile(
+                    '\\b(?:net\\.minecraft|net\\.neoforged|net\\.minecraftforge|net\\.fabricmc|' +
+                            'dev\\.runrender\\.core|dev\\.runrender\\.runtime|' +
+                            'dev\\.runrender\\.model|dev\\.runrender\\.definition|dev\\.runrender\\.playback|' +
+                            'dev\\.runrender\\.simulation|dev\\.runrender\\.presentation|dev\\.runrender\\.expr|' +
+                            'org\\.lwjgl|org\\.joml|com\\.mojang)\\.'
+            )
+
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getProductionSources()
+
+    @Classpath
+    abstract ConfigurableFileCollection getRuntimeArtifacts()
+
+    @TaskAction
+    void verify() {
+        def violations = []
+        productionSources.files.each { sourceFile ->
+            sourceFile.eachLine('UTF-8') { line, lineNumber ->
+                if (FORBIDDEN_PLATFORM_OR_SIBLING.matcher(line).find()) {
+                    violations << "${sourceFile.name}:${lineNumber} references forbidden platform, runtime, or core package"
+                }
+            }
+        }
+        runtimeArtifacts.files.each { artifact ->
+            if (artifact.isDirectory()) {
+                def root = artifact.toPath()
+                Files.walk(root).withCloseable { paths ->
+                    paths.filter { Files.isRegularFile(it) }.forEach { path ->
+                        def entry = root.relativize(path).toString().replace('\\', '/')
+                        if (FORBIDDEN_CLASS_PREFIXES.any { entry.startsWith(it) }) {
+                            violations << "runtime dir ${artifact.name} contains forbidden class ${entry}"
+                        }
+                    }
+                }
+            } else if (artifact.isFile() && artifact.name.endsWith('.jar')) {
+                new JarFile(artifact).withCloseable { jar ->
+                    def entries = jar.entries()
+                    while (entries.hasMoreElements()) {
+                        def entry = entries.nextElement().name
+                        if (FORBIDDEN_CLASS_PREFIXES.any { entry.startsWith(it) }) {
+                            violations << "runtime jar ${artifact.name} contains forbidden class ${entry}"
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw new GradleException('engine boundary violations:\n - ' + violations.join('\n - '))
+        }
+    }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
+
+tasks.register('verifyEngineBoundary', VerifyEngineBoundaryTask) {
+    group = 'verification'
+    description = 'Enforces zero platform, runtime, or core dependencies in :engine.'
+    productionSources.from(sourceSets.main.allJava)
+    runtimeArtifacts.from(configurations.runtimeClasspath)
+}
+
+jacoco { toolVersion = '0.8.14' }
+
+tasks.named('jacocoTestReport') {
+    dependsOn tasks.named('test')
+    reports { xml.required = true; html.required = true }
+}
+
+tasks.named('jacocoTestCoverageVerification') {
+    dependsOn tasks.named('test')
+    violationRules {
+        rule {
+            limit { counter = 'LINE'; value = 'COVEREDRATIO'; minimum = 0.72 }
+            limit { counter = 'BRANCH'; value = 'COVEREDRATIO'; minimum = 0.52 }
+        }
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('verifyEngineBoundary')
+    dependsOn tasks.named('jacocoTestCoverageVerification'), tasks.named('jacocoTestReport')
+}
+
+base {
+    archivesName = 'runrender-engine'
+}

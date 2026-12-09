@@ -1,0 +1,57 @@
+{
+  "schema_version": 2,
+  "id": "runrender:void_singularity",
+  "display_name": "skill.runrender.void_singularity",
+  "cooldown_ticks": 90,
+  "max_charges": 1,
+  "energy_cost": 26.0,
+  "allow_lock_on": true,
+  "stage": {
+    "max_active_per_server": 32,
+    "motion": {
+      "mode": "STATIONARY",
+      "cast_range": 14.0,
+      "ground": { "anchor_to_surface": true, "snap_down_range": 3.5 }
+    },
+    "detector": {
+      "shape": "POINT_SPHERE",
+      "radius": 5.5,
+      "radial_falloff": true,
+      "selector": { "require_los": false, "priority": "NEAREST" }
+    },
+    "cadence": { "mode": "PERIODIC", "duration_ticks": 44, "interval_ticks": 5 },
+    "effects": {
+      "damage": 1.4,
+      "pull_strength": 0.36,
+      "lift_strength": 0.1,
+      "end_pop_damage": 7.5,
+      "end_pop_knockback": 1.1,
+      "sounds": { "cast": "minecraft:entity.breeze.whirl" }
+    }
+  },
+  "on_hit_statuses": [
+    {
+      "id": "void_gravity",
+      "kind": "SLOW",
+      "duration_ticks": 30,
+      "potency": 0.35,
+      "stack_rule": "REFRESH",
+      "trigger": "ON_TOUCH",
+      "icd_ticks": 10
+    },
+    {
+      "id": "void_mark",
+      "kind": "MARK",
+      "duration_ticks": 80,
+      "max_stacks": 3,
+      "stack_rule": "STACK_INTENSITY",
+      "trigger": "ON_TOUCH",
+      "icd_ticks": 15
+    }
+  ],
+  "vfx": {
+    "asset": "runrender:void_singularity",
+    "hit_signal": "hit",
+    "tail_seconds": 1.1
+  }
+}

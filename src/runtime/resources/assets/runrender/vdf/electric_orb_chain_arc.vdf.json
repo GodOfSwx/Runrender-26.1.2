@@ -1,0 +1,67 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:electric_orb_chain_arc",
+  "params": {
+    "reach": {
+      "default": 1,
+      "min": 0,
+      "max": 64
+    }
+  },
+  "phases": {
+    "zap": {
+      "duration": 0.25,
+      "elements": [
+        {
+          "id": "chain_lightning",
+          "duration": 0.25,
+          "scale": [
+            1,
+            1,
+            {
+              "param": "reach"
+            }
+          ],
+          "material": {
+            "color": [
+              0.67,
+              0.48,
+              1,
+              {
+                "curve": [
+                  [
+                    0,
+                    0.95
+                  ],
+                  [
+                    0.28,
+                    0.81
+                  ],
+                  [
+                    1,
+                    0
+                  ]
+                ]
+              }
+            ],
+            "blend": "ADDITIVE"
+          },
+          "arc": {
+            "distribution": "AXIAL",
+            "arcCount": 2,
+            "segments": 6,
+            "minRadius": 0,
+            "maxRadius": 0.5,
+            "width": 0.028,
+            "glowWidth": 2,
+            "coreRatio": 0.58,
+            "jitter": 0.27,
+            "forkChance": 0.23,
+            "pulseFrequency": 10,
+            "seed": 613
+          }
+        }
+      ]
+    }
+  }
+}

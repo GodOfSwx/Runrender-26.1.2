@@ -1,0 +1,64 @@
+{
+  "schema_version": 2,
+  "id": "runrender:void_orb_drop",
+  "display_name": "skill.runrender.void_orb_drop",
+  "cooldown_ticks": 80,
+  "energy_cost": 25.0,
+  "allow_lock_on": true,
+  "stages": [
+    {
+      "id": "flight",
+      "max_active_per_server": 32,
+      "motion": {
+        "mode": "GRAVITY",
+        "speed_per_tick": 0.85,
+        "gravity_per_tick": 0.045,
+        "max_range": 22.0,
+        "hit_radius": 0.45,
+        "launch_forward_offset": 1.25,
+        "ground": {
+          "hover_height": 1.0,
+          "stop_at_hover": true
+        }
+      },
+      "detector": { "shape": "NONE" },
+      "cadence": { "mode": "INSTANT_CONTACT" },
+      "transitions": {
+        "on_ground_hover": { "to": "pull", "signal": "activate" },
+        "on_block_hit": { "to": "pull", "signal": "activate" },
+        "on_expire": { "to": "pull", "signal": "activate" }
+      }
+    },
+    {
+      "id": "pull",
+      "on_enter_vfx_signal": "activate",
+      "max_active_per_server": 32,
+      "motion": { "mode": "STATIONARY", "cast_range": 0.0, "ground": { "anchor_to_surface": false } },
+      "detector": {
+        "shape": "POINT_SPHERE",
+        "radius": 3.0,
+        "radial_falloff": false,
+        "selector": { "require_los": false, "priority": "NEAREST" }
+      },
+      "cadence": {
+        "mode": "PERIODIC",
+        "initial_pulse_delay_ticks": 0,
+        "duration_ticks": 100,
+        "interval_ticks": 20
+      },
+      "effects": {
+        "damage": 3.0,
+        "pull_strength": 0.38,
+        "lift_strength": 0.04,
+        "sounds": {
+          "cast": "minecraft:entity.breeze.whirl",
+          "pulse": "minecraft:entity.warden.sonic_boom"
+        }
+      }
+    }
+  ],
+  "vfx": {
+    "asset": "runrender:void_orb_drop",
+    "tail_seconds": 0.8
+  }
+}

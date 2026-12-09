@@ -1,0 +1,195 @@
+package dev.runrender.runtime.client;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class VfxPerfMonitorTest {
+    @Test
+    void telegraphGeometryAloneProducesAnExtractSample() {
+        VfxPerfMonitor.setEnabled(true);
+        var preview = new VfxGeometry(0L);
+        preview.radialQuads = 24;
+        preview.ribbonQuads = 4;
+        VfxPerfMonitor.endTelegraphExtract(System.nanoTime() - 400_000L, preview);
+        VfxPerfMonitor.beginFrameBucket();
+        VfxPerfMonitor.onFramePost(null);
+        String line = VfxPerfMonitor.hudLine2();
+        assertTrue(line.contains("E0 P0 G0 Q28 D0 T28"), line);
+        assertFalse(line.contains("p95 0.00) [Ext"), line);
+
+        VfxPerfMonitor.beginFrameBucket();
+        VfxPerfMonitor.onFramePost(null);
+        VfxPerfMonitor.maybeRefreshFormattedLines(System.nanoTime() + 250_000_000L);
+        assertTrue(VfxPerfMonitor.hudLine2().contains("E0 P0 G0 Q0 D0 T0"), VfxPerfMonitor.hudLine2());
+    }
+
+    @AfterEach
+    void tearDown() {
+        VfxPerfMonitor.setEnabled(false);
+        VfxPerfMonitor.resetStats();
+    }
+
+    @Test
+    void disabledByDefaultAndZeroOverheadGuardsStayInactive() {
+        assertFalse(VfxPerfMonitor.isEnabled());
+        assertEquals(0L, VfxPerfMonitor.beginSample());
+        assertEquals(-1, VfxPerfMonitor.beginGpuPass(VfxPerfMonitor.GPU_PASS_MESH));
+    }
+
+    @Test
+    void reportsHonestPerStageBreakdownWithoutSynthesizingVfxFps() {
+        assertTrue(VfxPerfMonitor.toggle());
+        assertTrue(VfxPerfMonitor.isEnabled());
+
+        long baseNs = 1_000_000_000L;
+        long frameStepNs = 833_333L; // ~1200 FPS
+        for (int i = 0; i < 40; i++) {
+            VfxPerfMonitor.recordFrameTimestamp(baseNs + i * frameStepNs);
+            VfxPerfMonitor.recordCpuFrameSample(true, 300_000L, 100_000L, 1, 39, 39, 12, 1);
+            VfxPerfMonitor.recordGpuFrameSample(80_000L, 40_000L);
+            if (i % 4 == 0) {
+                VfxPerfMonitor.recordTickSample(250_000L);
+            }
+        }
+        VfxPerfMonitor.maybeRefreshFormattedLines(baseNs + 300_000_000L);
+
+        String l1 = VfxPerfMonitor.hudLine1();
+        String l2 = VfxPerfMonitor.hudLine2();
+        assertTrue(l1.contains("Game: 1200 fps"), "Unexpected line1: " + l1);
+        assertTrue(l1.contains("Sim: 120Hz (60 khung/tick)"), "Unexpected line1: " + l1);
+        assertTrue(l1.contains("Tick120: 0.25ms (p95 0.25)"), "Unexpected line1: " + l1);
+        assertFalse(l1.contains("VFX Render"), "Must not synthesize VFX Render FPS from gameFps: " + l1);
+        assertFalse(l1.contains("Tối đa riêng VFX"), "Must not report partial GPU pass inverse as full VFX ceiling: " + l1);
+        assertTrue(l2.contains("CPU 0.40ms (p95 0.40) [Ext 0.30 · Pass 0.10]"), "Unexpected line2: " + l2);
+        assertTrue(l2.contains("GPU* 0.12ms (Mesh 0.08 · Dist 0.04 · p95 0.12 · bỏ 0)"), "Unexpected line2: " + l2);
+        assertTrue(l2.contains("E1 P39 G39 Q12 D1"), "Unexpected line2: " + l2);
+
+        assertFalse(VfxPerfMonitor.toggle());
+        assertFalse(VfxPerfMonitor.isEnabled());
+    }
+
+    @Test
+    void groupsMultiPassGpuQueriesIntoSingleFrameSampleEvenAcrossStaggeredDrains() {
+        VfxPerfMonitor.setEnabled(true);
+
+        // Frame A has both mesh and distortion passes; mesh returns first, distortion finishes later.
+        VfxPerfMonitor.beginFrameBucket();
+        long frameA = VfxPerfMonitor.currentFrameSeqForTest();
+        long epochA = VfxPerfMonitor.currentResetEpochForTest();
+        assertTrue(VfxPerfMonitor.registerGpuPass(frameA, epochA, true));
+        assertTrue(VfxPerfMonitor.registerGpuPass(frameA, epochA, true));
+        VfxPerfMonitor.closeFrameBucket(frameA, epochA);
+
+        VfxPerfMonitor.completeGpuQuerySample(frameA, epochA, VfxPerfMonitor.GPU_PASS_MESH, 120_000L);
+        assertEquals(0, VfxPerfMonitor.gpuSampleCountForTest(),
+                "Partial frame GPU query must wait for remaining passes in the same frame");
+
+        // Interleave Frame B beginning before Frame A's distortion finishes.
+        VfxPerfMonitor.beginFrameBucket();
+        long frameB = VfxPerfMonitor.currentFrameSeqForTest();
+        assertTrue(VfxPerfMonitor.registerGpuPass(frameB, epochA, true));
+        VfxPerfMonitor.closeFrameBucket(frameB, epochA);
+
+        VfxPerfMonitor.completeGpuQuerySample(frameA, epochA, VfxPerfMonitor.GPU_PASS_DISTORTION, 80_000L);
+        assertEquals(1, VfxPerfMonitor.gpuSampleCountForTest(),
+                "Completing all passes of Frame A must emit exactly one combined sample");
+
+        VfxPerfMonitor.completeGpuQuerySample(frameB, epochA, VfxPerfMonitor.GPU_PASS_MESH, 50_000L);
+        assertEquals(2, VfxPerfMonitor.gpuSampleCountForTest());
+
+        VfxPerfMonitor.maybeRefreshFormattedLines(500_000_000L);
+        assertTrue(VfxPerfMonitor.hudLine2().contains("p95 0.20"),
+                "Expected merged 0.12 + 0.08 = 0.20ms p95 frame sample, got: " + VfxPerfMonitor.hudLine2());
+    }
+
+    @Test
+    void dropsWholeGpuFrameWhenSecondPassCannotReserveQuery() {
+        VfxPerfMonitor.setEnabled(true);
+        VfxPerfMonitor.beginFrameBucket();
+        long frame = VfxPerfMonitor.currentFrameSeqForTest();
+        long epoch = VfxPerfMonitor.currentResetEpochForTest();
+        assertTrue(VfxPerfMonitor.registerGpuPass(frame, epoch, true));
+        assertFalse(VfxPerfMonitor.registerGpuPass(frame, epoch, false));
+        assertFalse(VfxPerfMonitor.registerGpuPass(frame, epoch, true));
+        VfxPerfMonitor.closeFrameBucket(frame, epoch);
+
+        VfxPerfMonitor.completeGpuQuerySample(frame, epoch, VfxPerfMonitor.GPU_PASS_MESH, 900_000L);
+        assertEquals(0, VfxPerfMonitor.gpuSampleCountForTest());
+
+        VfxPerfMonitor.beginFrameBucket();
+        long nextFrame = VfxPerfMonitor.currentFrameSeqForTest();
+        assertTrue(VfxPerfMonitor.registerGpuPass(nextFrame, epoch, true));
+        VfxPerfMonitor.closeFrameBucket(nextFrame, epoch);
+        VfxPerfMonitor.completeGpuQuerySample(nextFrame, epoch, VfxPerfMonitor.GPU_PASS_MESH, 60_000L);
+        assertEquals(1, VfxPerfMonitor.gpuSampleCountForTest());
+        VfxPerfMonitor.maybeRefreshFormattedLines(500_000_000L);
+        assertTrue(VfxPerfMonitor.hudLine2().contains("p95 0.06 · bỏ 1"), VfxPerfMonitor.hudLine2());
+
+        VfxPerfMonitor.resetStats();
+        VfxPerfMonitor.maybeRefreshFormattedLines(600_000_000L);
+        assertTrue(VfxPerfMonitor.hudLine2().contains("p95 0.00 · bỏ 0"), VfxPerfMonitor.hudLine2());
+    }
+
+    @Test
+    void countsUnfinishedGpuFrameWhenItsBucketIsReused() {
+        VfxPerfMonitor.setEnabled(true);
+        VfxPerfMonitor.beginFrameBucket();
+        long frame = VfxPerfMonitor.currentFrameSeqForTest();
+        long epoch = VfxPerfMonitor.currentResetEpochForTest();
+        assertTrue(VfxPerfMonitor.registerGpuPass(frame, epoch, true));
+        VfxPerfMonitor.closeFrameBucket(frame, epoch);
+
+        for (int i = 0; i < 64; i++) {
+            VfxPerfMonitor.beginFrameBucket();
+        }
+        VfxPerfMonitor.completeGpuQuerySample(frame, epoch, VfxPerfMonitor.GPU_PASS_MESH, 80_000L);
+        assertEquals(0, VfxPerfMonitor.gpuSampleCountForTest());
+        VfxPerfMonitor.maybeRefreshFormattedLines(500_000_000L);
+        assertTrue(VfxPerfMonitor.hudLine2().contains("p95 0.00 · bỏ 1"), VfxPerfMonitor.hudLine2());
+    }
+
+    @Test
+    void averagesBothGpuPassesFromTheSameFirstFrame() {
+        VfxPerfMonitor.setEnabled(true);
+        VfxPerfMonitor.recordGpuFrameSample(100_000L, 0L);
+        VfxPerfMonitor.recordGpuFrameSample(0L, 100_000L);
+        VfxPerfMonitor.maybeRefreshFormattedLines(500_000_000L);
+        assertTrue(VfxPerfMonitor.hudLine2().contains("GPU* 0.10ms (Mesh 0.09 · Dist 0.01"),
+                VfxPerfMonitor.hudLine2());
+    }
+
+    @Test
+    void resetDiscardsInFlightPreResetGpuQueries() {
+        VfxPerfMonitor.setEnabled(true);
+
+        VfxPerfMonitor.beginFrameBucket();
+        long oldSeq = VfxPerfMonitor.currentFrameSeqForTest();
+        long oldEpoch = VfxPerfMonitor.currentResetEpochForTest();
+        assertTrue(VfxPerfMonitor.registerGpuPass(oldSeq, oldEpoch, true));
+        VfxPerfMonitor.closeFrameBucket(oldSeq, oldEpoch);
+
+        // User calls /vdf perf reset while oldSeq query is still pending on the GPU.
+        VfxPerfMonitor.resetStats();
+        assertEquals(0, VfxPerfMonitor.gpuSampleCountForTest());
+
+        // Old query finally drains after reset -> must be discarded completely.
+        VfxPerfMonitor.completeGpuQuerySample(oldSeq, oldEpoch, VfxPerfMonitor.GPU_PASS_MESH, 900_000L);
+        assertEquals(0, VfxPerfMonitor.gpuSampleCountForTest(),
+                "In-flight pre-reset GPU queries must not pollute post-reset stats");
+
+        // Post-reset query records normally.
+        VfxPerfMonitor.beginFrameBucket();
+        long newSeq = VfxPerfMonitor.currentFrameSeqForTest();
+        long newEpoch = VfxPerfMonitor.currentResetEpochForTest();
+        assertTrue(VfxPerfMonitor.registerGpuPass(newSeq, newEpoch, true));
+        VfxPerfMonitor.closeFrameBucket(newSeq, newEpoch);
+        VfxPerfMonitor.completeGpuQuerySample(newSeq, newEpoch, VfxPerfMonitor.GPU_PASS_MESH, 60_000L);
+        assertEquals(1, VfxPerfMonitor.gpuSampleCountForTest());
+
+        VfxPerfMonitor.maybeRefreshFormattedLines(500_000_000L);
+        assertTrue(VfxPerfMonitor.hudLine2().contains("GPU* 0.06ms (Mesh 0.06 · Dist 0.00"),
+                "Expected clean post-reset GPU stats, got: " + VfxPerfMonitor.hudLine2());
+    }
+}

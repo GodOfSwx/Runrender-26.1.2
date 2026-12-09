@@ -1,0 +1,181 @@
+package dev.runrender.engine.rules;
+
+import dev.runrender.engine.model.TargetConditionSpec;
+
+import java.util.List;
+
+/**
+ * Pure JVM target-condition filter and priority scorer shared by homing steering,
+ * periodic pulse detectors, chain jumps, and area skills.
+ */
+public final class TargetSelector {
+    public record Candidate(
+            int id,
+            double minX, double minY, double minZ,
+            double maxX, double maxY, double maxZ,
+            double healthRatio,
+            boolean hasRequiredStatus,
+            int prioritizedStatusStacks,
+            boolean isLockedTarget
+    ) {
+        public double centerX() { return (minX + maxX) * 0.5; }
+
+        public double centerY() { return (minY + maxY) * 0.5; }
+
+        public double centerZ() { return (minZ + maxZ) * 0.5; }
+
+        public double distanceSqToPoint(double px, double py, double pz) {
+            double dx = axisGapPoint(px, minX, maxX);
+            double dy = axisGapPoint(py, minY, maxY);
+            double dz = axisGapPoint(pz, minZ, maxZ);
+            return dx * dx + dy * dy + dz * dz;
+        }
+
+        public double distanceToPoint(double px, double py, double pz) {
+            return Math.sqrt(distanceSqToPoint(px, py, pz));
+        }
+
+        public double distanceToBox(Candidate other) {
+            double dx = axisGapBoxes(minX, maxX, other.minX, other.maxX);
+            double dy = axisGapBoxes(minY, maxY, other.minY, other.maxY);
+            double dz = axisGapBoxes(minZ, maxZ, other.minZ, other.maxZ);
+            return Math.sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
+        private static double axisGapPoint(double p, double lo, double hi) {
+            if (p < lo) return lo - p;
+            if (p > hi) return p - hi;
+            return 0.0;
+        }
+
+        private static double axisGapBoxes(double loA, double hiA, double loB, double hiB) {
+            if (hiA < loB) return loB - hiA;
+            if (hiB < loA) return loA - hiB;
+            return 0.0;
+        }
+    }
+
+    @FunctionalInterface
+    public interface LosProbe {
+        boolean hasLineOfSight(double x0, double y0, double z0, double x1, double y1, double z1);
+    }
+
+    private TargetSelector() {}
+
+    public static boolean matchesCondition(Candidate c, TargetConditionSpec condition) {
+        if (c == null) return false;
+        if (condition == null) return true;
+        if (!condition.requireStatusId().isEmpty() && !c.hasRequiredStatus()) return false;
+        if (condition.healthRatioBelow() < 1.0 && c.healthRatio() > condition.healthRatioBelow() + 1.0e-9) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Selects the best candidate index within {@code maxRadius} matching {@code condition} and optional
+     * forward cone {@code minCos} ({@code <= -1.0} disables cone restriction). Returns {@code -1} if none matches.
+     */
+    public static int pickBestIndex(
+            double originX, double originY, double originZ,
+            double dirX, double dirY, double dirZ,
+            double minCos, double maxRadius,
+            TargetConditionSpec condition,
+            List<Candidate> candidates,
+            LosProbe los
+    ) {
+        int n = candidates.size();
+        if (n == 0 || maxRadius <= 0.0) return -1;
+        TargetConditionSpec cond = condition == null ? TargetConditionSpec.DEFAULT : condition;
+        double maxDistSq = maxRadius * maxRadius + 1.0e-9;
+        int bestIdx = -1;
+        for (int i = 0; i < n; i++) {
+            Candidate c = candidates.get(i);
+            if (!matchesCondition(c, cond)) continue;
+            double distSq = c.distanceSqToPoint(originX, originY, originZ);
+            if (distSq > maxDistSq) continue;
+            if (minCos > -0.9999) {
+                double vx = c.centerX() - originX;
+                double vy = c.centerY() - originY;
+                double vz = c.centerZ() - originZ;
+                double vSq = vx * vx + vy * vy + vz * vz;
+                if (vSq > 1.0e-12) {
+                    double cos = (vx * dirX + vy * dirY + vz * dirZ) / Math.sqrt(vSq);
+                    if (cos < minCos - 1.0e-9) continue;
+                }
+            }
+            if (cond.requireLos() && los != null
+                    && !los.hasLineOfSight(originX, originY, originZ, c.centerX(), c.centerY(), c.centerZ())) {
+                continue;
+            }
+            if (bestIdx < 0 || isBetter(c, distSq, candidates.get(bestIdx),
+                    candidates.get(bestIdx).distanceSqToPoint(originX, originY, originZ), cond)) {
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
+    }
+
+    /**
+     * Sorts matching indices (filtered into {@code outIndices}, bounded by {@code maxTargets <= 0 ? n : maxTargets})
+     * by {@link TargetConditionSpec.Priority}. Allocates no heap objects when caller reuses {@code outIndices}.
+     */
+    public static int collectOrdered(
+            double originX, double originY, double originZ,
+            double maxRadius,
+            TargetConditionSpec condition,
+            List<Candidate> candidates,
+            LosProbe los,
+            int maxTargets,
+            int[] outIndices
+    ) {
+        TargetConditionSpec cond = condition == null ? TargetConditionSpec.DEFAULT : condition;
+        int count = 0;
+        double maxDistSq = maxRadius * maxRadius + 1.0e-9;
+        int n = candidates.size();
+        for (int i = 0; i < n && count < outIndices.length; i++) {
+            Candidate c = candidates.get(i);
+            if (!matchesCondition(c, cond)) continue;
+            if (c.distanceSqToPoint(originX, originY, originZ) > maxDistSq) continue;
+            if (cond.requireLos() && los != null
+                    && !los.hasLineOfSight(originX, originY, originZ, c.centerX(), c.centerY(), c.centerZ())) {
+                continue;
+            }
+            outIndices[count++] = i;
+        }
+        // Insertion sort (small candidate lists per AoE, zero allocation).
+        for (int i = 1; i < count; i++) {
+            int idx = outIndices[i];
+            Candidate key = candidates.get(idx);
+            double keyDist = key.distanceSqToPoint(originX, originY, originZ);
+            int j = i - 1;
+            while (j >= 0) {
+                Candidate prev = candidates.get(outIndices[j]);
+                double prevDist = prev.distanceSqToPoint(originX, originY, originZ);
+                if (!isBetter(key, keyDist, prev, prevDist, cond)) break;
+                outIndices[j + 1] = outIndices[j];
+                j--;
+            }
+            outIndices[j + 1] = idx;
+        }
+        return maxTargets > 0 ? Math.min(count, maxTargets) : count;
+    }
+
+    static boolean isBetter(Candidate a, double aDistSq, Candidate b, double bDistSq, TargetConditionSpec cond) {
+        if (!cond.prioritizeStatusId().isEmpty()) {
+            boolean aHas = a.prioritizedStatusStacks() > 0;
+            boolean bHas = b.prioritizedStatusStacks() > 0;
+            if (aHas != bHas) return aHas;
+        }
+        int cmp = switch (cond.priority()) {
+            case LOCKED_TARGET -> Boolean.compare(b.isLockedTarget(), a.isLockedTarget());
+            case LOWEST_HP -> Double.compare(a.healthRatio(), b.healthRatio());
+            case HIGHEST_HP -> Double.compare(b.healthRatio(), a.healthRatio());
+            case MOST_STATUS_STACKS -> Integer.compare(b.prioritizedStatusStacks(), a.prioritizedStatusStacks());
+            case NEAREST -> Double.compare(aDistSq, bDistSq);
+        };
+        if (cmp != 0) return cmp < 0;
+        if (Math.abs(aDistSq - bDistSq) > 1.0e-9) return aDistSq < bDistSq;
+        return a.id() < b.id();
+    }
+}

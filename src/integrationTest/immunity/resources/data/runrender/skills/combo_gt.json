@@ -1,0 +1,40 @@
+{
+  "schema_version": 2,
+  "id": "runrender:combo_gt",
+  "display_name": "Combo GT",
+  "cooldown_ticks": 30,
+  "energy_cost": 5.0,
+  "stages": [
+    {
+      "id": "s0",
+      "max_active_per_server": 64,
+      "motion": { "mode": "STRAIGHT", "speed_per_tick": 1.5, "max_range": 10.0, "hit_radius": 0.6 },
+      "detector": { "shape": "POINT_SPHERE", "radius": 0.0 },
+      "effects": { "damage": 2.0, "knockback_strength": 0.0, "knockback_lift": 0.0, "bypass_vanilla_iframes": true }
+    },
+    {
+      "id": "s1",
+      "max_active_per_server": 64,
+      "motion": { "mode": "STRAIGHT", "speed_per_tick": 1.5, "max_range": 10.0, "hit_radius": 0.6 },
+      "detector": { "shape": "POINT_SPHERE", "radius": 0.0 },
+      "effects": { "damage": 3.0, "knockback_strength": 0.0, "knockback_lift": 0.0, "bypass_vanilla_iframes": true }
+    },
+    {
+      "id": "s2",
+      "max_active_per_server": 64,
+      "motion": { "mode": "STRAIGHT", "speed_per_tick": 1.5, "max_range": 10.0, "hit_radius": 0.6 },
+      "detector": { "shape": "POINT_SPHERE", "radius": 0.0 },
+      "effects": { "damage": 6.0, "knockback_strength": 0.0, "knockback_lift": 0.0, "bypass_vanilla_iframes": true }
+    }
+  ],
+  "combo_chain": {
+    "window_ticks": 18,
+    "step_cooldown_ticks": 5,
+    "steps": [
+      { "stage": "s0" },
+      { "stage": "s1" },
+      { "stage": "s2", "energy_cost": 5.0 }
+    ]
+  },
+  "vfx": { "asset": "runrender:arcane_lance" }
+}

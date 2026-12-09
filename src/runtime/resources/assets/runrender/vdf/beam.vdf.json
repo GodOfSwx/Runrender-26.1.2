@@ -1,0 +1,26 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:beam",
+  "phases": {
+    "show": {
+      "duration": 3.0,
+      "elements": [
+        {
+          "id": "axial_capsule",
+          "duration": 3.0,
+          "offset": [0.0, 0.0, -2.0],
+          "scale": [
+            { "add": [0.85, { "mul": [0.25, { "sin": { "mul": [{ "time": "ELEMENT" }, 6.28318] } }] }] },
+            { "add": [0.85, { "mul": [0.25, { "sin": { "mul": [{ "time": "ELEMENT" }, 6.28318] } }] }] },
+            1.0
+          ],
+          "material": {
+            "color": [0.3, 0.85, 1.0, { "curve": [[0, 0.0], [0.12, 0.95], [0.85, 0.95], [1.0, 0.0]] }],
+            "blend": "ADDITIVE"
+          },
+          "beam": { "width": 0.36, "length": 4.0 }
+        }
+      ]
+    }
+  }
+}

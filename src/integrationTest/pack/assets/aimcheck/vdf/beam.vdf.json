@@ -1,0 +1,42 @@
+{
+  "vdf_version": 2,
+  "id": "aimcheck:beam",
+  "params": {
+    "fixture_len": {
+      "default": 0,
+      "min": 0,
+      "max": 20
+    }
+  },
+  "phases": {
+    "show": {
+      "duration": 14,
+      "elements": [
+        {
+          "id": "shape",
+          "duration": 14,
+          "scale": [
+            1,
+            {
+              "param": "fixture_len"
+            },
+            1
+          ],
+          "material": {
+            "color": [
+              0.2,
+              0.87,
+              1,
+              0.84
+            ],
+            "blend": "ADDITIVE"
+          },
+          "beam": {
+            "width": 0.16,
+            "length": 1
+          }
+        }
+      ]
+    }
+  }
+}

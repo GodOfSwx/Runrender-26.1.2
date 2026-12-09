@@ -1,0 +1,753 @@
+package dev.runrender.runtime.client;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.logging.LogUtils;
+import dev.runrender.model.SkillDefinition;
+import dev.runrender.runtime.RunRenderMod;
+import dev.runrender.runtime.network.VfxPayloads;
+import dev.runrender.runtime.server.SkillCatalog;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.IdentifierArgument;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
+import net.minecraft.util.context.ContextKey;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.*;
+import org.slf4j.Logger;
+
+import java.io.IOException;
+import java.util.*;
+import java.util.stream.Collectors;
+
+/** Central client VFX coordinator handling server-synced effects, local Workbench previews, /vdf commands, and F8 UI. */
+@EventBusSubscriber(modid = RunRenderMod.ID, value = Dist.CLIENT)
+public final class ClientVfxManager {
+    public static final ContextKey<List<VfxGeometry>> GEOMETRY =
+            new ContextKey<>(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vfx_geometry"));
+    public static final ContextKey<VfxGeometry> MARKER =
+            new ContextKey<>(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vfx_marker"));
+    public static final ContextKey<VfxGeometry> TELEGRAPH =
+            new ContextKey<>(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "skill_telegraph"));
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final VfxGeometry WORKBENCH_MARKER = new VfxGeometry(0L);
+    private static final int FRAME_GEOMETRY_RING_SIZE = 4;
+    private static final List<VfxGeometry>[] FRAME_GEOMETRIES_RING = createFrameGeometryRing();
+    private static int frameGeometrySlot = 0;
+
+    @SuppressWarnings("unchecked")
+    private static List<VfxGeometry>[] createFrameGeometryRing() {
+        List<VfxGeometry>[] ring = new List[FRAME_GEOMETRY_RING_SIZE];
+        for (int i = 0; i < ring.length; i++) {
+            ring[i] = new ArrayList<>();
+        }
+        return ring;
+    }
+
+    static List<VfxGeometry> acquireFrameGeometryList() {
+        List<VfxGeometry> slot = FRAME_GEOMETRIES_RING[frameGeometrySlot];
+        frameGeometrySlot = (frameGeometrySlot + 1) & (FRAME_GEOMETRY_RING_SIZE - 1);
+        slot.clear();
+        return slot;
+    }
+    private static final double PREVIEW_DISTANCE = 8.2;
+    private static final int MAX_LOCAL = 16;
+
+    private static final KeyMapping.Category KEY_CATEGORY =
+            new KeyMapping.Category(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vfx"));
+    static final KeyMapping WORKBENCH_KEY =
+            new KeyMapping("key.runrender.workbench", InputConstants.KEY_F8, KEY_CATEGORY);
+
+    private static final Map<Long, VfxPlayback> SYNCED = new LinkedHashMap<>();
+    private static final Map<Integer, VfxPlayback> LOCAL = new LinkedHashMap<>();
+    private static VfxPlayback[] activeScratch = new VfxPlayback[16];
+    private static final Map<Identifier, Map<String, Double>> workbenchParams = new HashMap<>();
+    private static ClientLevel activeWorld;
+    private static ClientLevel markerWorld;
+    private static WorkbenchAnchor lastFixedMarkerAnchor;
+    private static int nextLocalId = 1;
+    private static int selectedLocalId = -1;
+    private static Identifier selectedAsset;
+    private static String selectedPhaseFilter = null;
+    private static String searchText = "";
+    private static boolean stackMode = false;
+    private static boolean singleClickPlay = true;
+    private static boolean attachToMe = false;
+    private static boolean attachFromEyes = false;
+    private static boolean markerEnabled = false;
+    private static boolean transformOpen = false;
+    private static boolean lockPhaseMode = false;
+    private static boolean loopPhaseMode = true;
+    private static final Set<Identifier> PINNED = new LinkedHashSet<>();
+    private static long pinnedGeneration = 0L;
+    private static double wbOffX = 0.0, wbOffY = 0.0, wbOffZ = 0.0, wbYawDeg = 0.0;
+
+    private ClientVfxManager() {}
+
+    @SubscribeEvent
+    public static void registerReloadListeners(AddClientReloadListenersEvent event) {
+        SkillCatalog.setPostReloadAuditHook(SkillVdfContractAudit::auditLoadedCatalogs);
+        event.addListener(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vdf"),
+                VdfAssetCatalog.createReloadListener());
+    }
+
+    @SubscribeEvent
+    public static void registerPipelines(RegisterRenderPipelinesEvent event) {
+        event.registerPipeline(VfxGeometry.ADDITIVE_COLOR_PIPELINE);
+        event.registerPipeline(VfxGeometry.ADDITIVE_CAPSULE_PIPELINE);
+        event.registerPipeline(VfxGeometry.ALPHA_CAPSULE_PIPELINE);
+        event.registerPipeline(VfxGeometry.MESH_SOLID_PIPELINE);
+        event.registerPipeline(VfxGeometry.MESH_TEXTURED_SOLID_PIPELINE);
+        event.registerPipeline(VfxGeometry.MESH_TEXTURED_ADDITIVE_PIPELINE);
+        GpuMeshCache.registerPipelines(event);
+        DistortionPipeline.registerPipelines(event);
+    }
+
+    @SubscribeEvent
+    public static void registerKeys(RegisterKeyMappingsEvent event) {
+        event.registerCategory(KEY_CATEGORY);
+        event.register(WORKBENCH_KEY);
+    }
+
+    @SubscribeEvent
+    public static void registerCommands(RegisterClientCommandsEvent event) {
+        var play = Commands.literal("play").then(Commands.argument("effect", IdentifierArgument.id())
+                .executes(context -> playLocal(context.getSource(), IdentifierArgument.getId(context, "effect"))));
+        var phase = Commands.literal("phase").then(Commands.argument("effect", IdentifierArgument.id())
+                .then(Commands.argument("phaseId", StringArgumentType.word())
+                        .executes(context -> playLocal(context.getSource(), PREVIEW_DISTANCE,
+                                List.of(new Spawn(IdentifierArgument.getId(context, "effect"), 0)),
+                                StringArgumentType.getString(context, "phaseId"), true))));
+        var signal = Commands.literal("signal").then(Commands.argument("name", StringArgumentType.word())
+                .executes(context -> signalLocal(StringArgumentType.getString(context, "name"))));
+        var ui = Commands.literal("ui").executes(context -> openWorkbench());
+        var stop = Commands.literal("stop").executes(context -> stopAllLocal())
+                .then(Commands.argument("id", IntegerArgumentType.integer(1))
+                        .executes(context -> stopLocal(context.getSource(), IntegerArgumentType.getInteger(context, "id"))));
+        var perf = Commands.literal("perf")
+                .executes(context -> perfCommand(context.getSource(), "toggle"))
+                .then(Commands.literal("on").executes(context -> perfCommand(context.getSource(), "on")))
+                .then(Commands.literal("off").executes(context -> perfCommand(context.getSource(), "off")))
+                .then(Commands.literal("reset").executes(context -> perfCommand(context.getSource(), "reset")));
+        var preview = Commands.literal("preview")
+                .executes(context -> previewCommand(context.getSource(), !EngineClientState.alwaysPreview()))
+                .then(Commands.literal("toggle").executes(context -> previewCommand(
+                        context.getSource(), !EngineClientState.alwaysPreview())))
+                .then(Commands.literal("on").executes(context -> previewCommand(context.getSource(), true)))
+                .then(Commands.literal("off").executes(context -> previewCommand(context.getSource(), false)));
+        event.getDispatcher().register(Commands.literal("vdf").then(play).then(phase).then(signal).then(ui)
+                .then(stop).then(perf).then(preview));
+    }
+
+    private static int previewCommand(CommandSourceStack source, boolean always) {
+        EngineClientState.setAlwaysPreview(always);
+        source.sendSuccess(() -> Component.translatable(always
+                ? "commands.runrender.telegraph.always" : "commands.runrender.telegraph.charging"), false);
+        return 1;
+    }
+
+    private static int perfCommand(CommandSourceStack source, String action) {
+        switch (action) {
+            case "on" -> VfxPerfMonitor.setEnabled(true);
+            case "off" -> VfxPerfMonitor.setEnabled(false);
+            case "reset" -> VfxPerfMonitor.resetStats();
+            default -> VfxPerfMonitor.toggle();
+        }
+        String status = switch (action) {
+            case "reset" -> VfxPerfMonitor.isEnabled()
+                    ? "Đã reset bộ đếm VFX Perf (đang BẬT)."
+                    : "Đã reset bộ đếm VFX Perf (đang TẮT).";
+            default -> VfxPerfMonitor.isEnabled()
+                    ? "VFX Perf HUD: BẬT (dùng /vdf perf off để tắt)."
+                    : "VFX Perf HUD: TẮT.";
+        };
+        source.sendSuccess(() -> Component.literal(status), false);
+        return 1;
+    }
+
+    static int openWorkbench() {
+        var game = Minecraft.getInstance();
+        if (game.level == null || game.player == null) return 0;
+        game.execute(() -> {
+            if (game.screen instanceof VdfWorkbenchScreen) {
+                game.setScreen(null);
+            } else {
+                lastFixedMarkerAnchor = null;
+                game.setScreen(new VdfWorkbenchScreen());
+            }
+        });
+        return 1;
+    }
+
+    static boolean isStackMode() { return stackMode; }
+    static void setStackMode(boolean v) { stackMode = v; }
+    static boolean isSingleClickPlay() { return singleClickPlay; }
+    static void toggleSingleClickPlay() { singleClickPlay = !singleClickPlay; }
+    static boolean isAttachToMe() { return attachToMe; }
+    static void setAttachToMe(boolean v) {
+        if (attachToMe != v) lastFixedMarkerAnchor = null;
+        attachToMe = v;
+    }
+    static boolean isAttachFromEyes() { return attachFromEyes; }
+    static void toggleAttachPoint() { attachFromEyes = !attachFromEyes; }
+    static boolean isMarkerEnabled() { return markerEnabled; }
+    static void setMarkerEnabled(boolean v) { markerEnabled = v; }
+    static boolean isTransformOpen() { return transformOpen; }
+    static void toggleTransformOpen() { transformOpen = !transformOpen; }
+    static void setTransformOpenIfNeeded(boolean v) { transformOpen = v; }
+    static boolean isLockPhaseMode() { return lockPhaseMode; }
+    static void setLockPhaseMode(boolean v) { lockPhaseMode = v; }
+    static boolean isLoopPhaseMode() { return loopPhaseMode; }
+    static void setLoopPhaseMode(boolean v) { loopPhaseMode = v; }
+    static String getSearchText() { return searchText; }
+    static void setSearchText(String s) { searchText = s == null ? "" : s; }
+    static Identifier getSelectedAsset() { return selectedAsset; }
+    static void setSelectedAsset(Identifier id) {
+        if (!Objects.equals(selectedAsset, id)) {
+            selectedPhaseFilter = null;
+        }
+        selectedAsset = id;
+    }
+    static String getSelectedPhaseFilter() { return selectedPhaseFilter; }
+    static void setSelectedPhaseFilter(String p) { selectedPhaseFilter = p; }
+    static boolean isPinned(Identifier id) { return id != null && PINNED.contains(id); }
+    static long pinnedGeneration() { return pinnedGeneration; }
+    static void togglePin(Identifier id) {
+        if (id == null) return;
+        if (!PINNED.add(id)) PINNED.remove(id);
+        pinnedGeneration++;
+    }
+
+    static boolean isAssetRunning(Identifier id) {
+        if (id == null) return false;
+        for (VfxPlayback p : LOCAL.values()) {
+            if (p.asset().equals(id)) return true;
+        }
+        return false;
+    }
+
+    static VfxPlayback findLocalByAsset(Identifier id) {
+        if (id == null) return null;
+        VfxPlayback match = null;
+        for (VfxPlayback p : LOCAL.values()) {
+            if (p.asset().equals(id)) match = p;
+        }
+        return match;
+    }
+
+    static String workbenchKeyName() {
+        return WORKBENCH_KEY.getTranslatedKeyMessage().getString();
+    }
+
+    static double wbOffX() { return wbOffX; }
+    static double wbOffY() { return wbOffY; }
+    static double wbOffZ() { return wbOffZ; }
+    static double wbYawDeg() { return wbYawDeg; }
+
+    static void setWorkbenchTransform(double dx, double dy, double dz, double yawDeg) {
+        wbOffX = dx;
+        wbOffY = dy;
+        wbOffZ = dz;
+        wbYawDeg = yawDeg;
+        VfxPlayback pb = selectedPlayback();
+        if (pb != null) {
+            pb.setPositionOffset(dx, dy, dz);
+            pb.setYawOffsetDeg(yawDeg);
+        }
+    }
+
+    static void resetWorkbenchTransform() {
+        setWorkbenchTransform(0.0, 0.0, 0.0, 0.0);
+    }
+
+    static boolean hasActiveLocal() {
+        return !LOCAL.isEmpty();
+    }
+
+    static List<VfxPlayback> activeLocalList() {
+        return List.copyOf(LOCAL.values());
+    }
+
+    static VfxPlayback selectedPlayback() {
+        VfxPlayback found = LOCAL.get(selectedLocalId);
+        if (found != null) return found;
+        if (LOCAL.isEmpty()) return null;
+        VfxPlayback last = null;
+        for (VfxPlayback p : LOCAL.values()) last = p;
+        if (last != null) selectedLocalId = (int) last.id();
+        return last;
+    }
+
+    static void selectLocal(int id) {
+        if (LOCAL.containsKey(id)) selectedLocalId = id;
+    }
+
+    static boolean reloadPreview(VfxPlayback current, SkillDefinition edited) {
+        return replacePreview(current, edited.withBoundParameters(previewOverrides(current.asset(), edited)));
+    }
+
+    private static Map<String, Double> previewOverrides(Identifier asset, SkillDefinition definition) {
+        var overrides = new HashMap<>(workbenchParams.getOrDefault(asset, Map.of()));
+        overrides.keySet().retainAll(definition.params().keySet());
+        return overrides;
+    }
+
+    static double workbenchParamValue(Identifier asset, SkillDefinition.ParamSpec spec) {
+        return spec.clamp(workbenchParams.getOrDefault(asset, Map.of()).getOrDefault(spec.name(), spec.defaultValue()));
+    }
+
+    static VfxPlayback localPreview(long id) {
+        return LOCAL.get(Math.toIntExact(id));
+    }
+
+    static boolean applyWorkbenchParam(Identifier asset, SkillDefinition definition, VfxPlayback current,
+                                       String name, double value) {
+        var spec = definition.params().get(name);
+        if (spec == null || !Double.isFinite(value) || value < spec.min() || value > spec.max()) return false;
+        var overrides = previewOverrides(asset, definition);
+        if (value == spec.defaultValue()) overrides.remove(name);
+        else overrides.put(name, value);
+        if (current != null && (!asset.equals(current.asset())
+                || !replacePreview(current, definition.withBoundParameters(overrides)))) return false;
+        if (overrides.isEmpty()) workbenchParams.remove(asset);
+        else workbenchParams.put(asset, overrides);
+        return true;
+    }
+
+    private static boolean replacePreview(VfxPlayback current, SkillDefinition edited) {
+        int id = Math.toIntExact(current.id());
+        if (LOCAL.get(id) != current) return false;
+        try {
+            var updated = current.reloadedPreview(edited);
+            if (updated == null) return false;
+            LOCAL.put(id, updated);
+            current.stop();
+            return true;
+        } catch (RuntimeException failure) {
+            LOGGER.warn("Could not restore preview for {}", current.asset(), failure);
+            return false;
+        }
+    }
+
+    static VfxPlayback spawnFromWorkbench(Identifier asset, String isolatedPhase, boolean lock, boolean loop) {
+        var game = Minecraft.getInstance();
+        if (game.level == null || game.player == null) return null;
+        if (activeWorld != game.level) clearAll();
+        if (!stackMode) {
+            stopAllLocal();
+        }
+        if (LOCAL.size() >= MAX_LOCAL) {
+            var it = LOCAL.entrySet().iterator();
+            if (it.hasNext()) {
+                it.next().getValue().stop();
+                it.remove();
+            }
+        }
+        try {
+            SkillDefinition def = VdfAssetCatalog.loadOrReload(game.getResourceManager(), asset);
+            def = def.withBoundParameters(previewOverrides(asset, def));
+            float yaw = game.player.getYRot(), pitch = game.player.getXRot();
+            boolean useEyeAim = attachToMe && attachFromEyes;
+            Vec3 origin = playerMarkerAnchor(game.player.position(), game.player.getEyePosition(),
+                    yaw, useEyeAim ? pitch : 0.0f, attachToMe, attachFromEyes).origin();
+            var placement = useEyeAim
+                    ? VfxPlayback.Placement.fromYawPitch(yaw, pitch)
+                    : VfxPlayback.Placement.horizontal(yaw);
+            int entityId = attachToMe ? game.player.getId() : -1;
+            int id = nextLocalId++;
+            VfxPlayback pb = new VfxPlayback(
+                    id, asset, def, lock ? isolatedPhase : null, loop,
+                    entityId, attachFromEyes, origin, placement, Map.of());
+            pb.setPositionOffset(wbOffX, wbOffY, wbOffZ);
+            pb.setYawOffsetDeg(wbYawDeg);
+            if (!lock && isolatedPhase != null && !isolatedPhase.isBlank()) {
+                pb.isolatePhase(isolatedPhase, false, loop);
+            }
+            LOCAL.put(id, pb);
+            activeWorld = game.level;
+            selectedLocalId = id;
+            selectedAsset = asset;
+            return pb;
+        } catch (IOException | RuntimeException ex) {
+            LOGGER.error("Workbench failed to start {}", asset, ex);
+            return null;
+        }
+    }
+
+    static void handleSyncedStart(VfxPayloads.Start msg) {
+        var game = Minecraft.getInstance();
+        if (game.level == null) return;
+        if (activeWorld != game.level) clearAll();
+        VfxPlayback existing = SYNCED.remove(msg.instanceId());
+        if (existing != null) existing.stop();
+        long now = game.level.getGameTime();
+        if (now >= msg.expiresAtGameTime()) return;
+
+        try {
+            SkillDefinition def = VdfAssetCatalog.loadOrReload(game.getResourceManager(), msg.asset());
+            Vec3 origin = new Vec3(msg.x(), msg.y(), msg.z());
+            boolean eyes = msg.anchorMode() == VfxPayloads.ANCHOR_ENTITY_EYES;
+            var placement = eyes || msg.anchorMode() == VfxPayloads.ANCHOR_WORLD
+                    ? VfxPlayback.Placement.fromYawPitch(msg.yawDeg(), msg.pitchDeg())
+                    : VfxPlayback.Placement.horizontal(msg.yawDeg());
+            int entityId = msg.anchorMode() == VfxPayloads.ANCHOR_WORLD ? -1 : msg.anchorEntityId();
+            String phase = msg.isolatedPhase().isBlank() ? null : msg.isolatedPhase();
+            VfxPlayback pb = new VfxPlayback(
+                    msg.instanceId(), msg.asset(), def, phase, msg.loopIsolated(),
+                    entityId, eyes, origin, placement, msg.params());
+            if (msg.anchorMode() == VfxPayloads.ANCHOR_ENTITY_FIXED_YAW) pb.useFixedEntityYaw(msg.yawDeg());
+            if (msg.orbit() != null) pb.configureOrbit(msg.orbit(), origin);
+            pb.syncAnchor(game.level, msg.rightOffset(), msg.upOffset(), msg.forwardOffset());
+            pb.beginSynced(msg, now);
+            SYNCED.put(msg.instanceId(), pb);
+            activeWorld = game.level;
+            if (game.player != null) {
+                ClientCameraShake.onVfxCue(
+                        msg.asset(), msg.x(), msg.y(), msg.z(),
+                        game.player.getX(), game.player.getY(), game.player.getZ());
+            }
+        } catch (IOException | RuntimeException ex) {
+            LOGGER.error("Failed to start synced VFX #{} ({})", msg.instanceId(), msg.asset(), ex);
+        }
+    }
+
+    static void handleSyncedControl(VfxPayloads.Control msg) {
+        if (msg.instanceId() == 0L && msg.action() == VfxPayloads.ControlAction.STOP) {
+            SYNCED.values().forEach(VfxPlayback::stop);
+            SYNCED.clear();
+            return;
+        }
+        VfxPlayback pb = SYNCED.get(msg.instanceId());
+        if (pb == null) return;
+        switch (msg.action()) {
+            case SIGNAL, SET_PARAM, ANCHOR_POSE, WORLD_POSITION, REDIRECT -> {
+                pb.acceptSyncedInput(msg);
+                if (msg.action() == VfxPayloads.ControlAction.SIGNAL
+                        && "hit".equals(msg.textArg())
+                        && msg.targetPoint() != null) {
+                    var player = Minecraft.getInstance().player;
+                    if (player != null) {
+                        ClientCameraShake.onVfxImpact(
+                                msg.targetPoint().x, msg.targetPoint().y, msg.targetPoint().z,
+                                player.getX(), player.getY(), player.getZ());
+                    }
+                }
+            }
+            case EXTEND -> pb.extendServerExpiry(msg.gameTime());
+            case STOP -> {
+                pb.stop();
+                SYNCED.remove(msg.instanceId());
+            }
+        }
+    }
+
+    private static int playLocal(CommandSourceStack source, Identifier asset) {
+        return playLocal(source, PREVIEW_DISTANCE, List.of(new Spawn(asset, 0)), null, false);
+    }
+
+    static VfxPlayback playLocalDefinition(Identifier asset, SkillDefinition def) {
+        var game = Minecraft.getInstance();
+        if (game.level == null || game.player == null) return null;
+        if (activeWorld != game.level) clearAll();
+        var placement = VfxPlayback.Placement.horizontal(game.player.getYRot());
+        Vec3 center = game.player.getEyePosition().add(placement.forward().scale(PREVIEW_DISTANCE));
+        int id = nextLocalId++;
+        VfxPlayback pb = new VfxPlayback(
+                id, asset, def, null, false, -1, false, center, placement, Map.of());
+        LOCAL.put(id, pb);
+        selectedLocalId = id;
+        activeWorld = game.level;
+        return pb;
+    }
+
+    private static int playLocal(CommandSourceStack source, double distance, List<Spawn> spawns,
+                                 String isolatedPhase, boolean loopIsolated) {
+        var game = Minecraft.getInstance();
+        if (game.level == null || game.player == null) return 0;
+        if (activeWorld != game.level) clearAll();
+        if (LOCAL.size() + spawns.size() > MAX_LOCAL) {
+            source.sendFailure(Component.translatable("commands.runrender.preview.limit", MAX_LOCAL));
+            return 0;
+        }
+
+        var placement = VfxPlayback.Placement.horizontal(game.player.getYRot());
+        Vec3 screenRight = new Vec3(-placement.forward().z, 0.0, placement.forward().x);
+        Vec3 center = game.player.getEyePosition().add(placement.forward().scale(distance));
+        Map<Integer, VfxPlayback> pending = new LinkedHashMap<>();
+        try {
+            for (Spawn spawn : spawns) {
+                int id = nextLocalId + pending.size();
+                Vec3 origin = center.add(screenRight.scale(spawn.sideways()));
+                SkillDefinition def = VdfAssetCatalog.loadOrReload(game.getResourceManager(), spawn.asset());
+                pending.put(id, new VfxPlayback(
+                        id, spawn.asset(), def, isolatedPhase, loopIsolated,
+                        -1, false, origin, placement, Map.of()));
+            }
+        } catch (IOException | RuntimeException failure) {
+            pending.values().forEach(VfxPlayback::stop);
+            LOGGER.error("Could not load a RunRender preview", failure);
+            source.sendFailure(Component.translatable("commands.runrender.demo.failed"));
+            return 0;
+        }
+
+        int firstId = nextLocalId;
+        nextLocalId += pending.size();
+        LOCAL.putAll(pending);
+        selectedLocalId = firstId + pending.size() - 1;
+        activeWorld = game.level;
+        String ids = pending.keySet().stream().map(String::valueOf).collect(Collectors.joining(", "));
+        source.sendSuccess(() -> Component.translatable("commands.runrender.preview.started", ids), false);
+        return firstId;
+    }
+
+    private static int signalLocal(String signalName) {
+        int triggered = 0;
+        for (VfxPlayback pb : LOCAL.values()) {
+            if (pb.signal(signalName)) triggered++;
+        }
+        return triggered;
+    }
+
+    static int stopLocal(int id) {
+        VfxPlayback pb = LOCAL.remove(id);
+        if (pb == null) return 0;
+        pb.stop();
+        if (LOCAL.isEmpty() && SYNCED.isEmpty()) activeWorld = null;
+        return 1;
+    }
+
+    private static int stopLocal(CommandSourceStack source, int id) {
+        if (stopLocal(id) == 0) {
+            source.sendFailure(Component.translatable("commands.runrender.preview.missing", id));
+            return 0;
+        }
+        return 1;
+    }
+
+    static int stopAllLocal() {
+        int count = LOCAL.size();
+        LOCAL.values().forEach(VfxPlayback::stop);
+        LOCAL.clear();
+        selectedLocalId = -1;
+        if (SYNCED.isEmpty()) activeWorld = null;
+        return count;
+    }
+
+    private static void clearAll() {
+        stopAllLocal();
+        SYNCED.values().forEach(VfxPlayback::stop);
+        SYNCED.clear();
+        activeWorld = null;
+        ClientCameraShake.reset();
+    }
+
+    @SubscribeEvent
+    public static void computeCameraAngles(ViewportEvent.ComputeCameraAngles event) {
+        var game = Minecraft.getInstance();
+        boolean active = game.level != null && game.player != null && !game.isPaused();
+        ClientCameraShake.stepFrame(System.nanoTime(), active);
+        if (!active || ClientCameraShake.trauma() <= 1e-4F) return;
+        event.setYaw(event.getYaw() + ClientCameraShake.yawOffset());
+        event.setPitch(event.getPitch() + ClientCameraShake.pitchOffset());
+        event.setRoll(event.getRoll() + ClientCameraShake.rollOffset());
+    }
+
+    @SubscribeEvent
+    public static void onClientTick(ClientTickEvent.Post event) {
+        var game = Minecraft.getInstance();
+        while (WORKBENCH_KEY.consumeClick()) {
+            openWorkbench();
+        }
+        EngineTelegraphRenderer.tick(game);
+        if (!game.isPaused() && EngineClientState.current().charging() && EngineClientState.current().maxChargeTicks() > 0) {
+            float frac = Math.clamp(
+                    (float) EngineClientState.current().chargeHeldTicks() / EngineClientState.current().maxChargeTicks(),
+                    0.0F, 1.0F);
+            ClientCameraShake.rumble(0.05F + 0.14F * frac, 0.05F);
+        }
+        if (LOCAL.isEmpty() && SYNCED.isEmpty()) return;
+        if (game.level != activeWorld || game.player == null) {
+            clearAll();
+            return;
+        }
+        if (game.isPaused()) return;
+        long perfStart = VfxPerfMonitor.beginSample();
+        long heapStart = VfxPerfMonitor.beginHeapSample();
+        tickMap(LOCAL, game.level, true);
+        tickMap(SYNCED, game.level, false);
+        VfxPerfMonitor.HeapStage.TICK.finish(heapStart);
+        VfxPerfMonitor.endTick(perfStart);
+        if (LOCAL.isEmpty() && SYNCED.isEmpty()) activeWorld = null;
+    }
+
+    private static int copyActive(Map<?, VfxPlayback> map) {
+        int size = map.size();
+        if (size > activeScratch.length) activeScratch = new VfxPlayback[Math.max(size, activeScratch.length * 2)];
+        map.values().toArray(activeScratch);
+        return size;
+    }
+
+    private static void tickMap(Map<?, VfxPlayback> map, ClientLevel level, boolean local) {
+        int count = copyActive(map);
+        for (int i = 0; i < count; i++) {
+            VfxPlayback pb = activeScratch[i];
+            activeScratch[i] = null;
+            try {
+                if (pb.tick(level)) continue;
+                pb.stop();
+            } catch (RuntimeException failure) {
+                LOGGER.error("Removing {} RunRender effect {} ({}) after tick failure",
+                        local ? "local" : "synced", pb.id(), pb.asset(), failure);
+            }
+            if (local) LOCAL.remove(Math.toIntExact(pb.id()), pb);
+            else SYNCED.remove(pb.id(), pb);
+        }
+    }
+
+    @SubscribeEvent
+    public static void logout(ClientPlayerNetworkEvent.LoggingOut event) {
+        clearAll();
+        workbenchParams.clear();
+        DistortionPipeline.clear();
+        ObjMeshCache.clear();
+        VfxPerfMonitor.releaseGpuResources();
+        markerWorld = null;
+        lastFixedMarkerAnchor = null;
+    }
+
+    static WorkbenchAnchor playerMarkerAnchor(Vec3 feet, Vec3 eyes, float yawDeg, float pitchDeg,
+                                               boolean followsPlayer, boolean fromEyes) {
+        double yaw = Math.toRadians(yawDeg);
+        double fx = -Math.sin(yaw), fz = Math.cos(yaw);
+        if (followsPlayer) return new WorkbenchAnchor(fromEyes ? eyes : feet, fx, fz);
+        double pitch = Math.toRadians(pitchDeg);
+        double horizontal = Math.cos(pitch) * PREVIEW_DISTANCE;
+        return new WorkbenchAnchor(eyes.add(fx * horizontal, -Math.sin(pitch) * PREVIEW_DISTANCE, fz * horizontal), fx, fz);
+    }
+
+    static WorkbenchAnchor fixedMarkerAnchor(VfxPlayback selected) {
+        if (selected != null) lastFixedMarkerAnchor = selected.editingAnchor();
+        return lastFixedMarkerAnchor;
+    }
+
+    @SubscribeEvent
+    public static void extract(ExtractLevelRenderStateEvent event) {
+        var state = event.getRenderState();
+        var game = Minecraft.getInstance();
+        float fraction = Math.clamp(event.getDeltaTracker().getGameTimeDeltaPartialTick(false), 0, 1);
+        long telegraphStart = VfxPerfMonitor.beginSample();
+        VfxGeometry telegraph = event.getLevel() == game.level
+                ? EngineTelegraphRenderer.extract(game, state.cameraRenderState, fraction) : null;
+        state.setRenderData(TELEGRAPH, telegraph);
+        VfxPerfMonitor.endTelegraphExtract(telegraphStart, telegraph);
+        boolean showMarker = markerEnabled && (game.screen instanceof VdfWorkbenchScreen || game.screen instanceof VdfParameterScreen)
+                && game.player != null && event.getLevel() == game.level;
+        if (showMarker) {
+            if (markerWorld != event.getLevel()) {
+                markerWorld = event.getLevel();
+                lastFixedMarkerAnchor = null;
+            }
+            VfxPlayback sel = selectedPlayback();
+            boolean followsPlayer = sel == null ? attachToMe : sel.isEntityAnchored();
+            WorkbenchAnchor anchor = followsPlayer ? null : fixedMarkerAnchor(sel);
+            if (anchor == null) {
+                var player = game.player;
+                float frame = Math.clamp(event.getDeltaTracker().getGameTimeDeltaPartialTick(true), 0, 1);
+                Vec3 feet = player.getPosition(frame);
+                Vec3 eyes = game.getCameraEntity() == player && game.options.getCameraType().isFirstPerson()
+                        ? state.cameraRenderState.pos : player.getEyePosition(frame);
+                boolean fromEyes = sel == null ? attachFromEyes : sel.isFromEyes();
+                anchor = playerMarkerAnchor(feet, eyes, player.getViewYRot(frame),
+                        (followsPlayer && fromEyes) ? player.getViewXRot(frame) : 0.0f,
+                        followsPlayer, fromEyes);
+            }
+            WORKBENCH_MARKER.begin(state.cameraRenderState);
+            anchor.appendMarker(WORKBENCH_MARKER, sel == null ? wbOffX : sel.offsetX(), sel == null ? wbOffY : sel.offsetY(),
+                    sel == null ? wbOffZ : sel.offsetZ(), sel == null ? wbYawDeg : sel.yawOffsetDeg());
+            state.setRenderData(MARKER, WORKBENCH_MARKER.hasGeometry() ? WORKBENCH_MARKER : null);
+        } else {
+            state.setRenderData(MARKER, null);
+        }
+
+        if (activeWorld != event.getLevel() || (LOCAL.isEmpty() && SYNCED.isEmpty())) {
+            state.setRenderData(GEOMETRY, null);
+            return;
+        }
+        long perfStart = VfxPerfMonitor.beginSample();
+        long heapStart = VfxPerfMonitor.beginHeapSample();
+        List<VfxGeometry> frameGeometries = acquireFrameGeometryList();
+        int activeCount = extractMap(SYNCED, state.cameraRenderState, fraction, frameGeometries)
+                + extractMap(LOCAL, state.cameraRenderState, fraction, frameGeometries);
+        state.setRenderData(GEOMETRY, frameGeometries);
+        VfxPerfMonitor.HeapStage.EXTRACT.finish(heapStart);
+        VfxPerfMonitor.endExtract(perfStart, activeCount, frameGeometries);
+    }
+
+    private static int extractMap(
+            Map<?, VfxPlayback> map, CameraRenderState camera, float fraction, List<VfxGeometry> out) {
+        int count = copyActive(map);
+        int visible = 0;
+        for (int i = 0; i < count; i++) {
+            VfxPlayback pb = activeScratch[i];
+            activeScratch[i] = null;
+            if (!pb.isRenderable()) continue;
+            visible++;
+            VfxGeometry geometry = pb.extract(camera, fraction);
+            if (geometry.count() > 0) out.add(geometry);
+        }
+        return visible;
+    }
+
+    @SubscribeEvent
+    public static void submit(SubmitCustomGeometryEvent event) {
+        long perfStart = VfxPerfMonitor.beginSample();
+        long heapStart = VfxPerfMonitor.beginHeapSample();
+        var batches = event.getLevelRenderState().getRenderData(GEOMETRY);
+        if (batches != null) {
+            for (int i = 0; i < batches.size(); i++) batches.get(i).submit(event);
+        }
+        var marker = event.getLevelRenderState().getRenderData(MARKER);
+        if (marker != null) marker.submit(event);
+        var telegraph = event.getLevelRenderState().getRenderData(TELEGRAPH);
+        if (telegraph != null) telegraph.submit(event);
+        VfxPerfMonitor.HeapStage.SUBMIT.finish(heapStart);
+        VfxPerfMonitor.endSubmit(perfStart);
+    }
+
+    @SubscribeEvent
+    public static void renderGpuMeshes(RenderLevelStageEvent.AfterTranslucentFeatures event) {
+        var batches = event.getLevelRenderState().getRenderData(GEOMETRY);
+        if (batches != null) {
+            long perfStart = VfxPerfMonitor.beginSample();
+            long heapStart = VfxPerfMonitor.beginHeapSample();
+            GpuMeshCache.renderAll(batches, event.getModelViewMatrix());
+            VfxPerfMonitor.HeapStage.DRAW.finish(heapStart);
+            VfxPerfMonitor.endGpuMeshPassCpu(perfStart);
+        }
+    }
+
+    @SubscribeEvent
+    public static void renderDistortionWaves(RenderLevelStageEvent.AfterTranslucentParticles event) {
+        var batches = event.getLevelRenderState().getRenderData(GEOMETRY);
+        if (batches != null) {
+            long perfStart = VfxPerfMonitor.beginSample();
+            long heapStart = VfxPerfMonitor.beginHeapSample();
+            DistortionPipeline.renderAll(batches, event.getModelViewMatrix());
+            VfxPerfMonitor.HeapStage.DRAW.finish(heapStart);
+            VfxPerfMonitor.endDistortionPassCpu(perfStart);
+        }
+    }
+
+    private record Spawn(Identifier asset, double sideways) {}
+}

@@ -1,0 +1,385 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://runrender.dev/schemas/runrender-skill.schema.json",
+  "title": "RunRender Skill JSON Schema (v2)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["vfx"],
+  "oneOf": [
+    { "required": ["stage"] },
+    { "required": ["stages"] }
+  ],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_version": { "type": "integer", "const": 2, "default": 2 },
+    "id": { "type": "string", "pattern": "^[a-z0-9_.-]+:[a-z0-9/._-]+$" },
+    "display_name": { "type": "string" },
+    "cooldown_ticks": { "type": "integer", "minimum": 0, "default": 20 },
+    "energy_cost": { "type": "number", "minimum": 0, "default": 0 },
+    "interrupt_damage": { "type": "number", "minimum": 0, "default": 4 },
+    "max_charges": { "type": "integer", "minimum": 1, "maximum": 16, "default": 1 },
+    "allow_lock_on": { "type": "boolean", "default": true },
+    "charge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_ticks": { "type": "integer", "minimum": 0 },
+        "max_ticks": { "type": "integer", "minimum": 0, "maximum": 600 },
+        "auto_release_at_max": { "type": "boolean", "default": false }
+      }
+    },
+    "cast_origin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base": { "type": "string", "enum": ["EYES", "HAND", "SHOULDER", "BACK_RING", "BODY_CENTER", "FEET"], "default": "EYES" },
+        "right_offset": { "type": "number", "minimum": -8, "maximum": 8 },
+        "up_offset": { "type": "number", "minimum": -8, "maximum": 8 },
+        "forward_offset": { "type": "number", "minimum": -8, "maximum": 8 },
+        "mirror_main_arm": { "type": "boolean" }
+      }
+    },
+    "target_filter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["ALL_LIVING", "NON_ALLY", "HOSTILE_ONLY", "PLAYERS_ONLY", "SELF_ONLY", "ALLY_ONLY", "ALLY_AND_SELF"], "default": "NON_ALLY" },
+        "exclude_tamed": { "type": "boolean" },
+        "exclude_allies": { "type": "boolean" },
+        "exclude_villagers": { "type": "boolean" },
+        "exclude_armor_stands": { "type": "boolean" },
+        "respect_pvp_rule": { "type": "boolean" }
+      }
+    },
+    "mobility": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "type": "string", "enum": ["NONE", "DASH", "LEAP"], "default": "NONE" },
+        "strength": { "type": "number", "minimum": 0, "maximum": 4 },
+        "lift": { "type": "number", "minimum": -1, "maximum": 2.5 }
+      }
+    },
+    "stage": { "$ref": "#/$defs/stageSpec" },
+    "stages": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/stageSpec" }
+    },
+    "recast": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "window_ticks": { "type": "integer", "minimum": 0 },
+        "min_delay_ticks": { "type": "integer", "minimum": 0 },
+        "energy_cost": { "type": "number", "minimum": 0 },
+        "end_on_recast": { "type": "boolean", "default": true },
+        "recast_vfx_asset": { "type": "string" }
+      }
+    },
+    "on_cast_statuses": { "type": "array", "items": { "$ref": "#/$defs/statusEntry" } },
+    "on_hit_statuses": { "type": "array", "items": { "$ref": "#/$defs/statusEntry" } },
+    "detonate_marks": { "type": "array", "items": { "$ref": "#/$defs/detonateRule" } },
+    "hit_triggers": { "type": "array", "items": { "$ref": "#/$defs/hitTrigger" } },
+    "damage_immunity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on_cast": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["duration_ticks"],
+          "properties": {
+            "duration_ticks": { "type": "integer", "minimum": 1 },
+            "damage_tag": { "type": "string" },
+            "max_hits": { "type": "integer", "minimum": 0 },
+            "energy_cost": { "type": "number", "minimum": 0 },
+            "energy_per_damage": { "type": "number", "minimum": 0 },
+            "knockback_radius": { "type": "number", "minimum": 0, "maximum": 16 },
+            "knockback_strength": { "type": "number", "minimum": 0, "maximum": 8 },
+            "knockback_lift": { "type": "number", "minimum": 0, "maximum": 4 },
+            "block_vfx_asset": { "type": "string" },
+            "heal_amount": { "type": "number", "minimum": 0, "maximum": 100 },
+            "cooldown_reduction_ticks": { "type": "integer", "minimum": 0, "maximum": 6000 },
+            "reflect_damage": { "type": "number", "minimum": 0, "maximum": 100 }
+          }
+        },
+        "on_incoming_hit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["health_below", "cooldown_ticks"],
+          "properties": {
+            "health_below": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+            "cooldown_ticks": { "type": "integer", "minimum": 0 },
+            "damage_tag": { "type": "string" },
+            "duration_ticks": { "type": "integer", "minimum": 0 },
+            "max_hits": { "type": "integer", "minimum": 0 },
+            "always_active": { "type": "boolean" },
+            "energy_cost": { "type": "number", "minimum": 0 },
+            "energy_per_damage": { "type": "number", "minimum": 0 },
+            "knockback_radius": { "type": "number", "minimum": 0, "maximum": 16 },
+            "knockback_strength": { "type": "number", "minimum": 0, "maximum": 8 },
+            "knockback_lift": { "type": "number", "minimum": 0, "maximum": 4 },
+            "block_vfx_asset": { "type": "string" },
+            "heal_amount": { "type": "number", "minimum": 0, "maximum": 100 },
+            "cooldown_reduction_ticks": { "type": "integer", "minimum": 0, "maximum": 6000 },
+            "reflect_damage": { "type": "number", "minimum": 0, "maximum": 100 }
+          }
+        }
+      }
+    },
+    "vfx": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["asset"],
+      "properties": {
+        "asset": { "type": "string" },
+        "release_signal": { "type": "string", "default": "release" },
+        "hit_signal": { "type": "string", "default": "hit" },
+        "charge_param": { "type": "string", "default": "" },
+        "min_param_scale": { "type": "number", "exclusiveMinimum": 0, "default": 0.65 },
+        "max_param_scale": { "type": "number", "exclusiveMinimum": 0, "default": 1.35 },
+        "tail_seconds": { "type": "number", "minimum": 0.25, "maximum": 30, "default": 1.5 }
+      }
+    }
+  },
+  "$defs": {
+    "stageSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["motion"],
+      "properties": {
+        "id": { "type": "string" },
+        "max_active_per_server": { "type": "integer", "minimum": 1, "maximum": 512 },
+        "max_active_per_caster": { "type": "integer", "minimum": 0, "maximum": 64 },
+        "on_enter_vfx_signal": { "type": "string" },
+        "motion": { "$ref": "#/$defs/motionSpec" },
+        "detector": { "$ref": "#/$defs/detectorSpec" },
+        "cadence": { "$ref": "#/$defs/cadenceSpec" },
+        "effects": { "$ref": "#/$defs/effectsSpec" },
+        "transitions": { "$ref": "#/$defs/transitionsSpec" }
+      }
+    },
+    "groundSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hover_height": { "type": "number", "minimum": 0, "maximum": 16 },
+        "step_up": { "type": "number", "minimum": 0, "maximum": 8 },
+        "max_drop": { "type": "number", "minimum": 0, "maximum": 64 },
+        "stop_at_hover": { "type": "boolean" },
+        "anchor_to_surface": { "type": "boolean" },
+        "snap_down_range": { "type": "number", "minimum": 0, "maximum": 32 }
+      }
+    },
+    "selectorSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "require_los": { "type": "boolean" },
+        "require_status_id": { "type": "string" },
+        "prioritize_status_id": { "type": "string" },
+        "health_ratio_below": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "priority": { "type": "string", "enum": ["NEAREST", "LOWEST_HP", "HIGHEST_HP", "MOST_STATUS_STACKS", "LOCKED_TARGET"] }
+      }
+    },
+    "homingSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "seek_radius": { "type": "number", "exclusiveMinimum": 0, "maximum": 48 },
+        "turn_rate_deg_per_tick": { "type": "number", "exclusiveMinimum": 0, "maximum": 180 },
+        "max_cone_deg": { "type": "number", "exclusiveMinimum": 0, "maximum": 180 },
+        "prefer_locked_target": { "type": "boolean" },
+        "selector": { "$ref": "#/$defs/selectorSpec" }
+      }
+    },
+    "motionSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["STRAIGHT", "GRAVITY", "ARC", "TERRAIN_FOLLOW", "STATIONARY", "CASTER_ATTACHED", "WALL_FRAME", "LINKED_TETHER"]
+        },
+        "speed_per_tick": { "type": "number", "exclusiveMinimum": 0 },
+        "gravity_per_tick": { "type": "number", "exclusiveMinimum": 0, "maximum": 2 },
+        "arc_height": { "type": "number", "minimum": 0, "maximum": 32 },
+        "max_range": { "type": "number", "exclusiveMinimum": 0 },
+        "range": { "type": "number", "exclusiveMinimum": 0 },
+        "cast_range": { "type": "number", "minimum": 0 },
+        "cast_distance": { "type": "number", "minimum": 0 },
+        "wall_width": { "type": "number", "exclusiveMinimum": 0 },
+        "wall_height": { "type": "number", "exclusiveMinimum": 0 },
+        "half_thickness": { "type": "number", "exclusiveMinimum": 0 },
+        "break_range": { "type": "number", "exclusiveMinimum": 0 },
+        "hit_radius": { "type": "number", "minimum": 0, "maximum": 8 },
+        "launch_forward_offset": { "type": "number", "minimum": 0, "maximum": 8 },
+        "pierce_entities": { "type": "boolean" },
+        "rehit_on_reentry": { "type": "boolean" },
+        "max_bounces": { "type": "integer", "minimum": 0, "maximum": 16 },
+        "horizontal_only": { "type": "boolean" },
+        "ground": { "$ref": "#/$defs/groundSpec" },
+        "homing": { "$ref": "#/$defs/homingSpec" }
+      }
+    },
+    "detectorSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shape"],
+      "properties": {
+        "shape": { "type": "string", "enum": ["NONE", "POINT_SPHERE", "CYLINDER", "CONE_SWEEP", "RAY_CAPSULE", "ORIENTED_WALL", "LINKED_TARGET"] },
+        "radius": { "type": "number", "minimum": 0, "maximum": 48 },
+        "half_angle_deg": { "type": "number", "minimum": 0, "maximum": 180 },
+        "vertical_tolerance": { "type": "number", "minimum": 0, "maximum": 16 },
+        "max_targets": { "type": "integer", "minimum": 0, "maximum": 256 },
+        "radial_falloff": { "type": "boolean" },
+        "selector": { "$ref": "#/$defs/selectorSpec" },
+        "chain": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "range": { "type": "number", "minimum": 0, "maximum": 24 },
+            "damage_multiplier": { "type": "number", "minimum": 0, "maximum": 2 },
+            "max_hops": { "type": "integer", "minimum": 0, "maximum": 8 },
+            "arc_vfx_asset": { "type": "string" },
+            "chain_arc_vfx_asset": { "type": "string" }
+          }
+        }
+      }
+    },
+    "cadenceSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["INSTANT_CONTACT", "DELAYED_CONTACT", "PERIODIC", "THREE_BEAT"] },
+        "delay_ticks": { "type": "integer", "minimum": 0, "maximum": 600 },
+        "initial_pulse_delay_ticks": { "type": "integer", "minimum": 0, "maximum": 600 },
+        "duration_ticks": { "type": "integer", "minimum": 0, "maximum": 6000 },
+        "interval_ticks": { "type": "integer", "minimum": 1, "maximum": 6000 },
+        "rise_ticks": { "type": "integer", "minimum": 0, "maximum": 600 },
+        "hold_ticks": { "type": "integer", "minimum": 0, "maximum": 6000 },
+        "fall_ticks": { "type": "integer", "minimum": 0, "maximum": 600 }
+      }
+    },
+    "effectsSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "damage": { "type": "number", "minimum": 0 },
+        "min_damage": { "type": "number", "minimum": 0 },
+        "max_damage": { "type": "number", "minimum": 0 },
+        "direct_hit_bonus": { "type": "number", "minimum": 0 },
+        "knockback_strength": { "type": "number", "minimum": 0, "maximum": 8 },
+        "knockback_lift": { "type": "number", "minimum": -2, "maximum": 4 },
+        "pull_strength": { "type": "number", "minimum": -4, "maximum": 4 },
+        "lift_strength": { "type": "number", "minimum": -2, "maximum": 4 },
+        "end_pop_damage": { "type": "number", "minimum": 0 },
+        "end_pop_knockback": { "type": "number", "minimum": 0, "maximum": 8 },
+        "recast_damage": { "type": "number", "minimum": 0 },
+        "recast_force_strength": { "type": "number", "minimum": 0, "maximum": 8 },
+        "break_damage": { "type": "number", "minimum": 0 },
+        "explode_on_expire": { "type": "boolean" },
+        "block_projectiles": { "type": "boolean" },
+        "repel_enemies": { "type": "boolean" },
+        "break_blocks": { "type": "boolean" },
+        "melee_damage_source": { "type": "boolean" },
+        "pulse_vfx_asset": { "type": "string" },
+        "recast_vfx_asset": { "type": "string" },
+        "secondary_vfx_asset": { "type": "string" },
+        "length_param": { "type": "string" },
+        "sounds": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cast": { "type": "string" },
+            "pulse": { "type": "string" },
+            "impact": { "type": "string" },
+            "end": { "type": "string" }
+          }
+        }
+      }
+    },
+    "transitionTarget": {
+      "oneOf": [
+        { "type": "string" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["to"],
+          "properties": {
+            "to": { "type": "string" },
+            "signal": { "type": "string" },
+            "exclude_trigger_target": { "type": "boolean" }
+          }
+        }
+      ]
+    },
+    "transitionsSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "on_ground_hover": { "$ref": "#/$defs/transitionTarget" },
+        "on_block_hit": { "$ref": "#/$defs/transitionTarget" },
+        "on_entity_hit": { "$ref": "#/$defs/transitionTarget" },
+        "on_expire": { "$ref": "#/$defs/transitionTarget" },
+        "on_recast": { "$ref": "#/$defs/transitionTarget" },
+        "on_kill": { "$ref": "#/$defs/transitionTarget" }
+      }
+    },
+    "condition": { "type": "string", "enum": ["ON_TOUCH", "ON_DAMAGE", "ON_KILL"], "default": "ON_TOUCH" },
+    "statusEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "duration_ticks"],
+      "properties": {
+        "id": { "type": "string" },
+        "kind": { "type": "string", "enum": ["SLOW", "ROOT", "STUN", "SILENCE", "DOT", "SHIELD", "HASTE", "MARK"] },
+        "duration_ticks": { "type": "integer", "minimum": 1 },
+        "tick_interval_ticks": { "type": "integer", "minimum": 0, "default": 20 },
+        "potency": { "type": "number" },
+        "max_stacks": { "type": "integer", "minimum": 1, "maximum": 32, "default": 1 },
+        "stack_rule": { "type": "string", "enum": ["REFRESH", "STACK_INTENSITY", "EXTEND", "HIGHEST"] },
+        "vfx_asset": { "type": "string" },
+        "trigger": { "$ref": "#/$defs/condition" },
+        "icd_ticks": { "type": "integer", "minimum": 0, "maximum": 6000 }
+      }
+    },
+    "detonateRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mark_id"],
+      "properties": {
+        "mark_id": { "type": "string" },
+        "min_stacks": { "type": "integer", "minimum": 1, "maximum": 32, "default": 1 },
+        "consume": { "type": "boolean", "default": true },
+        "bonus_damage": { "type": "number", "minimum": 0 },
+        "bonus_damage_per_stack": { "type": "number", "minimum": 0 },
+        "chain_radius": { "type": "number", "minimum": 0, "maximum": 16 },
+        "chain_damage": { "type": "number", "minimum": 0 },
+        "vfx_asset": { "type": "string" },
+        "apply_statuses": { "type": "array", "items": { "$ref": "#/$defs/statusEntry" } },
+        "trigger": { "$ref": "#/$defs/condition" },
+        "icd_ticks": { "type": "integer", "minimum": 0, "maximum": 6000 }
+      }
+    },
+    "hitTrigger": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "action"],
+      "properties": {
+        "id": { "type": "string" },
+        "action": { "type": "string", "enum": ["HEAL_SELF", "RESTORE_ENERGY", "REDUCE_COOLDOWN", "APPLY_SELF_STATUS"] },
+        "condition": { "$ref": "#/$defs/condition" },
+        "icd_ticks": { "type": "integer", "minimum": 0, "maximum": 6000 },
+        "value": { "type": "number", "minimum": 0 },
+        "scale_by_damage": { "type": "number", "minimum": 0, "maximum": 10 },
+        "target_skill_id": { "type": "string" },
+        "status": { "$ref": "#/$defs/statusEntry" }
+      }
+    }
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:particle_trail",
+  "phases": {
+    "emit": {
+      "duration": 3.0,
+      "elements": [
+        {
+          "id": "trailed_sparks",
+          "duration": 2.4,
+          "material": { "color": [0.45, 0.9, 1.0, 1.0], "blend": "ADDITIVE" },
+          "emit": {
+            "burst": 10,
+            "rate": 10,
+            "motion": {
+              "shape": "SPHERE",
+              "spread": [0.2, 0.2, 0.2],
+              "vel": [0.0, 2.2, 0.0],
+              "velJitter": [1.8, 0.8, 1.8],
+              "accel": [0.0, -3.5, 0.0],
+              "radialSpeed": 2.0,
+              "seed": 303
+            },
+            "particle": {
+              "capacity": 48,
+              "lifetime": 1.1,
+              "sizeOverLife": [[0.0, 0.16], [1.0, 0.04]],
+              "mesh": { "shape": "CONE", "facets": 8, "orientation": "VELOCITY", "shading": 0.65, "rimStrength": 0.8 },
+              "trail": {
+                "lifetime": 0.35,
+                "spacing": 0.04,
+                "maxPoints": 16,
+                "widthOverLife": [[0.0, 0.12], [1.0, 0.0]],
+                "colorOverLife": [
+                  [0.0, [0.9, 0.98, 1.0, 1.0]],
+                  [0.5, [0.35, 0.8, 1.0, 0.75]],
+                  [1.0, [0.2, 0.4, 1.0, 0.0]]
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

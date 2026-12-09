@@ -1,0 +1,113 @@
+package dev.runrender;
+
+import dev.runrender.definition.VdfJsonReader;
+import dev.runrender.model.*;
+import dev.runrender.playback.SkillSession;
+import dev.runrender.presentation.VolumeBuffer;
+import dev.runrender.presentation.VolumeSlicer;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class VolumeSmokeSlicerTest {
+    @Test
+    void slicesSmokePlumeWithValidColorsAndBackToFrontDepthOrder() throws IOException {
+        String json;
+        try (InputStream in = VolumeSmokeSlicerTest.class.getResourceAsStream("/vdf/smoke_plume.vdf.json")) {
+            assertNotNull(in);
+            json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        SkillDefinition def = VdfJsonReader.load(json);
+        SkillSession session = SkillSession.create(def);
+        session.start();
+        for (int i = 0; i < 10; i++) session.tick(0.05);
+
+        VolumeBuffer vb = session.currentSnapshot().volumes();
+        assertEquals(1, vb.count());
+
+        VolumeSlicer slicer = new VolumeSlicer();
+        VolumeSlicer.QuadOutput outA = new VolumeSlicer.QuadOutput(256);
+        double camX = 3.0, camY = 1.5, camZ = 4.0;
+        slicer.sliceInto(vb, camX, camY, camZ, outA);
+        assertTrue(outA.quadCount() > 16, "Expected non-trivial volumetric smoke quads");
+
+        // Verify valid colors/alphas and non-increasing distance to camera across emitted slice centers
+        double firstDistSq = quadCenterDistSq(outA, 0, camX, camY, camZ);
+        double lastDistSq = quadCenterDistSq(outA, outA.quadCount() - 1, camX, camY, camZ);
+        assertTrue(firstDistSq >= lastDistSq - 0.1,
+                "First emitted slice should be farthest from camera (back-to-front)");
+
+        for (int v = 0; v < outA.quadCount() * 4; v++) {
+            assertTrue(Float.isFinite(outA.vx(v)) && Float.isFinite(outA.vy(v)) && Float.isFinite(outA.vz(v)));
+            assertTrue(outA.vr(v) >= 0f && outA.vr(v) <= 1f);
+            assertTrue(outA.vg(v) >= 0f && outA.vg(v) <= 1f);
+            assertTrue(outA.vb(v) >= 0f && outA.vb(v) <= 1f);
+            assertTrue(outA.va(v) >= 0f && outA.va(v) <= 1f);
+        }
+
+        // Advance time and ensure drift changes smoke density field
+        double totalAlphaA = sumAlpha(outA);
+        for (int i = 0; i < 15; i++) session.tick(0.05);
+        VolumeSlicer.QuadOutput outB = new VolumeSlicer.QuadOutput(256);
+        slicer.sliceInto(session.currentSnapshot().volumes(), camX, camY, camZ, outB);
+        assertTrue(outB.quadCount() > 16);
+        double totalAlphaB = sumAlpha(outB);
+        assertNotEquals(totalAlphaA, totalAlphaB, 1e-3);
+    }
+
+    private static double sumAlpha(VolumeSlicer.QuadOutput out) {
+        double sum = 0.0;
+        for (int v = 0; v < out.quadCount() * 4; v++) sum += out.va(v);
+        return sum;
+    }
+
+    @Test
+    void sortsMultipleSmokeVolumesFarthestFirstAcrossAllShapes() {
+        VolumeBuffer buffer = new VolumeBuffer(4);
+        VisualSpec.VolumeSmoke sphere = new VisualSpec.VolumeSmoke(
+                VisualSpec.VolumeSmoke.Shape.SPHERE, 1.0, 2.0, 1.5, 0.9, 0.5, 0.2,
+                6, 5, new Vec3(0, 0.3, 0), 0.3, Curve.ONE, Curve.ONE,
+                new Vec3(1, 0.8, 0.6), new Vec3(0.4, 0.4, 0.5));
+        VisualSpec.VolumeSmoke cyl = new VisualSpec.VolumeSmoke(
+                VisualSpec.VolumeSmoke.Shape.CYLINDER, 0.9, 1.8, 1.5, 0.9, 0.5, 0.2,
+                6, 5, Vec3.ZERO, 0.2, Curve.ONE, Curve.ONE,
+                Vec3.ONE, new Vec3(0.5, 0.5, 0.5));
+        VisualSpec.VolumeSmoke box = new VisualSpec.VolumeSmoke(
+                VisualSpec.VolumeSmoke.Shape.BOX, 0.9, 1.8, 1.5, 0.9, 0.5, 0.2,
+                6, 5, Vec3.ZERO, 0.2, Curve.ONE, Curve.ONE,
+                Vec3.ONE, new Vec3(0.5, 0.5, 0.5));
+        VisualSpec.VolumeSmoke funnel = new VisualSpec.VolumeSmoke(
+                VisualSpec.VolumeSmoke.Shape.FUNNEL, 1.2, 3.6, 1.7, 1.3, 0.6, 0.3,
+                8, 7, new Vec3(0, 0.6, 0), 0.5, Curve.ONE, Curve.ONE,
+                new Vec3(0.8, 0.95, 1.0), new Vec3(0.35, 0.48, 0.60), 4.5);
+
+        double[] id = new double[9];
+        Orientation.setIdentity(id, 0);
+        // Near at z=2, far at z=-8
+        buffer.add(0, 1, sphere, 0, 0, 2, 1, 1, 1, id, 0, 0.5, 0.4);
+        buffer.add(1, 1, cyl, 0, 0, -8, 1, 1, 1, id, 0, 0.5, 0.4);
+        buffer.add(2, 1, box, 0, 0, -3, 1, 1, 1, id, 0, 0.5, 0.4);
+        buffer.add(3, 1, funnel, 2, 0, -1, 1, 1, 1, id, 0, 0.5, 0.4);
+
+        VolumeSlicer slicer = new VolumeSlicer();
+        VolumeSlicer.QuadOutput out = new VolumeSlicer.QuadOutput(512);
+        slicer.sliceInto(buffer, 0, 0, 8, out);
+
+        assertTrue(out.quadCount() > 30);
+        // Very first quad must come from far cylinder near z=-8, last quad near z=+2
+        assertTrue(out.vz(0) < -4.0f, "Farthest volume should be emitted first");
+        assertTrue(out.vz((out.quadCount() - 1) * 4) > 0.0f, "Nearest volume should be emitted last");
+    }
+
+    private static double quadCenterDistSq(VolumeSlicer.QuadOutput out, int quadIdx, double cx, double cy, double cz) {
+        int v = quadIdx * 4;
+        double mx = (out.vx(v) + out.vx(v + 2)) * 0.5 - cx;
+        double my = (out.vy(v) + out.vy(v + 2)) * 0.5 - cy;
+        double mz = (out.vz(v) + out.vz(v + 2)) * 0.5 - cz;
+        return mx * mx + my * my + mz * mz;
+    }
+}

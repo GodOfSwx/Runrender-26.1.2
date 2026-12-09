@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "runrender:shatter_gt",
+  "priority": 20,
+  "ordered": false,
+  "icd_ticks": 10,
+  "existing": { "tags": ["frost"], "min_stacks": 1 },
+  "incoming": { "tags": ["burn"] },
+  "consume": "BOTH",
+  "effects": {
+    "damage": 6.0,
+    "aoe_radius": 3.5,
+    "aoe_damage": 3.0,
+    "apply_statuses": [
+      { "id": "runrender:reaction_stun", "kind": "STUN", "duration_ticks": 20, "tags": ["cc"] }
+    ]
+  }
+}

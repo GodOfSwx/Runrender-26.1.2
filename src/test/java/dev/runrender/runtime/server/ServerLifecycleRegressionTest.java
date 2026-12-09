@@ -1,0 +1,166 @@
+package dev.runrender.runtime.server;
+
+import dev.runrender.engine.definition.SkillJsonReader;
+import dev.runrender.engine.model.SkillSpec;
+import dev.runrender.engine.rules.SkillArchetypeMath;
+import dev.runrender.runtime.network.VfxPayloads;
+import net.minecraft.resources.Identifier;
+import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class ServerLifecycleRegressionTest {
+    @Test
+    void sessionStoreClearsDetachedFallbackExplicitlyOnNullServerRemove() {
+        var store = new ServerSessionStore<>(EngineServerState::new);
+        EngineServerState first = store.get(null);
+        assertNotNull(first);
+        assertSame(first, store.peek(null));
+
+        store.remove(null);
+        assertNull(store.peek(null));
+        EngineServerState second = store.get(null);
+        assertNotSame(first, second);
+        store.clear();
+    }
+
+    @Test
+    void engineServerStateCachesValidAssetIdsAndRejectsMalformedOnesWithoutThrowing() {
+        var state = new EngineServerState();
+
+        Identifier valid1 = state.resolveAssetId("runrender:skill/aegis_parry");
+        Identifier valid2 = state.resolveAssetId(" runrender:skill/aegis_parry ");
+        assertNotNull(valid1);
+        assertSame(valid1, valid2);
+
+        assertNull(state.resolveAssetId("BAD ASSET ID!"));
+        assertTrue(state.invalidAssets.contains("BAD ASSET ID!"));
+        assertNull(state.resolveAssetId("BAD ASSET ID!"));
+        assertNull(state.resolveAssetId("   "));
+
+        state.resetAll();
+        assertTrue(state.parsedAssets.isEmpty());
+        assertTrue(state.invalidAssets.isEmpty());
+    }
+
+    @Test
+    void runIsolatedSwallowsPhaseExceptionsSoLaterPhasesContinue() {
+        var ranLater = new AtomicBoolean(false);
+        assertDoesNotThrow(() -> EngineServerRuntime.runIsolated("faulty", () -> {
+            throw new IllegalStateException("simulated tick failure");
+        }));
+        EngineServerRuntime.runIsolated("healthy", () -> ranLater.set(true));
+        assertTrue(ranLater.get());
+    }
+
+    @Test
+    void removeSameElementDoesNotDropNeighborsOrOverflowAfterPriorRemoval() {
+        Object a = new Object();
+        Object b = new Object();
+        Object c = new Object();
+
+        // Already removed from tail -> index equals list.size(), must not throw IndexOutOfBoundsException
+        List<Object> tailRemoved = new ArrayList<>(List.of(a));
+        assertFalse(EngineServerRuntime.removeSameElement(tailRemoved, 1, b));
+        assertEquals(List.of(a), tailRemoved);
+
+        // Already removed from middle -> neighbor c shifted to index 1 must NOT be deleted
+        List<Object> midRemoved = new ArrayList<>(List.of(a, c));
+        assertFalse(EngineServerRuntime.removeSameElement(midRemoved, 1, b));
+        assertEquals(List.of(a, c), midRemoved);
+
+        // Not yet removed -> removes exact failing instance even if shifted
+        List<Object> stillPresent = new ArrayList<>(List.of(a, c, b));
+        assertTrue(EngineServerRuntime.removeSameElement(stillPresent, 1, b));
+        assertEquals(List.of(a, c), stillPresent);
+    }
+
+    @Test
+    void stepActiveStagesIsolatesExceptionWithoutIndexOutOfBounds() {
+        var st = new EngineServerState();
+        st.activeStages.add(new StageInstance(1L, null, null, null, 0.0, 0L, 1L));
+        st.activeStages.add(new StageInstance(2L, null, null, null, 0.0, 0L, 2L));
+
+        assertDoesNotThrow(() -> EngineServerRuntime.stepActiveStages(null, st, 10L));
+        assertTrue(st.activeStages.isEmpty());
+    }
+
+    @Test
+    void stageTransitionBudgetCapsLoopsAtEightTransitionsPerTick() {
+        SkillSpec loopSpec = SkillJsonReader.parseSkill("""
+                {
+                  "schema_version": 2,
+                  "cooldown_ticks": 0,
+                  "stages": [
+                    {
+                      "id": "a",
+                      "motion": { "mode": "STATIONARY", "cast_range": 4.0 },
+                      "cadence": { "mode": "PERIODIC", "duration_ticks": 20, "interval_ticks": 5 },
+                      "transitions": { "on_recast": "b" }
+                    },
+                    {
+                      "id": "b",
+                      "motion": { "mode": "STATIONARY", "cast_range": 4.0 },
+                      "cadence": { "mode": "PERIODIC", "duration_ticks": 20, "interval_ticks": 5 },
+                      "transitions": { "on_recast": "a" }
+                    }
+                  ],
+                  "vfx": { "asset": "runrender:void_singularity" }
+                }
+                """, "test:recast_loop");
+        var log = LoggerFactory.getLogger(ServerLifecycleRegressionTest.class);
+        StageInstance inst = new StageInstance(10L, null, null, loopSpec, 0.0, 100L, 10L);
+
+        for (int i = 0; i < StageInstance.MAX_STAGE_TRANSITIONS_PER_TICK; i++) {
+            assertTrue(inst.tryConsumeTransitionBudget(100L, log),
+                    "Transition " + (i + 1) + " within budget must succeed");
+        }
+        assertFalse(inst.tryConsumeTransitionBudget(100L, log),
+                "Transition exceeding maxStageTransitionsPerTick=8 on same tick must be blocked");
+        assertTrue(inst.tryConsumeTransitionBudget(101L, log),
+                "Next tick must reset per-tick transition counter");
+    }
+
+    @Test
+    void stageVfxForwardFlattensDownwardVelocityForGroundStages() throws Exception {
+        String json = new String(
+                ServerLifecycleRegressionTest.class.getResourceAsStream("/data/runrender/skills/void_orb_drop.json").readAllBytes(),
+                java.nio.charset.StandardCharsets.UTF_8);
+        SkillSpec spec = SkillJsonReader.parseSkill(json, "runrender:void_orb_drop");
+        var flightStage = spec.stages().get(0);
+        var pullStage = spec.stages().get(1);
+
+        var flightFwd = StageRunner.stageVfxForward(flightStage, 0.0, -0.8, 0.6);
+        assertEquals(-0.8, flightFwd.y, 1e-9, "Ballistic flight stage preserves 3D dive pitch");
+
+        var pullFwd = StageRunner.stageVfxForward(pullStage, 0.0, -0.8, 0.6);
+        assertEquals(0.0, pullFwd.y, 1e-9, "Stationary ground/hover stage must flatten VFX forward onto horizontal XZ plane");
+        assertEquals(1.0, pullFwd.z, 1e-9);
+
+        var verticalFallbackFwd = StageRunner.stageVfxForward(pullStage, 0.0, -1.0, 0.0);
+        assertEquals(0.0, verticalFallbackFwd.y, 1e-9, "Pure vertical dive must still yield horizontal fallback forward");
+        assertEquals(1.0, verticalFallbackFwd.length(), 1e-9);
+    }
+
+    @Test
+    void appendHistoryCappedCoalescesParamsAndCapsHistoryLength() {
+        List<VfxPayloads.Control> history = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            VfxServerRuntime.appendHistoryCapped(history, VfxPayloads.Control.setParam(1L, 10L + i, "power", i));
+        }
+        assertEquals(1, history.size());
+        assertEquals(99.0, history.getFirst().numericArg(), 1e-9);
+
+        for (int i = 0; i < 120; i++) {
+            VfxServerRuntime.appendHistoryCapped(history, VfxPayloads.Control.signal(1L, 200L + i, "hit_" + i, null));
+        }
+        assertEquals(VfxPayloads.MAX_HISTORY, history.size());
+        assertEquals("hit_119", history.getLast().textArg());
+    }
+}

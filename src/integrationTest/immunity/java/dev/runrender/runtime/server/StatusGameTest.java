@@ -1,0 +1,171 @@
+package dev.runrender.runtime.server;
+
+import com.mojang.authlib.GameProfile;
+import dev.runrender.engine.definition.SkillJsonReader;
+import dev.runrender.engine.model.SkillSpec;
+import dev.runrender.runtime.network.EnginePayloads;
+import java.util.UUID;
+import java.util.function.Consumer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.util.FakePlayer;
+import net.neoforged.neoforge.registries.RegisterEvent;
+
+@EventBusSubscriber(modid = "runrender")
+public final class StatusGameTest {
+    @SubscribeEvent
+    public static void register(RegisterEvent event) {
+        register(event, "final_dot", StatusGameTest::finalDot);
+        register(event, "lethal_mark", StatusGameTest::lethalMark);
+        register(event, "silenced_release", StatusGameTest::silencedRelease);
+        register(event, "hit_outcome_triggers", StatusGameTest::hitOutcomeTriggers);
+    }
+
+    private static void register(RegisterEvent event, String name, Consumer<GameTestHelper> test) {
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:" + name), () -> test);
+    }
+
+    private static FakePlayer caster(GameTestHelper test, int localY) {
+        GameplayUpgradesGameTest.forceArenaChunks(test);
+        var player = new FakePlayer(test.getLevel(), new GameProfile(UUID.randomUUID(), "StatusTest"));
+        player.connection.markClientLoaded();
+        player.setPos(Vec3.atBottomCenterOf(test.absolutePos(new BlockPos(1, localY, 0))));
+        player.setYRot(0);
+        player.setXRot(0);
+        player.yRotO = 0;
+        player.xRotO = 0;
+        player.setYHeadRot(0);
+        return player;
+    }
+
+    private static SkillSpec sweep(String id, int damage, String effects) {
+        return SkillJsonReader.parseSkill("""
+                {"schema_version":2,
+                 "stage":{"max_active_per_caster":1,
+                  "motion":{"mode":"CASTER_ATTACHED","range":2.6,"horizontal_only":true},
+                  "detector":{"shape":"CONE_SWEEP","half_angle_deg":35,"vertical_tolerance":2.0,"max_targets":1,"radial_falloff":false},
+                  "cadence":{"mode":"DELAYED_CONTACT","delay_ticks":0},
+                  "effects":{"min_damage":%d,"max_damage":%d,"knockback_strength":0,"knockback_lift":0,"melee_damage_source":true}},
+                 "vfx":{"asset":"runrender:prism_javelin"},%s}
+                """.formatted(damage, damage, effects), "runrender:" + id);
+    }
+
+    private static void finalDot(GameTestHelper test) {
+        var player = caster(test, 20);
+        var target = test.spawnWithNoFreeWill(EntityType.COW, 1, 20, 2);
+        target.setNoGravity(true);
+        var skill = sweep("dot_probe", 1, """
+                "on_hit_statuses":[{"id":"burn","kind":"DOT","duration_ticks":20,"tick_interval_ticks":20,"potency":2}]
+                """);
+        float before = target.getHealth();
+        test.assertTrue(EngineServerRuntime.castDirect(player, skill, 0), "DoT sweep cast");
+        test.assertValueEqual(before - 1, target.getHealth(), "initial hit");
+        test.runAfterDelay(19, () -> test.assertValueEqual(before - 1, target.getHealth(), "no early pulse"));
+        test.runAfterDelay(21, () -> test.assertValueEqual(before - 3, target.getHealth(), "final DoT pulse"));
+        test.runAfterDelay(42, () -> {
+            test.assertValueEqual(before - 3, target.getHealth(), "exactly one pulse");
+            test.succeed();
+        });
+    }
+
+    private static void lethalMark(GameTestHelper test) {
+        var player = caster(test, 32);
+        var marked = test.spawnWithNoFreeWill(EntityType.COW, 1, 32, 2);
+        var nearby = test.spawnWithNoFreeWill(EntityType.COW, 3, 32, 2);
+        marked.setNoGravity(true);
+        nearby.setNoGravity(true);
+        var mark = sweep("mark_probe", 0, """
+                "on_hit_statuses":[{"id":"mark","kind":"MARK","duration_ticks":20}]
+                """);
+        var detonate = sweep("detonate_probe", 20, """
+                "detonate_marks":[{"mark_id":"mark","chain_damage":3,"chain_radius":2.2}]
+                """);
+        float before = nearby.getHealth();
+        test.runAfterDelay(1, () -> {
+            test.assertTrue(EngineServerRuntime.castDirect(player, mark, 0), "apply mark");
+            test.assertTrue(EngineServerRuntime.castDirect(player, detonate, 0), "cast finisher");
+            test.assertTrue(!marked.isAlive(), "base hit killed marked target");
+            test.assertValueEqual(before - 3, nearby.getHealth(), "chain from lethal hit");
+            test.succeed();
+        });
+    }
+
+    private static void silencedRelease(GameTestHelper test) {
+        var player = caster(test, 44);
+        var charge = SkillCatalog.get("runrender:status_charge_test");
+        var silence = sweep("silence_probe", 0, """
+                "on_cast_statuses":[{"id":"silence","kind":"SILENCE","duration_ticks":8}]
+                """);
+        long now = test.getLevel().getGameTime();
+        var press = new EnginePayloads.SkillInput(charge.id(), EnginePayloads.InputAction.PRESS, 1);
+        var release = new EnginePayloads.SkillInput(charge.id(), EnginePayloads.InputAction.RELEASE, 1);
+        EngineServerRuntime.handleInput(player, press);
+        test.assertTrue(EngineServerRuntime.castDirect(player, silence, 0), "silence after press");
+        double energy = EngineServerRuntime.currentEnergy(player.getUUID(), now);
+        EngineServerRuntime.handleInput(player, release);
+        test.assertValueEqual(energy, EngineServerRuntime.currentEnergy(player.getUUID(), now), "blocked release energy");
+        test.assertValueEqual(0L, EngineServerRuntime.cooldownRemaining(player.getUUID(), charge.id(), now), "blocked release cooldown");
+        var control = caster(test, 44);
+        EngineServerRuntime.handleInput(control, press);
+        EngineServerRuntime.handleInput(control, release);
+        test.assertTrue(EngineServerRuntime.cooldownRemaining(control.getUUID(), charge.id(), now) > 0,
+                "same inputs launch without silence");
+        test.succeed();
+    }
+
+    private static void hitOutcomeTriggers(GameTestHelper test) {
+        var player = caster(test, 56);
+        var mob = test.spawnWithNoFreeWill(EntityType.COW, 1, 56, 2);
+        var nearby = test.spawnWithNoFreeWill(EntityType.COW, 3, 56, 2);
+        mob.setNoGravity(true);
+        nearby.setNoGravity(true);
+        double nearbyBefore = nearby.getHealth();
+
+        test.runAfterDelay(1, () -> {
+            // Zero-damage hit still triggers ON_TOUCH mark, but must NOT trigger ON_DAMAGE slow.
+            var zeroTouch = sweep("touch_only", 0, """
+                    "on_hit_statuses":[
+                      {"id":"mark","kind":"MARK","duration_ticks":40,"trigger":"ON_TOUCH"},
+                      {"id":"slow","kind":"SLOW","duration_ticks":40,"potency":0.5,"trigger":"ON_DAMAGE"}
+                    ]
+                    """);
+            test.assertTrue(EngineServerRuntime.castDirect(player, zeroTouch, 0), "zero-damage sweep cast");
+            test.assertTrue(mob.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED)
+                    .getModifier(Identifier.fromNamespaceAndPath("runrender", "status_move_scale")) == null,
+                    "zero-damage hit must not apply ON_DAMAGE slow");
+
+            // ON_KILL detonation must wait for an actual kill: non-lethal hit deals base damage only.
+            var killDetonate = sweep("kill_detonate", 3, """
+                    "on_hit_statuses":[
+                      {"id":"slow","kind":"SLOW","duration_ticks":40,"potency":0.5,"trigger":"ON_DAMAGE"}
+                    ],
+                    "detonate_marks":[
+                      {"mark_id":"mark","trigger":"ON_KILL","chain_radius":2.2,"chain_damage":4}
+                    ]
+                    """);
+            test.assertTrue(EngineServerRuntime.castDirect(player, killDetonate, 0), "non-lethal hit cast");
+            test.assertTrue(mob.isAlive(), "mob survives 3 damage");
+            test.assertTrue(mob.getAttribute(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED)
+                    .getModifier(Identifier.fromNamespaceAndPath("runrender", "status_move_scale")) != null,
+                    "actual damage applies ON_DAMAGE slow");
+            test.assertValueEqual((float) nearbyBefore, nearby.getHealth(), "ON_KILL mark must not detonate on non-lethal hit");
+
+            // Lethal follow-up satisfies ON_KILL and detonates the preserved ON_TOUCH mark onto nearby target.
+            var finisher = sweep("kill_finisher", 20, """
+                    "detonate_marks":[
+                      {"mark_id":"mark","trigger":"ON_KILL","chain_radius":2.2,"chain_damage":4}
+                    ]
+                    """);
+            test.assertTrue(EngineServerRuntime.castDirect(player, finisher, 0), "lethal hit cast");
+            test.assertTrue(!mob.isAlive(), "finisher kills marked mob");
+            test.assertValueEqual((float) (nearbyBefore - 4.0), nearby.getHealth(), "ON_KILL detonation chains on kill");
+            test.succeed();
+        });
+    }
+}

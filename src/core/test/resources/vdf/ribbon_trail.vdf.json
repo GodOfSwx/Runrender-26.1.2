@@ -1,0 +1,43 @@
+{
+  "vdf_version": 2,
+  "id": "corenext:ribbon_trail",
+  "phases": {
+    "spiral": {
+      "duration": 1.4,
+      "elements": [
+        {
+          "id": "helix_orb",
+          "duration": 1.4,
+          "path": { "kind": "HELIX", "axis": "Y", "startRadius": 0.8, "endRadius": 0.2, "height": 2.0, "turns": 2.0 },
+          "material": { "color": [0.15, 0.9, 1.0, 1.0], "texture": "vdfrunrender:textures/vfx/spark.png", "blend": "ADDITIVE" },
+          "ribbon": {
+            "maxPoints": 48,
+            "spacing": 0.02,
+            "lifetime": 0.8,
+            "widthOverLife": [[0, 0.25], [1, 0.01]],
+            "colorOverLife": [[0, [0.2, 0.95, 1.0, 1]], [1, [0.1, 0.4, 1.0, 0]]]
+          },
+          "emit": {
+            "burst": 4,
+            "rate": 35,
+            "motion": { "shape": "POINT", "vel": [0, 0.2, 0], "velJitter": [0.2, 0.2, 0.2], "seed": 77 },
+            "particle": {
+              "capacity": 64,
+              "lifetime": 0.5,
+              "sizeOverLife": [[0, 0.14], [1, 0.03]],
+              "alphaOverLife": [[0, 1], [1, 0]],
+              "colorOverLife": [[0, [1, 1, 1, 1]], [1, [0.2, 0.8, 1, 0]]],
+              "trail": {
+                "lifetime": 0.3,
+                "spacing": 0.02,
+                "maxPoints": 12,
+                "widthOverLife": [[0, 0.1], [1, 0.01]],
+                "colorOverLife": [[0, [0.3, 0.95, 1, 1]], [1, [0.1, 0.4, 1, 0]]]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

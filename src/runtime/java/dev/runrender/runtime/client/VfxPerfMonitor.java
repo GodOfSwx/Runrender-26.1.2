@@ -1,0 +1,599 @@
+package dev.runrender.runtime.client;
+
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.sun.management.ThreadMXBean;
+import dev.runrender.engine.rules.ThreeBeatEnvelope;
+import dev.runrender.runtime.RunRenderMod;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.resources.Identifier;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
+import net.neoforged.neoforge.client.event.RenderFrameEvent;
+import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
+import org.lwjgl.opengl.GL15C;
+import org.lwjgl.opengl.GL33C;
+
+import java.lang.management.ManagementFactory;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Opt-in runtime profiler for VFX simulation, per-stage CPU times,
+ * and per-frame grouped GPU pass timestamps ({@code gpu_mesh} + {@code distortion}), toggled via {@code /vdf perf}.
+ */
+@EventBusSubscriber(modid = RunRenderMod.ID, value = Dist.CLIENT)
+public final class VfxPerfMonitor {
+    static final int GPU_PASS_MESH = 0;
+    static final int GPU_PASS_DISTORTION = 1;
+
+    private static final Identifier HUD_LAYER_ID = Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vfx_perf_hud");
+    private static final int WINDOW_SAMPLES = 120;
+    private static final int QUERY_RING_SIZE = 64;
+    private static final int FRAME_SLOT_COUNT = 64; // power of 2
+    private static final int FRAME_SLOT_MASK = FRAME_SLOT_COUNT - 1;
+    private static final long HUD_REFRESH_NS = 200_000_000L;
+    private static final long MAX_FRAME_DELTA_NS = 500_000_000L;
+
+    private static volatile boolean enabled;
+    private static ThreadMXBean heapMeter;
+
+    enum HeapStage {
+        TICK, EXTRACT, SUBMIT, DRAW;
+
+        private long bytes, calls;
+
+        void finish(long before) {
+            if (before < 0) return;
+            long after = heapMeter.getCurrentThreadAllocatedBytes();
+            if (after >= before) {
+                bytes += after - before;
+                calls++;
+            }
+        }
+
+        String meanBytes() {
+            if (calls == 0) return "n/a";
+            return bytes > 0 && bytes < calls ? "<1" : Long.toString(bytes / calls);
+        }
+    }
+
+    static long beginHeapSample() {
+        return enabled && heapMeter != null ? heapMeter.getCurrentThreadAllocatedBytes() : -1;
+    }
+    private static volatile long resetEpoch = 1L;
+
+    // Frame rate tracking from RenderFrameEvent.Pre
+    private static long lastFrameNs;
+    private static double renderFpsEma;
+    private static double frameDeltaEmaMs;
+
+    // Active frame CPU accumulators
+    private static long frameExtractSubmitCpuNs;
+    private static long framePassCpuNs;
+    private static boolean frameHadVfx;
+    private static int frameActiveEffects;
+    private static int frameParticles;
+    private static int frameGpuDraws;
+    private static int frameQuads;
+    private static int frameTelegraphQuads;
+    private static int frameDistortions;
+    private static int frameDroppedQuads;
+
+    // Rolling histories (fixed arrays -> 0 steady-state allocation)
+    private static final long[] CPU_HISTORY = new long[WINDOW_SAMPLES];
+    private static final long[] GPU_HISTORY = new long[WINDOW_SAMPLES];
+    private static final long[] TICK_HISTORY = new long[WINDOW_SAMPLES];
+    private static final long[] SORT_SCRATCH = new long[WINDOW_SAMPLES];
+    private static int cpuCursor, cpuCount;
+    private static int gpuCursor, gpuCount;
+    private static int tickCursor, tickCount;
+
+    private static double cpuEmaMs, cpuP95Ms;
+    private static double extractSubmitCpuEmaMs, passCpuEmaMs;
+    private static double gpuMeshEmaMs, gpuDistEmaMs, gpuP95Ms;
+    private static double tickEmaMs, tickP95Ms;
+    private static double targetQueryEmaMs;
+    private static int lastTelegraphQuads;
+    private static int lastEffects, lastParticles, lastGpuDraws, lastQuads, lastDistortions, lastDroppedQuads;
+
+    // OpenGL timestamp query ring (lazily allocated on render thread when enabled)
+    private static final int[] QUERY_FROM = new int[QUERY_RING_SIZE];
+    private static final int[] QUERY_TO = new int[QUERY_RING_SIZE];
+    private static final long[] QUERY_SEQ = new long[QUERY_RING_SIZE];
+    private static final long[] QUERY_EPOCH = new long[QUERY_RING_SIZE];
+    private static final int[] QUERY_KIND = new int[QUERY_RING_SIZE];
+    private static boolean queriesAllocated;
+    private static int queryHead, queryTail;
+
+    // Per-frame GPU query aggregation table (indexed by seq & FRAME_SLOT_MASK)
+    private static final long[] FRAME_SEQ = new long[FRAME_SLOT_COUNT];
+    private static final long[] FRAME_EPOCH = new long[FRAME_SLOT_COUNT];
+    private static final int[] FRAME_SUBMITTED = new int[FRAME_SLOT_COUNT];
+    private static final int[] FRAME_COMPLETED = new int[FRAME_SLOT_COUNT];
+    private static final boolean[] FRAME_CLOSED = new boolean[FRAME_SLOT_COUNT];
+    private static final boolean[] FRAME_DROPPED = new boolean[FRAME_SLOT_COUNT];
+    private static final long[] FRAME_MESH_NS = new long[FRAME_SLOT_COUNT];
+    private static final long[] FRAME_DIST_NS = new long[FRAME_SLOT_COUNT];
+    private static long currentGpuFrameSeq = 1L;
+    private static long droppedGpuFrames;
+
+    // Cached formatted lines refreshed at 5 Hz to avoid String churn at high FPS
+    private static long lastHudFormatNs;
+    private static String line1 = "VFX Perf: chờ khung hình...";
+    private static String line2 = "";
+
+    private VfxPerfMonitor() {}
+
+    public static boolean isEnabled() {
+        return enabled;
+    }
+
+    public static boolean toggle() {
+        setEnabled(!enabled);
+        return enabled;
+    }
+
+    public static void setEnabled(boolean value) {
+        if (enabled == value) return;
+        if (value) {
+            var meter = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
+            heapMeter = meter != null && meter.isThreadAllocatedMemorySupported() && meter.isThreadAllocatedMemoryEnabled()
+                    ? meter : null;
+        }
+        enabled = value;
+        resetStats();
+        if (!value) {
+            releaseGpuResources();
+        }
+    }
+
+    public static void resetStats() {
+        for (var stage : HeapStage.values()) {
+            stage.bytes = 0;
+            stage.calls = 0;
+        }
+        resetEpoch++;
+        lastFrameNs = 0L;
+        renderFpsEma = 0.0;
+        frameDeltaEmaMs = 0.0;
+
+        clearCpuFrame();
+        cpuCursor = 0;
+        cpuCount = 0;
+        gpuCursor = 0;
+        gpuCount = 0;
+        tickCursor = 0;
+        tickCount = 0;
+
+        cpuEmaMs = 0.0;
+        cpuP95Ms = 0.0;
+        extractSubmitCpuEmaMs = 0.0;
+        passCpuEmaMs = 0.0;
+        gpuMeshEmaMs = 0.0;
+        gpuDistEmaMs = 0.0;
+        gpuP95Ms = 0.0;
+        tickEmaMs = 0.0;
+        tickP95Ms = 0.0;
+        targetQueryEmaMs = 0.0;
+        lastTelegraphQuads = 0;
+
+        lastEffects = 0;
+        lastParticles = 0;
+        lastGpuDraws = 0;
+        lastQuads = 0;
+        lastDistortions = 0;
+        lastDroppedQuads = 0;
+
+        Arrays.fill(FRAME_SEQ, 0L);
+        Arrays.fill(FRAME_EPOCH, 0L);
+        Arrays.fill(FRAME_SUBMITTED, 0);
+        Arrays.fill(FRAME_COMPLETED, 0);
+        Arrays.fill(FRAME_CLOSED, false);
+        Arrays.fill(FRAME_DROPPED, false);
+        Arrays.fill(FRAME_MESH_NS, 0L);
+        Arrays.fill(FRAME_DIST_NS, 0L);
+        droppedGpuFrames = 0L;
+
+        lastHudFormatNs = 0L;
+        line1 = "VFX Perf: đang đo...";
+        line2 = "";
+    }
+
+    @SubscribeEvent
+    public static void registerGuiLayers(RegisterGuiLayersEvent event) {
+        event.registerAbove(VanillaGuiLayers.HOTBAR, HUD_LAYER_ID, (g, delta) -> {
+            if (!enabled) return;
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || mc.player == null || mc.level == null || mc.options.hideGui || mc.screen != null) {
+                return;
+            }
+            drawHudCentered(g, mc.font, g.guiWidth(), 8, Integer.MAX_VALUE, 32);
+        });
+    }
+
+    @SubscribeEvent
+    public static void onFramePre(RenderFrameEvent.Pre event) {
+        if (!enabled) return;
+        long now = System.nanoTime();
+        recordFrameTimestamp(now);
+        drainGpuQueries();
+        beginFrameBucket();
+    }
+
+    @SubscribeEvent
+    public static void onFramePost(RenderFrameEvent.Post event) {
+        if (!enabled) return;
+        closeFrameBucket(currentGpuFrameSeq, resetEpoch);
+        lastTelegraphQuads = frameTelegraphQuads;
+        lastDroppedQuads = frameDroppedQuads;
+        recordCpuFrameSample(
+                frameHadVfx, frameExtractSubmitCpuNs, framePassCpuNs,
+                frameActiveEffects, frameParticles, frameGpuDraws, frameQuads, frameDistortions);
+        // Level state is extracted before RenderFrameEvent.Pre in 26.1.2.
+        clearCpuFrame();
+        maybeRefreshFormattedLines(System.nanoTime());
+    }
+
+    static void beginFrameBucket() {
+        currentGpuFrameSeq++;
+        long seq = currentGpuFrameSeq;
+        long epoch = resetEpoch;
+        int fSlot = (int) (seq & FRAME_SLOT_MASK);
+        if (FRAME_SEQ[fSlot] != 0L && FRAME_SUBMITTED[fSlot] > 0 && !FRAME_DROPPED[fSlot]) {
+            droppedGpuFrames++;
+        }
+        FRAME_SEQ[fSlot] = seq;
+        FRAME_EPOCH[fSlot] = epoch;
+        FRAME_SUBMITTED[fSlot] = 0;
+        FRAME_COMPLETED[fSlot] = 0;
+        FRAME_CLOSED[fSlot] = false;
+        FRAME_DROPPED[fSlot] = false;
+        FRAME_MESH_NS[fSlot] = 0L;
+        FRAME_DIST_NS[fSlot] = 0L;
+    }
+
+    private static void clearCpuFrame() {
+        frameExtractSubmitCpuNs = 0L;
+        framePassCpuNs = 0L;
+        frameHadVfx = false;
+        frameActiveEffects = 0;
+        frameParticles = 0;
+        frameGpuDraws = 0;
+        frameQuads = 0;
+        frameTelegraphQuads = 0;
+        frameDistortions = 0;
+        frameDroppedQuads = 0;
+    }
+
+    static void closeFrameBucket(long seq, long epoch) {
+        int fSlot = (int) (seq & FRAME_SLOT_MASK);
+        if (FRAME_SEQ[fSlot] != seq || FRAME_EPOCH[fSlot] != epoch) return;
+        FRAME_CLOSED[fSlot] = true;
+        tryFlushCompletedFrame(fSlot, epoch);
+    }
+
+    static long beginSample() {
+        return enabled ? System.nanoTime() : 0L;
+    }
+
+    static void endTick(long startNs) {
+        if (startNs == 0L || !enabled) return;
+        recordTickSample(System.nanoTime() - startNs);
+    }
+
+    static void endExtract(long startNs, int effectCount, List<VfxGeometry> geometries) {
+        if (startNs == 0L || !enabled) return;
+        frameExtractSubmitCpuNs += System.nanoTime() - startNs;
+        frameActiveEffects = effectCount;
+        if (geometries != null) {
+            for (int i = 0; i < geometries.size(); i++) {
+                VfxGeometry g = geometries.get(i);
+                if (g.hasGeometry()) {
+                    frameHadVfx = true;
+                }
+                frameParticles += g.particles;
+                frameGpuDraws += g.gpuMeshDrawCount();
+                frameDistortions += g.distortionDrawCount();
+                frameDroppedQuads += g.droppedQuads();
+                frameQuads += g.billboards + g.planeQuads + g.radialQuads
+                        + g.particleTrailQuads + g.ribbonQuads + g.arcQuads + g.beamQuads + g.volumeQuads;
+            }
+        }
+    }
+
+    static void endSubmit(long startNs) {
+        if (startNs == 0L || !enabled) return;
+        frameExtractSubmitCpuNs += System.nanoTime() - startNs;
+    }
+
+    static void endTelegraphExtract(long startNs, VfxGeometry geometry) {
+        if (startNs == 0L || !enabled || geometry == null) return;
+        frameExtractSubmitCpuNs += System.nanoTime() - startNs;
+        int quads = geometry.radialQuads + geometry.ribbonQuads;
+        frameTelegraphQuads += quads;
+        frameQuads += quads;
+        frameHadVfx |= quads > 0;
+    }
+
+    static void endTargetTick(long startNs) {
+        if (startNs == 0L || !enabled) return;
+        double ms = (System.nanoTime() - startNs) / 1_000_000.0;
+        targetQueryEmaMs = targetQueryEmaMs == 0.0 ? ms : targetQueryEmaMs * 0.85 + ms * 0.15;
+    }
+
+    static void endGpuMeshPassCpu(long startNs) {
+        if (startNs == 0L || !enabled) return;
+        framePassCpuNs += System.nanoTime() - startNs;
+    }
+
+    static void endDistortionPassCpu(long startNs) {
+        if (startNs == 0L || !enabled) return;
+        framePassCpuNs += System.nanoTime() - startNs;
+    }
+
+    static int beginGpuPass(int kind) {
+        if (!enabled || !RenderSystem.isOnRenderThread()) return -1;
+        long seq = currentGpuFrameSeq;
+        long epoch = resetEpoch;
+        if (!registerGpuPass(seq, epoch, queryTail - queryHead < QUERY_RING_SIZE)) return -1;
+        if (!queriesAllocated) {
+            for (int i = 0; i < QUERY_RING_SIZE; i++) {
+                QUERY_FROM[i] = GL15C.glGenQueries();
+                QUERY_TO[i] = GL15C.glGenQueries();
+            }
+            queriesAllocated = true;
+        }
+        int slot = queryTail % QUERY_RING_SIZE;
+        queryTail++;
+        QUERY_SEQ[slot] = seq;
+        QUERY_EPOCH[slot] = epoch;
+        QUERY_KIND[slot] = kind;
+        GL33C.glQueryCounter(QUERY_FROM[slot], GL33C.GL_TIMESTAMP);
+        return slot;
+    }
+
+    static void endGpuPass(int token) {
+        if (token < 0) return;
+        GL33C.glQueryCounter(QUERY_TO[token], GL33C.GL_TIMESTAMP);
+    }
+
+    static void releaseGpuResources() {
+        Minecraft mc = null;
+        try {
+            mc = Minecraft.getInstance();
+        } catch (RuntimeException ignored) {
+        }
+        if (mc != null && !mc.isSameThread()) {
+            mc.execute(VfxPerfMonitor::deleteQueriesOnRenderThread);
+        } else {
+            deleteQueriesOnRenderThread();
+        }
+    }
+
+    private static void deleteQueriesOnRenderThread() {
+        if (!queriesAllocated) return;
+        for (int i = 0; i < QUERY_RING_SIZE; i++) {
+            if (QUERY_FROM[i] != 0) GL15C.glDeleteQueries(QUERY_FROM[i]);
+            if (QUERY_TO[i] != 0) GL15C.glDeleteQueries(QUERY_TO[i]);
+            QUERY_FROM[i] = 0;
+            QUERY_TO[i] = 0;
+            QUERY_SEQ[i] = 0L;
+            QUERY_EPOCH[i] = 0L;
+        }
+        queriesAllocated = false;
+        queryHead = 0;
+        queryTail = 0;
+        Arrays.fill(FRAME_SEQ, 0L);
+    }
+
+    private static void drainGpuQueries() {
+        if (!queriesAllocated) return;
+        while (queryHead < queryTail) {
+            int slot = queryHead % QUERY_RING_SIZE;
+            if (GL15C.glGetQueryObjecti(QUERY_TO[slot], GL15C.GL_QUERY_RESULT_AVAILABLE) == 0) {
+                return;
+            }
+            long from = GL33C.glGetQueryObjectui64(QUERY_FROM[slot], GL33C.GL_QUERY_RESULT);
+            long to = GL33C.glGetQueryObjectui64(QUERY_TO[slot], GL33C.GL_QUERY_RESULT);
+            long elapsed = Math.max(0L, to - from);
+            completeGpuQuerySample(QUERY_SEQ[slot], QUERY_EPOCH[slot], QUERY_KIND[slot], elapsed);
+            queryHead++;
+        }
+    }
+
+    static boolean registerGpuPass(long seq, long epoch, boolean querySlotAvailable) {
+        int fSlot = (int) (seq & FRAME_SLOT_MASK);
+        if (FRAME_SEQ[fSlot] != seq || FRAME_EPOCH[fSlot] != epoch || FRAME_DROPPED[fSlot]) return false;
+        if (!querySlotAvailable) {
+            FRAME_DROPPED[fSlot] = true;
+            droppedGpuFrames++;
+            return false;
+        }
+        FRAME_SUBMITTED[fSlot]++;
+        return true;
+    }
+
+    static long currentFrameSeqForTest() {
+        return currentGpuFrameSeq;
+    }
+
+    static long currentResetEpochForTest() {
+        return resetEpoch;
+    }
+
+    static int gpuSampleCountForTest() {
+        return gpuCount;
+    }
+
+    static void completeGpuQuerySample(long seq, long epoch, int kind, long elapsedNs) {
+        if (epoch != resetEpoch) return;
+        int fSlot = (int) (seq & FRAME_SLOT_MASK);
+        if (FRAME_SEQ[fSlot] != seq || FRAME_EPOCH[fSlot] != epoch || FRAME_DROPPED[fSlot]) return;
+        if (kind == GPU_PASS_DISTORTION) {
+            FRAME_DIST_NS[fSlot] += elapsedNs;
+        } else {
+            FRAME_MESH_NS[fSlot] += elapsedNs;
+        }
+        FRAME_COMPLETED[fSlot]++;
+        tryFlushCompletedFrame(fSlot, epoch);
+    }
+
+    private static void tryFlushCompletedFrame(int fSlot, long epoch) {
+        if (epoch != resetEpoch || !FRAME_CLOSED[fSlot] || FRAME_DROPPED[fSlot]) return;
+        int submitted = FRAME_SUBMITTED[fSlot];
+        if (submitted > 0 && FRAME_COMPLETED[fSlot] >= submitted) {
+            recordGpuFrameSample(FRAME_MESH_NS[fSlot], FRAME_DIST_NS[fSlot]);
+            FRAME_CLOSED[fSlot] = false;
+            FRAME_SUBMITTED[fSlot] = 0;
+            FRAME_COMPLETED[fSlot] = 0;
+            FRAME_MESH_NS[fSlot] = 0L;
+            FRAME_DIST_NS[fSlot] = 0L;
+        }
+    }
+
+    static void recordFrameTimestamp(long nowNs) {
+        if (lastFrameNs != 0L) {
+            long dt = nowNs - lastFrameNs;
+            if (dt > 0L && dt < MAX_FRAME_DELTA_NS) {
+                double dtMs = dt / 1_000_000.0;
+                frameDeltaEmaMs = frameDeltaEmaMs == 0.0 ? dtMs : frameDeltaEmaMs * 0.90 + dtMs * 0.10;
+                renderFpsEma = 1000.0 / frameDeltaEmaMs;
+            }
+        }
+        lastFrameNs = nowNs;
+    }
+
+    static void recordCpuFrameSample(
+            boolean hadVfx, long extractSubmitNs, long passCpuNs,
+            int effects, int particles, int gpuDraws, int quads, int distortions
+    ) {
+        lastEffects = effects;
+        lastParticles = particles;
+        lastGpuDraws = gpuDraws;
+        lastQuads = quads;
+        lastDistortions = distortions;
+        if (!hadVfx) {
+            cpuEmaMs *= 0.85;
+            extractSubmitCpuEmaMs *= 0.85;
+            passCpuEmaMs *= 0.85;
+            gpuMeshEmaMs *= 0.85;
+            gpuDistEmaMs *= 0.85;
+            return;
+        }
+        long totalCpuNs = extractSubmitNs + passCpuNs;
+        double extMs = extractSubmitNs / 1_000_000.0;
+        double passMs = passCpuNs / 1_000_000.0;
+        double totalCpuMs = totalCpuNs / 1_000_000.0;
+        extractSubmitCpuEmaMs = extractSubmitCpuEmaMs == 0.0 ? extMs : extractSubmitCpuEmaMs * 0.88 + extMs * 0.12;
+        passCpuEmaMs = passCpuEmaMs == 0.0 ? passMs : passCpuEmaMs * 0.88 + passMs * 0.12;
+        cpuEmaMs = cpuEmaMs == 0.0 ? totalCpuMs : cpuEmaMs * 0.88 + totalCpuMs * 0.12;
+
+        CPU_HISTORY[cpuCursor] = totalCpuNs;
+        cpuCursor = (cpuCursor + 1) % WINDOW_SAMPLES;
+        if (cpuCount < WINDOW_SAMPLES) cpuCount++;
+    }
+
+    static void recordGpuFrameSample(long meshNs, long distNs) {
+        double meshMs = meshNs / 1_000_000.0;
+        double distMs = distNs / 1_000_000.0;
+        gpuMeshEmaMs = gpuCount == 0 ? meshMs : gpuMeshEmaMs * 0.88 + meshMs * 0.12;
+        gpuDistEmaMs = gpuCount == 0 ? distMs : gpuDistEmaMs * 0.88 + distMs * 0.12;
+
+        GPU_HISTORY[gpuCursor] = meshNs + distNs;
+        gpuCursor = (gpuCursor + 1) % WINDOW_SAMPLES;
+        if (gpuCount < WINDOW_SAMPLES) gpuCount++;
+    }
+
+    static void recordTickSample(long tickNs) {
+        double tickMs = tickNs / 1_000_000.0;
+        tickEmaMs = tickEmaMs == 0.0 ? tickMs : tickEmaMs * 0.85 + tickMs * 0.15;
+        TICK_HISTORY[tickCursor] = tickNs;
+        tickCursor = (tickCursor + 1) % WINDOW_SAMPLES;
+        if (tickCount < WINDOW_SAMPLES) tickCount++;
+    }
+
+    static void maybeRefreshFormattedLines(long nowNs) {
+        if (lastHudFormatNs != 0L && nowNs - lastHudFormatNs < HUD_REFRESH_NS) {
+            return;
+        }
+        lastHudFormatNs = nowNs;
+        cpuP95Ms = percentileMs(CPU_HISTORY, cpuCount, 95);
+        gpuP95Ms = percentileMs(GPU_HISTORY, gpuCount, 95);
+        tickP95Ms = percentileMs(TICK_HISTORY, tickCount, 95);
+
+        int gameFps = (int) Math.round(renderFpsEma);
+        int framesPerTick = Math.max(0, (int) Math.round(renderFpsEma / ThreeBeatEnvelope.TICKS_PER_SECOND));
+        line1 = String.format(Locale.ROOT,
+                "Game: %d fps (%.2fms) · Sim: %dHz (%d khung/tick) · Tick%d: %.2fms (p95 %.2f) · Aim %.2fms · Heap avg B/call tick/ext/submit/draw %s/%s/%s/%s",
+                gameFps, frameDeltaEmaMs, VfxPlayback.MIN_VFX_FPS, framesPerTick,
+                VfxPlayback.MIN_VFX_FPS, tickEmaMs, tickP95Ms, targetQueryEmaMs,
+                HeapStage.TICK.meanBytes(), HeapStage.EXTRACT.meanBytes(), HeapStage.SUBMIT.meanBytes(), HeapStage.DRAW.meanBytes());
+        line2 = lastDroppedQuads > 0
+                ? String.format(Locale.ROOT,
+                        "CPU %.2fms (p95 %.2f) [Ext %.2f · Pass %.2f] · GPU* %.2fms (Mesh %.2f · Dist %.2f · p95 %.2f · bỏ %d) | E%d P%d G%d Q%d D%d T%d · Cắt %dQ",
+                        cpuEmaMs, cpuP95Ms, extractSubmitCpuEmaMs, passCpuEmaMs,
+                        gpuMeshEmaMs + gpuDistEmaMs, gpuMeshEmaMs, gpuDistEmaMs, gpuP95Ms, droppedGpuFrames,
+                        lastEffects, lastParticles, lastGpuDraws, lastQuads, lastDistortions, lastTelegraphQuads, lastDroppedQuads)
+                : String.format(Locale.ROOT,
+                        "CPU %.2fms (p95 %.2f) [Ext %.2f · Pass %.2f] · GPU* %.2fms (Mesh %.2f · Dist %.2f · p95 %.2f · bỏ %d) | E%d P%d G%d Q%d D%d T%d",
+                        cpuEmaMs, cpuP95Ms, extractSubmitCpuEmaMs, passCpuEmaMs,
+                        gpuMeshEmaMs + gpuDistEmaMs, gpuMeshEmaMs, gpuDistEmaMs, gpuP95Ms, droppedGpuFrames,
+                        lastEffects, lastParticles, lastGpuDraws, lastQuads, lastDistortions, lastTelegraphQuads);
+    }
+
+    private static double percentileMs(long[] buf, int count, int p) {
+        if (count <= 0) return 0.0;
+        System.arraycopy(buf, 0, SORT_SCRATCH, 0, count);
+        Arrays.sort(SORT_SCRATCH, 0, count);
+        int idx = Math.clamp((int) Math.ceil(count * (p / 100.0)) - 1, 0, count - 1);
+        return SORT_SCRATCH[idx] / 1_000_000.0;
+    }
+
+    static String hudLine1() {
+        return line1;
+    }
+
+    static String hudLine2() {
+        return line2;
+    }
+
+    static void drawHudCentered(GuiGraphicsExtractor g, Font font, int screenW, int y, int maxRightEdge, int fallbackY) {
+        if (!enabled) return;
+        String l1 = line1;
+        String l2 = line2;
+        int w1 = font.width(l1);
+        int w2 = l2.isEmpty() ? 0 : font.width(l2);
+        int boxW = Math.max(w1, w2) + 12;
+        int x = Math.max(8, (screenW - boxW) / 2);
+        int drawY = y;
+        if (x + boxW > maxRightEdge) {
+            x = 8;
+            drawY = fallbackY;
+        }
+        drawHudAt(g, font, x, drawY, boxW, l1, l2);
+    }
+
+    static void drawHud(GuiGraphicsExtractor g, Font font, int x, int y) {
+        if (!enabled) return;
+        String l1 = line1;
+        String l2 = line2;
+        int w1 = font.width(l1);
+        int w2 = l2.isEmpty() ? 0 : font.width(l2);
+        drawHudAt(g, font, x, y, Math.max(w1, w2) + 12, l1, l2);
+    }
+
+    private static void drawHudAt(GuiGraphicsExtractor g, Font font, int x, int y, int boxW, String l1, String l2) {
+        int boxH = l2.isEmpty() ? 18 : 29;
+        g.fill(x, y, x + boxW, y + boxH, 0xCC0D1420);
+        g.fill(x, y, x + boxW, y + 1, 0xFF4BE8FF);
+        g.text(font, l1, x + 6, y + 5, 0xFFE6F7FF);
+        if (!l2.isEmpty()) {
+            g.text(font, l2, x + 6, y + 16, 0xFFA4C6E6);
+        }
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:final_dot",
+  "max_ticks": 50,
+  "required": true,
+  "structure": "minecraft:empty"
+}

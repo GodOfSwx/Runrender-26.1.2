@@ -1,0 +1,220 @@
+package dev.runrender.engine;
+
+import dev.runrender.engine.definition.SkillJsonReader;
+import dev.runrender.engine.model.SkillSpec;
+import dev.runrender.engine.model.StatusSpec;
+import dev.runrender.engine.rules.StatusTracker;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StatusTrackerTest {
+    private final StatusTracker tracker = new StatusTracker();
+    private final UUID caster = UUID.randomUUID();
+    private final UUID target = UUID.randomUUID();
+
+    @Test
+    void parsesStatusDefinitionsAndDetonateSynergyFromJson() {
+        String json = """
+                {
+                  "schema_version": 2,
+                  "stage": {
+                    "motion": { "mode": "TERRAIN_FOLLOW", "speed_per_tick": 0.25, "max_range": 20.0 },
+                    "detector": { "shape": "POINT_SPHERE", "radius": 2.5 },
+                    "cadence": { "mode": "PERIODIC", "duration_ticks": 80, "interval_ticks": 10 },
+                    "effects": { "damage": 6.0 }
+                  },
+                  "on_hit_statuses": [
+                    {
+                      "id": "runrender:electrified",
+                      "kind": "MARK",
+                      "duration_ticks": 100,
+                      "max_stacks": 3,
+                      "stack_rule": "STACK_INTENSITY",
+                      "vfx_asset": "runrender:status_electrified"
+                    },
+                    {
+                      "id": "runrender:static_slow",
+                      "kind": "SLOW",
+                      "duration_ticks": 40,
+                      "potency": 0.25
+                    }
+                  ],
+                  "detonate_marks": [
+                    {
+                      "mark_id": "runrender:electrified",
+                      "min_stacks": 1,
+                      "consume": true,
+                      "bonus_damage": 3.0,
+                      "bonus_damage_per_stack": 2.5,
+                      "chain_radius": 3.0,
+                      "chain_damage": 4.0,
+                      "vfx_asset": "runrender:mark_detonate",
+                      "apply_statuses": [
+                        { "id": "runrender:shock_stun", "kind": "STUN", "duration_ticks": 10 }
+                      ]
+                    }
+                  ],
+                  "vfx": { "asset": "runrender:electric_orb" }
+                }
+                """;
+        SkillSpec spec = SkillJsonReader.parseSkill(json, "test:synergy");
+        assertEquals(2, spec.statuses().onHit().size());
+        assertEquals(StatusSpec.EffectKind.MARK, spec.statuses().onHit().get(0).kind());
+        assertEquals(3, spec.statuses().onHit().get(0).maxStacks());
+        assertEquals(1, spec.statuses().detonateMarks().size());
+        assertEquals(1, spec.statuses().detonateMarks().getFirst().applyOnDetonate().size());
+    }
+
+    @Test
+    void stackRulesMoveMultiplierDotPulsesAndDetonationWorkDeterministically() {
+        var mark = new StatusSpec.Entry("runrender:electrified", StatusSpec.EffectKind.MARK,
+                60, 20, 0.0, 3, StatusSpec.StackRule.STACK_INTENSITY, "runrender:status_electrified");
+        var slow = new StatusSpec.Entry("runrender:slow", StatusSpec.EffectKind.SLOW,
+                40, 20, 0.4, 1, StatusSpec.StackRule.HIGHEST, "");
+        var dot = new StatusSpec.Entry("runrender:burn", StatusSpec.EffectKind.DOT,
+                30, 10, 2.0, 2, StatusSpec.StackRule.STACK_INTENSITY, "");
+
+        var r1 = tracker.apply(target, caster, mark, 100);
+        assertTrue(r1.needsVfxStart());
+        tracker.attachVfx(target, "runrender:electrified", 555L);
+        var r2 = tracker.apply(target, caster, mark, 110);
+        assertEquals(2, r2.stacks());
+        assertFalse(r2.needsVfxStart());
+
+        tracker.apply(target, caster, slow, 100);
+        assertEquals(0.6, tracker.effectiveMoveMultiplier(target, 115), 1.0e-9);
+
+        tracker.apply(target, caster, dot, 100);
+        tracker.apply(target, caster, dot, 105); // 2 stacks * 2.0 = 4.0 per pulse
+
+        List<StatusTracker.PulseEvent> pulses = new ArrayList<>();
+        List<StatusTracker.ExpiredEvent> expired = new ArrayList<>();
+        tracker.stepTick(109, pulses, expired);
+        assertTrue(pulses.isEmpty());
+        tracker.stepTick(110, pulses, expired);
+        assertEquals(1, pulses.size());
+        assertEquals(4.0, pulses.getFirst().damage(), 1.0e-9);
+
+        var detonateRule = new StatusSpec.DetonateRule("runrender:electrified", 1, true,
+                2.0, 3.0, 3.0, 4.0, "runrender:mark_detonate", List.of());
+        List<StatusTracker.DetonateResult> detonated = new ArrayList<>();
+        tracker.evaluateDetonations(target, List.of(detonateRule), 120, detonated);
+        assertEquals(1, detonated.size());
+        assertEquals(2, detonated.getFirst().consumedStacks());
+        assertEquals(8.0, detonated.getFirst().bonusDamage(), 1.0e-9);
+        assertEquals(555L, detonated.getFirst().removedVfxId());
+        assertEquals(0, tracker.markStacks(target, "runrender:electrified", 120));
+
+        // Slow expires at tick 140
+        tracker.stepTick(140, pulses, expired);
+        assertTrue(expired.stream().anyMatch(e -> e.statusId().equals("runrender:slow")));
+        assertEquals(1.0, tracker.effectiveMoveMultiplier(target, 140), 1.0e-9);
+    }
+
+    @Test
+    void stunAndSilenceBlockActionsAndDropMovementToZero() {
+        var stun = new StatusSpec.Entry("runrender:stun", StatusSpec.EffectKind.STUN,
+                10, 20, 0.0, 1, StatusSpec.StackRule.REFRESH, "");
+        tracker.apply(target, caster, stun, 50);
+        assertTrue(tracker.isStunned(target, 55));
+        assertTrue(tracker.isSilenced(target, 55));
+        assertEquals(0.0, tracker.effectiveMoveMultiplier(target, 55), 1.0e-9);
+        assertFalse(tracker.isStunned(target, 60));
+    }
+
+    @Test
+    void validatesVfxAssetIdsAtSpecConstruction() {
+        assertThrows(IllegalArgumentException.class, () -> new StatusSpec.Entry(
+                "runrender:bad", StatusSpec.EffectKind.MARK, 20, 20, 0.0, 1,
+                StatusSpec.StackRule.REFRESH, "runrender:Bad Mark"));
+        assertThrows(IllegalArgumentException.class, () -> new StatusSpec.DetonateRule(
+                "runrender:mark", 1, true, 1.0, 0.0, 0.0, 0.0,
+                "runrender:Bad Detonate", List.of()));
+    }
+
+    @Test
+    void highestRuleKeepsStrongerCasterAndSameTickDotEmitsPulseBeforeRemoval() {
+        UUID casterB = UUID.randomUUID();
+        var strongDot = new StatusSpec.Entry("runrender:burn", StatusSpec.EffectKind.DOT,
+                20, 20, 5.0, 1, StatusSpec.StackRule.HIGHEST, "");
+        var weakDot = new StatusSpec.Entry("runrender:burn", StatusSpec.EffectKind.DOT,
+                40, 20, 2.0, 1, StatusSpec.StackRule.HIGHEST, "");
+
+        assertTrue(tracker.apply(target, caster, strongDot, 100).applied());
+        assertFalse(tracker.apply(target, casterB, weakDot, 105).applied());
+
+        List<StatusTracker.PulseEvent> pulses = new ArrayList<>();
+        List<StatusTracker.ExpiredEvent> expired = new ArrayList<>();
+        tracker.stepTick(120, pulses, expired);
+        assertEquals(1, pulses.size());
+        assertEquals(caster, pulses.getFirst().casterUuid());
+        assertEquals(5.0, pulses.getFirst().damage(), 1.0e-9);
+        assertEquals(1, expired.size());
+        assertTrue(tracker.activeTargetIds().isEmpty());
+    }
+
+    @Test
+    void extendedMarkEmitsVfxRenewalAndConsumingLastMarkClearsTarget() {
+        var mark = new StatusSpec.Entry("runrender:electrified", StatusSpec.EffectKind.MARK,
+                40, 20, 0.0, 3, StatusSpec.StackRule.REFRESH, "runrender:status_electrified");
+        assertTrue(tracker.apply(target, caster, mark, 100).needsVfxStart());
+        tracker.attachVfx(target, "runrender:electrified", 900L);
+
+        // Refresh extends expiry from 140 to 160 without restarting immediately
+        assertFalse(tracker.apply(target, caster, mark, 120).needsVfxStart());
+
+        List<StatusTracker.PulseEvent> pulses = new ArrayList<>();
+        List<StatusTracker.ExpiredEvent> expired = new ArrayList<>();
+        List<StatusTracker.VfxRenewal> renewals = new ArrayList<>();
+        tracker.stepTick(140, pulses, expired, renewals);
+        assertTrue(expired.isEmpty());
+        assertEquals(1, renewals.size());
+        assertEquals(900L, renewals.getFirst().previousId());
+        assertEquals("runrender:status_electrified", renewals.getFirst().asset());
+        tracker.attachVfx(target, "runrender:electrified", 901L);
+
+        List<StatusTracker.DetonateResult> detonated = new ArrayList<>();
+        var detonateRule = new StatusSpec.DetonateRule("runrender:electrified", 1, true,
+                2.0, 0.0, 0.0, 0.0, "runrender:mark_detonate", List.of());
+        tracker.evaluateDetonations(target, List.of(detonateRule), 150, detonated);
+        assertEquals(1, detonated.size());
+        assertEquals(901L, detonated.getFirst().removedVfxId());
+        assertFalse(tracker.activeTargetIds().contains(target));
+    }
+
+    @Test
+    void consumeShieldBreaksSoonestExpiringBucketsPrunesExpiredAndTracksRemainder() {
+        var shortShield = new StatusSpec.Entry("runrender:shield_short", StatusSpec.EffectKind.SHIELD,
+                50, 20, 10.0, 1, StatusSpec.StackRule.REFRESH, "");
+        var longShield = new StatusSpec.Entry("runrender:shield_long", StatusSpec.EffectKind.SHIELD,
+                100, 20, 20.0, 1, StatusSpec.StackRule.REFRESH, "");
+
+        tracker.apply(target, caster, shortShield, 0); // expires tick 50, potency 10
+        tracker.apply(target, caster, longShield, 0);  // expires tick 100, potency 20
+        assertEquals(30.0, tracker.shieldPotency(target, 10), 1e-9);
+
+        // 15 damage at tick 40: breaks shortShield (10) first, consumes 5 from longShield -> 15 left
+        var r1 = tracker.consumeShield(target, 15.0, 40);
+        assertEquals(15.0, r1.absorbedDamage(), 1e-9);
+        assertEquals(0.0, r1.remainingDamage(), 1e-9);
+        assertEquals(1, r1.brokenBucketCount());
+        assertEquals(15.0, r1.remainingTotalShield(), 1e-9);
+        assertEquals(15.0, tracker.shieldPotency(target, 40), 1e-9);
+
+        // Apply another short shield expiring at tick 50, then hit at exact tick 50 -> expired bucket pruned first!
+        tracker.apply(target, caster, new StatusSpec.Entry("runrender:shield_expiring", StatusSpec.EffectKind.SHIELD,
+                10, 20, 10.0, 1, StatusSpec.StackRule.REFRESH, ""), 40); // expires tick 50
+        var r2 = tracker.consumeShield(target, 20.0, 50);
+        assertEquals(15.0, r2.absorbedDamage(), 1e-9);
+        assertEquals(5.0, r2.remainingDamage(), 1e-9);
+        assertEquals(1, r2.brokenBucketCount());
+        assertEquals(0.0, r2.remainingTotalShield(), 1e-9);
+        assertEquals(0.0, tracker.shieldPotency(target, 50), 1e-9);
+        assertFalse(tracker.activeTargetIds().contains(target));
+    }
+}

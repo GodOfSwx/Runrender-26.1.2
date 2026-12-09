@@ -1,0 +1,50 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:electric_orb_pulse",
+  "params": {
+    "diameter": { "default": 5.0, "min": 0.01, "max": 96.0 },
+    "heightOffset": { "default": 0.0, "min": -8.0, "max": 16.0 }
+  },
+  "phases": {
+    "pulse": {
+      "duration": 0.22,
+      "elements": [
+        {
+          "id": "shock_front",
+          "duration": 0.22,
+          "offset": [0.0, { "param": "heightOffset" }, 0.0],
+          "baseRotation": [1.5707963, 0.0, 0.0],
+          "scale": [
+            { "mul": [{ "param": "diameter" }, { "curve": [[0.0, 0.21], [0.5, 0.78], [1.0, 1.0]] }] },
+            { "mul": [{ "param": "diameter" }, { "curve": [[0.0, 0.21], [0.5, 0.78], [1.0, 1.0]] }] },
+            1.0
+          ],
+          "material": { "color": [0.10, 0.65, 0.86, { "curve": [[0.0, 0.63], [0.38, 0.60], [1.0, 0.0]] }], "blend": "ADDITIVE" },
+          "radial": { "diameter": 1.0, "innerDiameter": 0.983, "facing": "ELEMENT" }
+        },
+        {
+          "id": "pulse_sparks",
+          "duration": 0.18,
+          "offset": [0.0, { "param": "heightOffset" }, 0.0],
+          "material": { "color": [0.37, 0.78, 1.0, { "curve": [[0.0, 0.50], [1.0, 0.0]] }], "blend": "ADDITIVE" },
+          "arc": {
+            "distribution": "SPHERE",
+            "arcCount": 3,
+            "segments": 5,
+            "minRadius": 0.44,
+            "maxRadius": 0.72,
+            "width": 0.015,
+            "glowWidth": 1.8,
+            "coreRatio": 0.56,
+            "jitter": 0.23,
+            "forkChance": 0.12,
+            "pulseFrequency": 14.0,
+            "surfaceFollow": true,
+            "surfaceSpan": 2.0,
+            "seed": 709
+          }
+        }
+      ]
+    }
+  }
+}

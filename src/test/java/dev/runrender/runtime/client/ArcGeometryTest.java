@@ -1,0 +1,278 @@
+package dev.runrender.runtime.client;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.runrender.definition.VdfJsonReader;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.ARGB;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionf;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class ArcGeometryTest {
+    @Test
+    void untexturedArcEmitsFourFeatheredBandsPerSegmentWithZeroAlphaEdges() {
+        var geometry = new VfxGeometry(1L);
+        geometry.begin(cameraAt(new Vec3(0, 0, -5)));
+
+        var additiveBatch = geometry.batch(null, true);
+        int baseColor = 0xE640B0FF;
+        geometry.beginStrip();
+        geometry.stripPoint(-1.0, 0.0, 0.0, 0.12, baseColor);
+        geometry.stripPoint(-0.2, 0.3, 0.0, 0.12, baseColor);
+        geometry.stripPoint(0.5, -0.2, 0.0, 0.12, baseColor);
+        geometry.stripPoint(1.2, 0.1, 0.0, 0.12, baseColor);
+
+        int emitted = geometry.finishGlowStrip(additiveBatch, 0.38);
+        assertEquals(18, emitted);
+        assertEquals(0, geometry.texturedQuads());
+
+        List<VertexSample> samples = captureVertices(additiveBatch);
+        assertEquals(18 * 4, samples.size());
+        assertTrue(samples.stream().anyMatch(v -> ARGB.alpha(v.color) == 0));
+        assertTrue(samples.stream().anyMatch(v -> ARGB.alpha(v.color) >= 225 && ARGB.red(v.color) > 200));
+        assertTrue(captureVertices(geometry.batch(null, false)).isEmpty());
+    }
+
+    @Test
+    void arcRendersUntexturedIntoAdditiveColorBatch() {
+        String json = """
+                {
+                  "vdf_version": 2,
+                  "id": "test:arc",
+                  "phases": {
+                    "zap": {
+                      "duration": 1.5,
+                      "elements": [{
+                        "id": "bolts",
+                        "duration": 1.5,
+                        "material": { "color": [0.4, 0.85, 1.0, 0.95], "blend": "ADDITIVE" },
+                        "arc": { "arcCount": 6, "segments": 6, "minRadius": 0.2, "maxRadius": 1.1, "pulseFrequency": 12.0, "forkChance": 0.35 }
+                      }]
+                    }
+                  }
+                }
+                """;
+
+        var def = VdfJsonReader.load(json);
+        var playback = new VfxPlayback(1L, Identifier.parse("test:arc"), def, null, false, -1, false,
+                Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        for (int i = 0; i < 8; i++) {
+            assertTrue(playback.tick(null));
+        }
+
+        VfxGeometry extracted = playback.extract(cameraAt(new Vec3(0, 0, -5)), 1.0F);
+        assertTrue(extracted.arcQuads >= 40, "Expected feathered arc quads, got " + extracted.arcQuads);
+        assertEquals(0, extracted.texturedQuads());
+        assertFalse(captureVertices(extracted.batch(null, true)).isEmpty());
+    }
+
+    @Test
+    void arcWithExplicitTextureRoutesToTexturedBatch() {
+        var def = VdfJsonReader.load("""
+                {
+                  "vdf_version": 2,
+                  "id": "test:textured_arc",
+                  "phases": {
+                    "zap": {
+                      "duration": 1.0,
+                      "elements": [{
+                        "id": "bolt",
+                        "material": { "color": [0.4, 0.9, 1.0, 1.0], "texture": "runrender:textures/vfx/beam.png", "blend": "ADDITIVE" },
+                        "arc": { "arcCount": 4, "segments": 5, "pulseFrequency": 0.0, "forkChance": 0.0 }
+                      }]
+                    }
+                  }
+                }
+                """);
+        var playback = new VfxPlayback(2L, Identifier.parse("test:textured_arc"), def, null, false, -1, false,
+                Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        assertTrue(playback.tick(null));
+
+        VfxGeometry extracted = playback.extract(cameraAt(new Vec3(0, 0, -5)), 1.0F);
+        assertEquals(20, extracted.arcQuads);
+        assertEquals(20, extracted.texturedQuads());
+        assertTrue(captureVertices(extracted.batch(null, true)).isEmpty());
+    }
+
+    @Test
+    void multiPhaseOrbRunsChargeConvergingMotesStraightFlightAndImpact() {
+        String json = """
+                {
+                  "vdf_version": 2,
+                  "id": "test:charged_orb",
+                  "initial_phase": "charge",
+                  "phases": {
+                    "charge": {
+                      "duration": 1.6,
+                      "elements": [
+                        {
+                          "id": "core",
+                          "duration": 1.6,
+                          "material": { "color": [0.4, 0.9, 1.0, 0.9], "blend": "ADDITIVE" },
+                          "radial": { "diameter": 0.8, "innerDiameter": 0.0, "facing": "CAMERA" }
+                        },
+                        {
+                          "id": "outer_ring",
+                          "duration": 1.6,
+                          "material": { "color": [0.3, 0.7, 1.0, 0.6], "blend": "ADDITIVE" },
+                          "radial": { "diameter": 1.5, "innerDiameter": 0.6, "facing": "CAMERA" }
+                        },
+                        {
+                          "id": "motes",
+                          "duration": 1.6,
+                          "material": { "color": [0.8, 0.95, 1.0, 1.0], "blend": "ADDITIVE" },
+                          "emit": {
+                            "burst": 6,
+                            "rate": 16,
+                            "motion": { "shape": "SPHERE", "spread": [1.5, 1.5, 1.5], "radialSpeed": -1.2, "seed": 17 },
+                            "particle": { "capacity": 16, "lifetime": 0.8, "space": "LOCAL", "sizeOverLife": [[0, 0.14], [1, 0.04]] }
+                          }
+                        }
+                      ],
+                      "next": { "on": "COMPLETE", "to": "flight" }
+                    },
+                    "flight": {
+                      "duration": 1.1,
+                      "elements": [
+                        {
+                          "id": "orb_wake",
+                          "duration": 1.1,
+                          "path": { "kind": "LINEAR", "space": "LOCAL", "from": [0, 0, 0], "to": [0, 0, 12] },
+                          "material": { "color": [0.35, 0.9, 1.0, 0.9], "blend": "ADDITIVE" },
+                          "arc": { "distribution": "CONE", "arcCount": 6, "segments": 8, "minRadius": 0.4, "maxRadius": 1.1, "seed": 21 }
+                        },
+                        {
+                          "id": "shockwave",
+                          "duration": 0.7,
+                          "material": { "color": [0.7, 0.92, 1.0, 0.9], "blend": "ALPHA" },
+                          "distortion": { "minRadius": 0.3, "maxRadius": 2.8, "strength": 0.75, "facets": 36, "facing": "ELEMENT" }
+                        }
+                      ],
+                      "next": { "on": "COMPLETE", "to": "impact", "anchor": "orb_wake" }
+                    },
+                    "impact": {
+                      "duration": 1.0,
+                      "elements": [
+                        {
+                          "id": "impact_wave",
+                          "duration": 0.6,
+                          "material": { "color": [0.7, 0.92, 1.0, 0.9], "blend": "ALPHA" },
+                          "distortion": { "minRadius": 0.3, "maxRadius": 4.2, "strength": 0.8, "facets": 42, "facing": "ELEMENT" }
+                        },
+                        {
+                          "id": "afterglow_smoke",
+                          "duration": 1.0,
+                          "material": { "color": [0.4, 0.8, 1.0, 0.7], "blend": "ALPHA" },
+                          "volume": { "shape": "SPHERE", "radius": 1.5, "density": 0.9, "slices": 8, "grid": 6 }
+                        },
+                        {
+                          "id": "impact_sparks",
+                          "duration": 0.8,
+                          "material": { "color": [0.9, 0.95, 1.0, 1.0], "blend": "ADDITIVE" },
+                          "emit": {
+                            "burst": 12,
+                            "motion": { "shape": "SPHERE", "spread": [0.2, 0.2, 0.2], "radialSpeed": 6.0, "seed": 23 },
+                            "particle": {
+                              "capacity": 24,
+                              "lifetime": 0.6,
+                              "trail": { "lifetime": 0.2, "spacing": 0.04, "maxPoints": 8, "widthOverLife": [[0, 0.08], [1, 0]] }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+                """;
+
+        var def = VdfJsonReader.load(json);
+        assertEquals("charge", def.initialPhase());
+        var playback = new VfxPlayback(3L, Identifier.parse("test:charged_orb"), def, null, false, -1, false,
+                Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+
+        for (int i = 0; i < 14; i++) {
+            assertTrue(playback.tick(null));
+        }
+        assertEquals("charge", playback.currentPhase());
+        VfxGeometry chargeGeom = playback.extract(cameraAt(new Vec3(-4.0, 0.8, 5.0)), 1.0F);
+        assertTrue(chargeGeom.radialQuads >= 64 * 2,
+                "Expected charge radials, got radial=" + chargeGeom.radialQuads);
+        assertEquals(0, chargeGeom.arcQuads);
+
+        for (int i = 0; i < 31; i++) {
+            assertTrue(playback.tick(null));
+        }
+        assertEquals("flight", playback.currentPhase());
+        VfxGeometry flightGeom = playback.extract(cameraAt(new Vec3(-4.0, 0.8, 5.0)), 1.0F);
+        assertTrue(flightGeom.arcQuads > 0, "Expected wake arcs, got " + flightGeom.arcQuads);
+        assertTrue(flightGeom.distortionQuads >= 72 && flightGeom.distortionDrawCount() == 1,
+                "Expected perpendicular element-facing distortion shockwave, got quads=" + flightGeom.distortionQuads);
+        assertFalse(flightGeom.distortionDraw(0).cameraFacing, "Shockwave must stay aligned perpendicular to flight axis");
+        assertEquals(0, flightGeom.ribbonQuads, "Orb center ribbon trail must be disabled");
+        assertEquals(0, flightGeom.texturedQuads());
+
+        for (int i = 0; i < 12; i++) {
+            assertTrue(playback.tick(null));
+        }
+        assertEquals("impact", playback.currentPhase());
+        VfxGeometry impactGeom = playback.extract(cameraAt(new Vec3(-4.0, 0.8, 5.0)), 1.0F);
+        assertTrue(impactGeom.distortionQuads >= 80, "Expected horizontal impact distortion shockwave");
+        assertTrue(impactGeom.volumeQuads > 0, "Expected impact afterglow volume");
+        assertTrue(impactGeom.particleTrailQuads > 0, "Expected impact spark trails");
+    }
+
+    @Test
+    void distortionAttenuatesSmoothlyNearCameraAndRecoversWithDistance() {
+        assertEquals(0.0, DistortionPipeline.cameraProximityAttenuation(0.0, 0.0, 0.0), 1e-9);
+        assertEquals(0.0, DistortionPipeline.cameraProximityAttenuation(0.3, 0.2, 0.0), 1e-9);
+        assertEquals(0.5, DistortionPipeline.cameraProximityAttenuation(0.0, 0.0, 1.6), 1e-6);
+        assertEquals(1.0, DistortionPipeline.cameraProximityAttenuation(0.0, 0.0, 2.75), 1e-9);
+        assertEquals(1.0, DistortionPipeline.cameraProximityAttenuation(3.0, 4.0, 0.0), 1e-9);
+    }
+
+    private static CameraRenderState cameraAt(Vec3 pos) {
+        var state = new CameraRenderState();
+        state.pos = pos;
+        state.orientation = new Quaternionf();
+        return state;
+    }
+
+    private record VertexSample(float x, float y, float z, int color) {}
+
+    private static List<VertexSample> captureVertices(VfxGeometry.QuadBatch batch) {
+        List<VertexSample> out = new ArrayList<>();
+        batch.render(new PoseStack().last(), new VertexConsumer() {
+            private float px, py, pz;
+
+            @Override public VertexConsumer addVertex(float x, float y, float z) {
+                px = x;
+                py = y;
+                pz = z;
+                return this;
+            }
+            @Override public VertexConsumer setColor(int r, int g, int b, int a) {
+                out.add(new VertexSample(px, py, pz, ARGB.color(a, r, g, b)));
+                return this;
+            }
+            @Override public VertexConsumer setColor(int color) {
+                out.add(new VertexSample(px, py, pz, color));
+                return this;
+            }
+            @Override public VertexConsumer setUv(float u, float v) { return this; }
+            @Override public VertexConsumer setUv1(int u, int v) { return this; }
+            @Override public VertexConsumer setUv2(int u, int v) { return this; }
+            @Override public VertexConsumer setNormal(float x, float y, float z) { return this; }
+            @Override public VertexConsumer setLineWidth(float width) { return this; }
+        });
+        return out;
+    }
+}

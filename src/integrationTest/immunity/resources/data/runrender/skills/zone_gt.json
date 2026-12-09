@@ -1,0 +1,51 @@
+{
+  "schema_version": 2,
+  "id": "runrender:zone_gt",
+  "display_name": "Zone GameTest",
+  "cooldown_ticks": 40,
+  "energy_cost": 10.0,
+  "stage": {
+    "max_active_per_server": 32,
+    "motion": {
+      "mode": "STATIONARY",
+      "cast_range": 4.0,
+      "ground": { "anchor_to_surface": true, "snap_down_range": 3.5 }
+    },
+    "detector": {
+      "shape": "CYLINDER",
+      "radius": 3.5,
+      "radial_falloff": false,
+      "selector": { "require_los": false, "priority": "NEAREST" }
+    },
+    "cadence": {
+      "mode": "THREE_BEAT",
+      "rise_ticks": 2,
+      "hold_ticks": 40,
+      "fall_ticks": 4,
+      "interval_ticks": 4
+    },
+    "effects": {
+      "damage": 2.0,
+      "recast_damage": 6.0,
+      "recast_force_strength": 0.5
+    }
+  },
+  "recast": {
+    "enabled": true,
+    "min_delay_ticks": 2,
+    "end_on_recast": true
+  },
+  "hit_triggers": [
+    {
+      "id": "gt_leech",
+      "action": "HEAL_SELF",
+      "condition": "ON_DAMAGE",
+      "icd_ticks": 1,
+      "value": 1.0,
+      "scale_by_damage": 0.5
+    }
+  ],
+  "vfx": {
+    "asset": "runrender:electric_orb_pulse"
+  }
+}

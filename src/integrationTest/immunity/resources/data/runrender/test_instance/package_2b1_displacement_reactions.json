@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:package_2b1_displacement_reactions",
+  "max_ticks": 120,
+  "required": true,
+  "structure": "minecraft:empty"
+}

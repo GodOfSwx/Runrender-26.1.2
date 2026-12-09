@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:silenced_release",
+  "max_ticks": 30,
+  "required": true,
+  "structure": "minecraft:empty"
+}

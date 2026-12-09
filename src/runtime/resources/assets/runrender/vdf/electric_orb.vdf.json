@@ -1,0 +1,99 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:electric_orb",
+  "initial_phase": "flight",
+  "params": {
+    "diameter": { "default": 1.0, "min": 0.01, "max": 64.0 }
+  },
+  "phases": {
+    "flight": {
+      "duration": 60.0,
+      "elements": [
+        {
+          "id": "ion_core",
+          "duration": 60.0,
+          "scale": [
+            { "mul": [{ "param": "diameter" }, { "add": [0.205, { "mul": [0.028, { "sin": { "mul": [{ "time": "ELEMENT" }, 20.0] } }] }] }] },
+            { "mul": [{ "param": "diameter" }, { "add": [0.205, { "mul": [0.028, { "sin": { "mul": [{ "time": "ELEMENT" }, 20.0] } }] }] }] },
+            { "mul": [{ "param": "diameter" }, { "add": [0.205, { "mul": [0.028, { "sin": { "mul": [{ "time": "ELEMENT" }, 20.0] } }] }] }] }
+          ],
+          "material": { "color": [0.25, 0.86, 1.0, 0.92], "blend": "ALPHA" },
+          "mesh": { "shape": "SPHERE", "facets": 10, "shading": 0.32, "rimStrength": 0.72 }
+        },
+        {
+          "id": "ion_envelope",
+          "duration": 60.0,
+          "scale": [{ "param": "diameter" }, { "param": "diameter" }, { "param": "diameter" }],
+          "material": { "color": [0.07, 0.20, 0.49, 0.34], "blend": "ALPHA" },
+          "mesh": { "shape": "SPHERE", "facets": 20, "shading": 0.52, "rimStrength": 1.02 }
+        },
+        {
+          "id": "core_to_shell_discharge",
+          "duration": 60.0,
+          "scale": [{ "param": "diameter" }, { "param": "diameter" }, { "param": "diameter" }],
+          "baseRotation": [0.4, 0.2, -0.5],
+          "rotation": [
+            { "mul": [{ "time": "ELEMENT" }, 1.2] },
+            { "mul": [{ "time": "ELEMENT" }, -2.1] },
+            0.0
+          ],
+          "material": { "color": [0.30, 0.89, 1.0, 0.96], "blend": "ADDITIVE" },
+          "arc": {
+            "distribution": "RADIAL",
+            "arcCount": 4,
+            "segments": 8,
+            "minRadius": 0.080,
+            "maxRadius": 0.50,
+            "width": 0.018,
+            "glowWidth": 2.05,
+            "coreRatio": 0.58,
+            "jitter": 0.36,
+            "forkChance": 0.0,
+            "pulseFrequency": 8.0,
+            "surfaceFollow": true,
+            "surfaceSpan": 0.60,
+            "surfaceColor": [0.77, 0.55, 1.0],
+            "seed": 721
+          }
+        }
+      ],
+      "transitions": [{ "on": "SIGNAL", "signal": "hit", "to": "impact" }]
+    },
+    "impact": {
+      "duration": 0.36,
+      "elements": [
+        {
+          "id": "discharge_ring",
+          "duration": 0.30,
+          "baseRotation": [1.5707963, 0.0, 0.0],
+          "scale": [
+            { "mul": [{ "param": "diameter" }, { "curve": [[0.0, 0.60], [1.0, 1.75]] }] },
+            { "mul": [{ "param": "diameter" }, { "curve": [[0.0, 0.60], [1.0, 1.75]] }] },
+            1.0
+          ],
+          "material": { "color": [0.32, 0.72, 1.0, { "curve": [[0.0, 0.75], [0.40, 0.36], [1.0, 0.0]] }], "blend": "ADDITIVE" },
+          "radial": { "diameter": 1.0, "innerDiameter": 0.94, "facing": "ELEMENT" }
+        },
+        {
+          "id": "breakup_arcs",
+          "duration": 0.30,
+          "material": { "color": [0.57, 0.66, 1.0, { "curve": [[0.0, 0.85], [1.0, 0.0]] }], "blend": "ADDITIVE" },
+          "arc": {
+            "distribution": "SPHERE",
+            "arcCount": 6,
+            "segments": 5,
+            "minRadius": 0.24,
+            "maxRadius": 0.78,
+            "width": 0.021,
+            "glowWidth": 2.0,
+            "coreRatio": 0.56,
+            "jitter": 0.26,
+            "forkChance": 0.30,
+            "pulseFrequency": 18.0,
+            "seed": 917
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:damage_immunity",
+  "max_ticks": 30,
+  "required": true,
+  "structure": "minecraft:empty"
+}
