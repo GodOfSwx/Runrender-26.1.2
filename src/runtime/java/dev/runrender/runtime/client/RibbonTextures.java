@@ -24,7 +24,7 @@ final class RibbonTextures {
         for (int y = 0; y < SIZE; y++) {
             double v = (double) y / (SIZE - 1);
             for (int x = 0; x < SIZE; x++) {
-                image.setPixel(x, slashPixel((double) x / (SIZE - 1), v));
+                image.setPixel(x, y, slashPixel((double) x / (SIZE - 1), v));
             }
         }
         game.getTextureManager().register(SLASH, new DynamicTexture(() -> "runrender_ribbon_slash", image));
