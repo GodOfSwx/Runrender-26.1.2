@@ -135,9 +135,10 @@ public final class ClientScreenJuice {
         }
         lastHurtTime = player.hurtTime;
 
-        // 1. Determine target Vignette tint & alpha (CC lock > low HP > elemental status on self)
-        EnginePayloads.HudSync hud = EngineClientState.current();
-        int lockMask = hud.controlLockMask() | EngineClientState.dock().statusFlags();
+        // 1. Determine target Vignette tint & alpha (CC lock > low HP > elemental status on self).
+        // Do not mix HudSync.controlLockMask() here: cast-phase lock bits (LOCK_MOVE/AIM/CAST)
+        // share bit positions with CC status bits (STUN/SILENCE/ROOT) and must not flash CC vignettes.
+        int lockMask = EngineClientState.dock().statusFlags();
         int statusMask = ClientEntityStatusVisuals.getMask(player.getId());
 
         float targetVigAlpha = 0.0f;

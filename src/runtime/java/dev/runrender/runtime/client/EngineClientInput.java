@@ -6,6 +6,7 @@ import dev.runrender.runtime.RunRenderMod;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Input;
 import net.minecraft.world.phys.Vec2;
 import net.neoforged.api.distmarker.Dist;
@@ -14,6 +15,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.CalculatePlayerTurnEvent;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.ComputeFovModifierEvent;
 import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
@@ -21,6 +23,8 @@ import net.neoforged.neoforge.client.network.ClientPacketDistributor;
 /** Handles hold-and-release skill casting ([K]) and quick skill cycling ([G]) with correlation IDs. */
 @EventBusSubscriber(modid = RunRenderMod.ID, value = Dist.CLIENT)
 public final class EngineClientInput {
+    private static final Identifier CAST_LOCK_MOVE_MODIFIER_ID =
+            Identifier.fromNamespaceAndPath(RunRenderMod.ID, "cast_lock_move_scale");
     private static final KeyMapping.Category ENGINE_CATEGORY =
             new KeyMapping.Category(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "engine"));
     public static final KeyMapping CAST_SKILL_KEY =
@@ -107,6 +111,17 @@ public final class EngineClientInput {
     public static void onCalculatePlayerTurn(CalculatePlayerTurnEvent event) {
         if (EngineClientState.isAimLocked()) {
             event.setMouseSensitivity(-1.0 / 3.0);
+        }
+    }
+
+    @SubscribeEvent
+    public static void onComputeFovModifier(ComputeFovModifierEvent event) {
+        var player = event.getPlayer();
+        var moveAttr = player.getAttribute(Attributes.MOVEMENT_SPEED);
+        boolean hasCastLock = moveAttr != null && moveAttr.hasModifier(CAST_LOCK_MOVE_MODIFIER_ID);
+        if (hasCastLock || EngineClientState.isMoveLocked()) {
+            // Suppress vanilla FOV zoom caused by cast-phase MOVEMENT_SPEED=-100% lock.
+            event.setNewFovModifier(1.0F);
         }
     }
 

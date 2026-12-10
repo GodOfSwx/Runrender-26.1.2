@@ -289,13 +289,6 @@ final class StageInitializer {
                                 VfxAnchor.entityFacing(player, CombatResolver.yawDegFromAim(dir)),
                                 null, false, Map.of(), vfxDuration);
                     }
-                    int trailAccent = WorldVfxCues.accentColorForSkill(spec.id());
-                    float trailLen = (float) Math.clamp(stage.detector().radius() * 0.55, 1.45, 2.8);
-                    byte trailStyle = (now & 1L) == 0L
-                            ? dev.runrender.runtime.network.EnginePayloads.TRAIL_SLASH_ARC
-                            : dev.runrender.runtime.network.EnginePayloads.TRAIL_SLASH_REVERSE;
-                    WorldVfxCues.sendWeaponTrail(player, false, trailAccent, 0xFFF2FBFF,
-                            trailLen, 0.50f, trailStyle);
                     StageDetectorRunner.playCue(level, player.getX(), player.getEyeY(), player.getZ(),
                             stage.effects().sounds().castSound(), SoundEvents.PLAYER_ATTACK_SWEEP, 1.0f, 0.95f);
                     if (stage.cadence().delayTicks() <= 0) {
