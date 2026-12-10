@@ -26,9 +26,18 @@ public record SkillStageSpec(
         Set<String> stageTags,
         boolean includeDefaultTags,
         List<StageInteractionSpec> interactions,
-        List<EffectSpec> extraEffects
+        List<EffectSpec> extraEffects,
+        CloneSelfSpec cloneSelf
 ) {
     public static final String TAG_PROJECTILE = "projectile";
+
+    public SkillStageSpec(String id, int maxActivePerServer, int maxActivePerCaster, String onEnterVfxSignal,
+                         SkillMotionSpec motion, DetectorSpec detector, CadenceSpec cadence, StageEffectSpec effects,
+                         StageTransitions transitions, SpawnPatternSpec spawnPattern, Set<String> stageTags,
+                         boolean includeDefaultTags, List<StageInteractionSpec> interactions, List<EffectSpec> extraEffects) {
+        this(id, maxActivePerServer, maxActivePerCaster, onEnterVfxSignal, motion, detector, cadence, effects,
+                transitions, spawnPattern, stageTags, includeDefaultTags, interactions, extraEffects, CloneSelfSpec.NONE);
+    }
 
     public SkillStageSpec(
             String id,
@@ -98,6 +107,10 @@ public record SkillStageSpec(
         }
         interactions = interactions == null ? List.of() : List.copyOf(interactions);
         extraEffects = extraEffects == null ? List.of() : List.copyOf(extraEffects);
+        cloneSelf = Objects.requireNonNullElse(cloneSelf, CloneSelfSpec.NONE);
+        if (cloneSelf.maxClones() > 0 && !CloneSelfSpec.supports(motion)) {
+            throw new IllegalArgumentException("clone_self requires STRAIGHT, GRAVITY, ARC or TERRAIN_FOLLOW motion");
+        }
         validateCompatibility(motion, detector, cadence);
     }
 

@@ -1,0 +1,21 @@
+{
+  "schema_version": 2,
+  "display_name": "Chùm Tia Cộng Hưởng",
+  "cooldown_ticks": 36,
+  "energy_cost": 12,
+  "charge": { "min_ticks": 4, "max_ticks": 24 },
+  "target_filter": { "mode": "HOSTILE_ONLY" },
+  "stage": {
+    "max_active_per_caster": 12,
+    "motion": { "mode": "STRAIGHT", "speed_per_tick": 0.7, "max_range": 15, "hit_radius": 0.25 },
+    "detector": { "shape": "POINT_SPHERE", "radius": 0.5 },
+    "effects": { "damage": 2 },
+    "spawn_pattern": {
+      "mode": "FAN",
+      "count": "1 + floor(charge_ratio * 3) + min(caster.stacks('runrender:electrified'), 2) + min(nearby_targets, 3)",
+      "nearby_radius": 8,
+      "spread_angle_deg": 42
+    }
+  },
+  "vfx": { "asset": "runrender:astra_prism_ricochet", "charge_param": "power" }
+}

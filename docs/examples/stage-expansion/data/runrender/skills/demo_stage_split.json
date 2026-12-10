@@ -1,0 +1,38 @@
+{
+  "schema_version": 2,
+  "display_name": "Lăng Tiêu Song Ảnh",
+  "cooldown_ticks": 40,
+  "energy_cost": 14,
+  "charge": {
+    "min_ticks": 4,
+    "max_ticks": 24
+  },
+  "target_filter": {
+    "mode": "HOSTILE_ONLY"
+  },
+  "stage": {
+    "max_active_per_caster": 4,
+    "motion": {
+      "mode": "STRAIGHT",
+      "speed_per_tick": 0.65,
+      "max_range": 16,
+      "hit_radius": 0.24
+    },
+    "detector": {
+      "shape": "POINT_SPHERE",
+      "radius": 0.35
+    },
+    "effects": {
+      "damage": 2
+    },
+    "clone_self": {
+      "every_distance": 5,
+      "max_clones": 1,
+      "split_vfx_asset": "runrender:astra_aegis_counter"
+    }
+  },
+  "vfx": {
+    "asset": "runrender:astra_prism_ricochet",
+    "charge_param": "power"
+  }
+}

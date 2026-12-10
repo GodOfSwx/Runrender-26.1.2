@@ -97,6 +97,21 @@ public final class ProjectileKinematics {
                 dirX * inv, dirY * inv, dirZ * inv);
     }
 
+    /** Snapshot a live flight at its current range/velocity. Prior contacts carry over, future contacts are independent. */
+    public ProjectileKinematics fork() {
+        if (isTerminal()) throw new IllegalStateException("Cannot fork a terminal flight");
+        ProjectileKinematics copy = new ProjectileKinematics(spec, x, y, z, dirX, dirY, dirZ);
+        copy.steps = steps;
+        copy.bounces = bounces;
+        copy.travelled = travelled;
+        copy.sweepNumber = sweepNumber;
+        copy.piercedCount = piercedCount;
+        copy.piercedIds = piercedIds == null ? null : piercedIds.clone();
+        copy.lastContactSweep = lastContactSweep == null ? null : lastContactSweep.clone();
+        copy.insideAtEnd = insideAtEnd == null ? null : insideAtEnd.clone();
+        return copy;
+    }
+
     public void steerDirection(double newDirX, double newDirY, double newDirZ) {
         double lenSq = newDirX * newDirX + newDirY * newDirY + newDirZ * newDirZ;
         if (!(lenSq > 1.0e-12)) return;

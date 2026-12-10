@@ -144,7 +144,7 @@ tasks.named('test') {
 }
 
 tasks.named('check') {
-    dependsOn ':engine:check', ':packlint:test'
+    dependsOn ':engine:check', ':packlint:check'
 }
 
 tasks.named('jar', Jar) {

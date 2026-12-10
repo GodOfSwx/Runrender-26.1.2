@@ -270,7 +270,7 @@ final class EngineExprSupport {
         return evalWithStacks(st, ownerId, jsonPath, expr, self, target, now);
     }
 
-    private static void populateContext(
+    static void populateContext(
             EngineServerState st,
             double chargeRatio,
             double dmgMult,

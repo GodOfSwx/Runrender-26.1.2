@@ -87,6 +87,7 @@ public final class EngineServerRuntime {
 
     public static void onCatalogReloaded(MinecraftServer server, SkillSpec.EngineResourceConfig config) {
         EngineServerState st = state(server);
+        st.casterEchoes.clear();
         st.energy.reconfigure(config);
         st.immunity.endAllWindows();
         st.pendingSalvos.clear();
@@ -223,6 +224,7 @@ public final class EngineServerRuntime {
         StageRunner.runIsolated("sustains", () -> CastCoordinator.stepSustains(server, st, now));
         StageRunner.runIsolated("held-charges", () -> CastCoordinator.stepHeldCharges(server, st));
         StageRunner.runIsolated("input-buffer", () -> CastCoordinator.stepBufferedPresses(server, st, now));
+        StageRunner.runIsolated("caster-echoes", () -> st.casterEchoes.tick(now));
         StageRunner.runIsolated("stages", () -> StageRunner.stepAll(server, st, now));
         StageRunner.runIsolated("forced-motion", () -> DisplacementService.stepForcedMotions(server, st, now));
         StageRunner.runIsolated("statuses", () -> CombatResolver.stepStatuses(st, now));
@@ -309,6 +311,7 @@ public final class EngineServerRuntime {
         double hpBeforeHit = st.popMatchingPreHitHp(living.getUUID(), now, event.getSource());
         double absorbed = Math.max(0.0f, event.getReduction(DamageContainer.Reduction.ABSORPTION));
         double finalApplied = Math.max(0.0, event.getHealthDamage()) + absorbed;
+        if (finalApplied > 0 && st.suppressDamageOnHitDepth == 0) st.casterEchoes.onLandedMelee(event.getSource(), living, now);
 
         if (living instanceof ServerPlayer player && event.getHealthDamage() > 0) {
             var held = st.charges.held(player.getUUID());
@@ -366,7 +369,9 @@ public final class EngineServerRuntime {
     @SubscribeEvent
     public static void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
         if (event.getLevel() instanceof ServerLevel sl && event.getEntity() instanceof LivingEntity living) {
-            state(sl).clearPreHitHp(living.getUUID());
+            EngineServerState st = state(sl);
+            st.clearPreHitHp(living.getUUID());
+            if (living instanceof ServerPlayer) st.casterEchoes.remove(living.getUUID());
         }
     }
 
@@ -393,6 +398,7 @@ public final class EngineServerRuntime {
         st.triggers.clearActor(player.getUUID());
         st.recasts.clearCaster(player.getUUID());
         UUID logoutId = player.getUUID();
+        st.casterEchoes.remove(logoutId);
         st.pendingSalvos.removeIf(p -> logoutId.equals(p.casterUuid()));
         st.forcedMotions.remove(logoutId);
         st.clearPreHitHp(logoutId);
@@ -415,6 +421,7 @@ public final class EngineServerRuntime {
         st.triggers.clearActor(player.getUUID());
         st.recasts.clearCaster(player.getUUID());
         UUID respawnId = player.getUUID();
+        st.casterEchoes.remove(respawnId);
         st.pendingSalvos.removeIf(p -> respawnId.equals(p.casterUuid()));
         st.forcedMotions.remove(respawnId);
         CastCoordinator.clearPlayerCastState(st, player, player.level().getGameTime());
@@ -436,6 +443,7 @@ public final class EngineServerRuntime {
             EngineServerState st = state(player);
             st.immunity.endWindows(player.getUUID());
             UUID dimId = player.getUUID();
+            st.casterEchoes.remove(dimId);
             st.pendingSalvos.removeIf(p -> dimId.equals(p.casterUuid()));
             st.forcedMotions.remove(dimId);
             CastCoordinator.clearPlayerCastState(st, player, player.level().getGameTime());

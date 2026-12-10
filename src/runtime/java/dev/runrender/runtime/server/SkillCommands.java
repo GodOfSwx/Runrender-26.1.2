@@ -356,12 +356,19 @@ public final class SkillCommands {
     private static String formatTransitions(StageTransitions tr) {
         List<String> parts = new ArrayList<>();
         appendTr(parts, "hover", tr.onGroundHover());
-        appendTr(parts, "block", tr.onBlockHit());
-        appendTr(parts, "entity", tr.onEntityHit());
+        appendTr(parts, "block", tr.blockHitRoutes());
+        appendTr(parts, "entity", tr.entityHitRoutes());
         appendTr(parts, "kill", tr.onKill());
-        appendTr(parts, "expire", tr.onExpire());
+        appendTr(parts, "expire", tr.expireRoutes());
         appendTr(parts, "recast", tr.onRecast());
         return parts.isEmpty() ? "-" : String.join(",", parts);
+    }
+
+    private static void appendTr(List<String> parts, String label, StageTransitions.Routes routes) {
+        for (int i = 0; i < routes.branches().size(); i++) {
+            var branch = routes.branches().get(i);
+            appendTr(parts, routes.path(label, i) + (branch.when() == null ? "" : "?"), branch.target());
+        }
     }
 
     private static void appendTr(List<String> parts, String label, StageTransitions.Target t) {
