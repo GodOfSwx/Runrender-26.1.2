@@ -1,5 +1,6 @@
 package dev.runrender.runtime.network;
 
+import dev.runrender.engine.definition.CatalogLimits;
 import dev.runrender.engine.model.AimPreviewSpec;
 import dev.runrender.engine.model.CastOriginSpec;
 import dev.runrender.engine.model.SkillSpec;
@@ -104,6 +105,7 @@ public final class EnginePayloads {
                 StreamCodec.of(SkillCatalogSync::encode, SkillCatalogSync::decode);
 
         public SkillCatalogSync {
+            if (skills != null) CatalogLimits.checkedSkillCount(skills.size());
             skills = skills == null ? java.util.List.of() : java.util.List.copyOf(skills);
         }
 
@@ -113,12 +115,10 @@ public final class EnginePayloads {
         }
 
         private static void encode(RegistryFriendlyByteBuf buf, SkillCatalogSync msg) {
-            int count = Math.min(256, msg.skills.size());
-            buf.writeVarInt(count);
-            for (int i = 0; i < count; i++) {
-                SkillOption opt = msg.skills.get(i);
-                buf.writeUtf(opt.skillId(), 128);
-                buf.writeUtf(opt.displayName(), 128);
+            buf.writeVarInt(msg.skills.size());
+            for (SkillOption opt : msg.skills) {
+                buf.writeUtf(opt.skillId(), CatalogLimits.MAX_OPTION_CHARS);
+                buf.writeUtf(opt.displayName(), CatalogLimits.MAX_OPTION_CHARS);
                 buf.writeDouble(Double.isFinite(opt.energyCost()) ? opt.energyCost() : 0.0);
                 buf.writeVarInt(opt.cooldownTicks());
                 buf.writeVarInt(opt.maxCharges());
@@ -127,12 +127,12 @@ public final class EnginePayloads {
         }
 
         private static SkillCatalogSync decode(RegistryFriendlyByteBuf buf) {
-            int n = Math.clamp(buf.readVarInt(), 0, 256);
+            int n = CatalogLimits.checkedSkillCount(buf.readVarInt());
             var list = new java.util.ArrayList<SkillOption>(n);
             for (int i = 0; i < n; i++) {
                 list.add(new SkillOption(
-                        buf.readUtf(128),
-                        buf.readUtf(128),
+                        buf.readUtf(CatalogLimits.MAX_OPTION_CHARS),
+                        buf.readUtf(CatalogLimits.MAX_OPTION_CHARS),
                         buf.readDouble(),
                         buf.readVarInt(),
                         buf.readVarInt(),

@@ -1,6 +1,6 @@
 {
   "type": "minecraft:function",
-  "environment": "minecraft:default",
+  "environment": "runrender:catalog_reload_only",
   "function": "runrender:on_kill_stage_transition",
   "max_ticks": 80,
   "required": true,

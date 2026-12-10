@@ -117,7 +117,7 @@ public final class TargetSelector {
     }
 
     /**
-     * Sorts matching indices (filtered into {@code outIndices}, bounded by {@code maxTargets <= 0 ? n : maxTargets})
+     * Selects the globally best matching indices that fit {@code outIndices} and the optional positive target cap
      * by {@link TargetConditionSpec.Priority}. Allocates no heap objects when caller reuses {@code outIndices}.
      */
     public static int collectOrdered(
@@ -130,8 +130,8 @@ public final class TargetSelector {
             int[] outIndices
     ) {
         TargetConditionSpec cond = condition == null ? TargetConditionSpec.DEFAULT : condition;
-        int limit = maxTargets > 0 ? Math.min(maxTargets, outIndices.length) : outIndices.length;
-        if (limit <= 0) return 0;
+        int capacity = maxTargets > 0 ? Math.min(maxTargets, outIndices.length) : outIndices.length;
+        if (capacity == 0) return 0;
         int count = 0;
         double maxDistSq = maxRadius * maxRadius + 1.0e-9;
         int n = candidates.size();
@@ -140,39 +140,68 @@ public final class TargetSelector {
             if (!matchesCondition(c, cond)) continue;
             double distSq = c.distanceSqToPoint(originX, originY, originZ);
             if (distSq > maxDistSq) continue;
+            // The root of a full heap is the worst retained candidate. Don't raycast for
+            // candidates that cannot change the result, even if visible.
+            if (count == capacity && !betterIndex(i, outIndices[0], candidates, cond, originX, originY, originZ)) {
+                continue;
+            }
             if (cond.requireLos() && los != null
                     && !los.hasLineOfSight(originX, originY, originZ, c.centerX(), c.centerY(), c.centerZ())) {
                 continue;
             }
-            int insertPos;
-            if (count < limit) {
-                insertPos = count++;
-            } else {
-                Candidate worst = candidates.get(outIndices[limit - 1]);
-                double worstDist = worst.distanceSqToPoint(originX, originY, originZ);
-                if (!isBetter(c, distSq, worst, worstDist, cond)) {
-                    continue;
+            if (count < capacity) {
+                // Push into a worst-first heap in the caller's scratch array.
+                int slot = count++;
+                while (slot > 0) {
+                    int parent = (slot - 1) >>> 1;
+                    if (!betterIndex(outIndices[parent], i, candidates, cond, originX, originY, originZ)) break;
+                    outIndices[slot] = outIndices[parent];
+                    slot = parent;
                 }
-                insertPos = limit - 1;
+                outIndices[slot] = i;
+            } else {
+                siftDown(outIndices, count, i, candidates, cond, originX, originY, originZ);
             }
-            int j = insertPos - 1;
-            while (j >= 0) {
-                Candidate prev = candidates.get(outIndices[j]);
-                double prevDist = prev.distanceSqToPoint(originX, originY, originZ);
-                if (!isBetter(c, distSq, prev, prevDist, cond)) break;
-                outIndices[j + 1] = outIndices[j];
-                j--;
-            }
-            outIndices[j + 1] = i;
+        }
+        // Pop worst to the right, leaving the selected indices in best-first order.
+        for (int end = count - 1; end > 0; end--) {
+            int replacement = outIndices[end];
+            outIndices[end] = outIndices[0];
+            siftDown(outIndices, end, replacement, candidates, cond, originX, originY, originZ);
         }
         return count;
     }
 
+    private static void siftDown(int[] heap, int size, int idx, List<Candidate> candidates,
+                                 TargetConditionSpec cond, double x, double y, double z) {
+        int slot = 0;
+        while (slot < size / 2) {
+            int child = 2 * slot + 1;
+            if (child + 1 < size && betterIndex(heap[child], heap[child + 1], candidates, cond, x, y, z)) child++;
+            if (!betterIndex(idx, heap[child], candidates, cond, x, y, z)) break;
+            heap[slot] = heap[child];
+            slot = child;
+        }
+        heap[slot] = idx;
+    }
+
+    private static boolean betterIndex(int i, int j, List<Candidate> candidates,
+                                       TargetConditionSpec cond, double x, double y, double z) {
+        Candidate a = candidates.get(i);
+        Candidate b = candidates.get(j);
+        int cmp = compare(a, a.distanceSqToPoint(x, y, z), b, b.distanceSqToPoint(x, y, z), cond);
+        return cmp < 0 || (cmp == 0 && i < j);
+    }
+
     static boolean isBetter(Candidate a, double aDistSq, Candidate b, double bDistSq, TargetConditionSpec cond) {
+        return compare(a, aDistSq, b, bDistSq, cond) < 0;
+    }
+
+    private static int compare(Candidate a, double aDistSq, Candidate b, double bDistSq, TargetConditionSpec cond) {
         if (!cond.prioritizeStatusId().isEmpty()) {
             boolean aHas = a.prioritizedStatusStacks() > 0;
             boolean bHas = b.prioritizedStatusStacks() > 0;
-            if (aHas != bHas) return aHas;
+            if (aHas != bHas) return aHas ? -1 : 1;
         }
         int cmp = switch (cond.priority()) {
             case LOCKED_TARGET -> Boolean.compare(b.isLockedTarget(), a.isLockedTarget());
@@ -181,8 +210,15 @@ public final class TargetSelector {
             case MOST_STATUS_STACKS -> Integer.compare(b.prioritizedStatusStacks(), a.prioritizedStatusStacks());
             case NEAREST -> Double.compare(aDistSq, bDistSq);
         };
-        if (cmp != 0) return cmp < 0;
-        if (Math.abs(aDistSq - bDistSq) > 1.0e-9) return aDistSq < bDistSq;
-        return a.id() < b.id();
+        if (cmp != 0) return cmp;
+        // Pairwise epsilon equality is not transitive, so it cannot define a heap order.
+        // Quantize *secondary* distance ties; NEAREST above still uses exact distance.
+        if (aDistSq != bDistSq) {
+            cmp = (aDistSq < 1.0e7 && bDistSq < 1.0e7)
+                    ? Double.compare(Math.rint(aDistSq * 1.0e9), Math.rint(bDistSq * 1.0e9))
+                    : Double.compare(aDistSq, bDistSq); // at this scale an ULP exceeds the tolerance
+            if (cmp != 0) return cmp;
+        }
+        return Integer.compare(a.id(), b.id());
     }
 }

@@ -1,0 +1,100 @@
+{
+  "schema_version": 2,
+  "display_name": "Ấn Phán Quyết",
+  "cooldown_ticks": 40,
+  "energy_cost": 12,
+  "charge": {
+    "min_ticks": 4,
+    "max_ticks": 24
+  },
+  "target_filter": {
+    "mode": "HOSTILE_ONLY"
+  },
+  "stages": [
+    {
+      "id": "flight",
+      "motion": {
+        "mode": "STRAIGHT",
+        "speed_per_tick": 0.65,
+        "max_range": 16,
+        "hit_radius": 0.24
+      },
+      "transitions": {
+        "on_entity_hit": [
+          {
+            "when": {
+              "left": "charge_ratio",
+              "op": ">=",
+              "right": 0.65
+            },
+            "to": "heavy"
+          },
+          {
+            "to": "light"
+          }
+        ],
+        "on_block_hit": [
+          {
+            "when": {
+              "sneaking": true
+            },
+            "to": "heavy"
+          },
+          {
+            "to": "light"
+          }
+        ],
+        "on_expire": {
+          "when": {
+            "left": "charge_ratio",
+            "op": ">=",
+            "right": 0.65
+          },
+          "to": "light"
+        }
+      }
+    },
+    {
+      "id": "heavy",
+      "motion": {
+        "mode": "STATIONARY"
+      },
+      "detector": {
+        "shape": "POINT_SPHERE",
+        "radius": 2.5
+      },
+      "cadence": {
+        "mode": "PERIODIC",
+        "interval_ticks": 10,
+        "duration_ticks": 21
+      },
+      "effects": {
+        "damage": 3,
+        "pulse_vfx_asset": "runrender:astra_aegis_counter"
+      }
+    },
+    {
+      "id": "light",
+      "motion": {
+        "mode": "STATIONARY"
+      },
+      "detector": {
+        "shape": "POINT_SPHERE",
+        "radius": 1.25
+      },
+      "cadence": {
+        "mode": "PERIODIC",
+        "interval_ticks": 10,
+        "duration_ticks": 21
+      },
+      "effects": {
+        "damage": 1,
+        "pulse_vfx_asset": "runrender:sundial_tide_pulse"
+      }
+    }
+  ],
+  "vfx": {
+    "asset": "runrender:astra_prism_ricochet",
+    "charge_param": "power"
+  }
+}

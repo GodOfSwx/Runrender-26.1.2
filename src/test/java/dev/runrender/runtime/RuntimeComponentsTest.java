@@ -162,6 +162,26 @@ final class RuntimeComponentsTest {
     }
 
     @Test
+    void catalogWireCountIsSymmetricAtTheBoundary() {
+        var option = new EnginePayloads.SkillOption("test:skill", "Skill", 0, 1, 1);
+        var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        try {
+            for (int n : new int[]{255, 256}) {
+                var packet = new EnginePayloads.SkillCatalogSync(java.util.Collections.nCopies(n, option));
+                EnginePayloads.SkillCatalogSync.STREAM_CODEC.encode(buf, packet);
+                assertEquals(packet, EnginePayloads.SkillCatalogSync.STREAM_CODEC.decode(buf));
+                assertEquals(0, buf.readableBytes());
+            }
+            assertThrows(IllegalArgumentException.class,
+                    () -> new EnginePayloads.SkillCatalogSync(java.util.Collections.nCopies(257, option)));
+            buf.writeVarInt(257);
+            assertThrows(IllegalArgumentException.class, () -> EnginePayloads.SkillCatalogSync.STREAM_CODEC.decode(buf));
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
     void targetLockRequestAndAcknowledgementRoundTripForLockAndUnlock() {
         var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
         try {

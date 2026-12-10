@@ -55,7 +55,7 @@ public final class SkillAimQueries {
     }
 
     public static boolean canTarget(Entity caster, UUID casterUuid, Entity entity, TargetFilter filter) {
-        if (!(entity instanceof LivingEntity living)) return false;
+        if (!(entity instanceof LivingEntity living) || entity instanceof dev.runrender.runtime.server.CasterEchoBody) return false;
         TargetFilter effective = filter == null ? TargetFilter.DEFAULT : filter;
         boolean isSelf = (caster != null && living == caster)
                 || (casterUuid != null && casterUuid.equals(living.getUUID()));

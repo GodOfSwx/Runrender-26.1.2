@@ -5,6 +5,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.runrender.engine.expr.ExprValue;
 import dev.runrender.engine.model.CadenceSpec;
+import dev.runrender.engine.model.CloneSelfSpec;
+import dev.runrender.engine.model.ConditionSpec;
 import dev.runrender.engine.model.DetectorSpec;
 import dev.runrender.engine.model.EffectSpec;
 import dev.runrender.engine.model.GroundAlignmentSpec;
@@ -30,7 +32,7 @@ final class SkillStageReader {
     private static final Set<String> STAGE_KEYS = Set.of(
             "id", "max_active_per_server", "max_active_per_caster", "on_enter_vfx_signal",
             "motion", "detector", "cadence", "effects", "transitions",
-            "spawn_pattern", "stage_tags", "include_default_tags", "interactions", "on_hit_effects"
+            "spawn_pattern", "stage_tags", "include_default_tags", "interactions", "on_hit_effects", "clone_self"
     );
 
     private static final Set<String> GROUND_KEYS = Set.of(
@@ -56,7 +58,7 @@ final class SkillStageReader {
     );
 
     private static final Set<String> SPAWN_PATTERN_KEYS = Set.of(
-            "mode", "count", "spread_angle_deg", "radius", "spacing", "stagger_interval_ticks", "seed"
+            "mode", "count", "spread_angle_deg", "radius", "spacing", "stagger_interval_ticks", "seed", "nearby_radius"
     );
 
     private static final Set<String> INTERACTION_KEYS = Set.of(
@@ -157,13 +159,13 @@ final class SkillStageReader {
         StageEffectSpec effects = parseEffectsCollecting(sink, safeOptObj(sink, o, "effects", path + ".effects"), path + ".effects");
         StageTransitions transitions = StageTransitions.NONE;
         try {
-            transitions = parseTransitions(optObj(o, "transitions"));
+            transitions = parseTransitions(sink, optObj(o, "transitions"), path + ".transitions");
         } catch (RuntimeException ex) {
             sink.error(path + ".transitions", ex.getMessage());
         }
         SpawnPatternSpec pattern = SpawnPatternSpec.SINGLE;
         try {
-            pattern = parseSpawnPattern(optObj(o, "spawn_pattern"));
+            pattern = parseSpawnPattern(sink, optObj(o, "spawn_pattern"), path + ".spawn_pattern");
         } catch (RuntimeException ex) {
             sink.error(path + ".spawn_pattern", ex.getMessage());
         }
@@ -197,6 +199,24 @@ final class SkillStageReader {
         } catch (RuntimeException ex) {
             sink.error(path + ".max_active_per_caster", ex.getMessage());
         }
+        CloneSelfSpec cloneSelf = CloneSelfSpec.NONE;
+        try {
+            JsonObject rule = optObj(o, "clone_self");
+            if (rule != null) {
+                onlyKeysIn(rule, Set.of("every_distance", "every_ticks", "max_clones", "split_vfx_asset"), "stage.clone_self");
+                double distance = optDouble(rule, "every_distance", 0.0);
+                int ticks = optInt(rule, "every_ticks", 0);
+                int maxClones = optInt(rule, "max_clones", 1);
+                if ((rule.has("every_distance") && distance <= 0) || (rule.has("every_ticks") && ticks <= 0)
+                        || maxClones < 1 || (!rule.has("every_distance") && !rule.has("every_ticks"))) {
+                    throw new IllegalArgumentException("Expected a positive trigger and max_clones in [1, 8]");
+                }
+                if (!CloneSelfSpec.supports(motion)) throw new IllegalArgumentException("Expected a moving flight stage");
+                cloneSelf = new CloneSelfSpec(distance, ticks, maxClones, optStr(rule, "split_vfx_asset", ""));
+            }
+        } catch (RuntimeException ex) {
+            sink.error(path + ".clone_self", ex.getMessage());
+        }
         String onEnterSig = safeOptStr(sink, o, "on_enter_vfx_signal", "", path + ".on_enter_vfx_signal");
         List<EffectSpec> onHitEffects = SkillEffectAndStatusReader.parseEffectListCollecting(
                 sink, o, "on_hit_effects", path + ".on_hit_effects");
@@ -204,7 +224,7 @@ final class SkillStageReader {
             return new SkillStageSpec(
                     id, maxServer, maxCaster, onEnterSig,
                     motion, detector, cadence, effects, transitions,
-                    pattern, tags, includeDefaultTags, interactions, onHitEffects
+                    pattern, tags, includeDefaultTags, interactions, onHitEffects, cloneSelf
             );
         } catch (RuntimeException ex) {
             sink.error(path, ex.getMessage());
@@ -212,7 +232,7 @@ final class SkillStageReader {
                     id, 32, 0, "",
                     new SkillMotionSpec.Stationary(0.0, GroundAlignmentSpec.NONE),
                     DetectorSpec.NONE, CadenceSpec.CONTACT, StageEffectSpec.NONE, StageTransitions.NONE,
-                    SpawnPatternSpec.SINGLE, Set.of(), true, List.of(), List.of()
+                    SpawnPatternSpec.SINGLE, Set.of(), true, List.of(), List.of(), CloneSelfSpec.NONE
             );
         }
     }
@@ -453,19 +473,33 @@ final class SkillStageReader {
         );
     }
 
-    private static SpawnPatternSpec parseSpawnPattern(JsonObject o) {
+    private static SpawnPatternSpec parseSpawnPattern(ParseSink sink, JsonObject o, String path) {
         if (o == null) return SpawnPatternSpec.SINGLE;
         onlyKeysIn(o, SPAWN_PATTERN_KEYS, "stage.spawn_pattern");
         SpawnPatternSpec.Mode mode = SpawnPatternSpec.Mode.valueOf(
                 optStr(o, "mode", "SINGLE").toUpperCase(Locale.ROOT));
+        int fallback = mode == SpawnPatternSpec.Mode.SINGLE ? 1 : 3;
+        ExprValue count;
+        if (o.has("count") && o.get("count").isJsonPrimitive() && o.getAsJsonPrimitive("count").isString()) {
+            try {
+                count = ExprValue.parseSpawnCount(o.get("count").getAsString());
+            } catch (IllegalArgumentException ex) {
+                sink.error(path + ".count", ex.getMessage());
+                count = ExprValue.ONE;
+            }
+        } else {
+            count = optExpr(sink, o, "count", path + ".count", ExprValue.constant(fallback), 1, SpawnPatternSpec.MAX_COUNT, true);
+        }
         return new SpawnPatternSpec(
                 mode,
-                optInt(o, "count", mode == SpawnPatternSpec.Mode.SINGLE ? 1 : 3),
+                count.isConstant() ? (int) count.constantValue() : 1,
                 optDouble(o, "spread_angle_deg", mode == SpawnPatternSpec.Mode.RING ? 360.0 : 45.0),
                 optDouble(o, "radius", mode == SpawnPatternSpec.Mode.RING ? 2.5 : 0.0),
                 optDouble(o, "spacing", 1.0),
                 optNonNegativeInt(o, "stagger_interval_ticks", mode == SpawnPatternSpec.Mode.STAGGERED_SALVO ? 3 : 0),
-                optLong(o, "seed", 0L)
+                optLong(o, "seed", 0L),
+                count,
+                optDouble(o, "nearby_radius", SpawnPatternSpec.DEFAULT_NEARBY_RADIUS)
         );
     }
 
@@ -606,17 +640,91 @@ final class SkillStageReader {
         );
     }
 
-    private static StageTransitions parseTransitions(JsonObject t) {
+    private static StageTransitions parseTransitions(ParseSink sink, JsonObject t, String path) {
         if (t == null) return StageTransitions.NONE;
         onlyKeysIn(t, TRANSITIONS_KEYS, "transitions");
         return new StageTransitions(
                 parseTransitionTarget(t, "on_ground_hover"),
-                parseTransitionTarget(t, "on_block_hit"),
-                parseTransitionTarget(t, "on_entity_hit"),
-                parseTransitionTarget(t, "on_expire"),
+                parseTransitionRoutes(sink, t, "on_block_hit", path),
+                parseTransitionRoutes(sink, t, "on_entity_hit", path),
+                parseTransitionRoutes(sink, t, "on_expire", path),
                 parseTransitionTarget(t, "on_recast"),
                 parseTransitionTarget(t, "on_kill")
         );
+    }
+
+    private static StageTransitions.Routes parseTransitionRoutes(ParseSink sink, JsonObject root, String field, String parent) {
+        if (!root.has(field)) return StageTransitions.Routes.NONE;
+        String path = parent + "." + field;
+        JsonElement el = root.get(field);
+        boolean indexed = el.isJsonArray();
+        if (!indexed && (!el.isJsonObject() || !el.getAsJsonObject().has("when"))) {
+            try {
+                return StageTransitions.Routes.direct(parseTransitionTarget(root, field));
+            } catch (RuntimeException ex) {
+                sink.error(path, ex.getMessage());
+                return StageTransitions.Routes.NONE;
+            }
+        }
+        int count = indexed ? el.getAsJsonArray().size() : 1;
+        if (count < 1 || count > StageTransitions.Routes.MAX_BRANCHES) {
+            sink.error(path, "Expected 1 to " + StageTransitions.Routes.MAX_BRANCHES + " transition branches");
+            return StageTransitions.Routes.NONE;
+        }
+        List<StageTransitions.Branch> branches = new ArrayList<>(count);
+        TransitionConditionBudget budget = new TransitionConditionBudget();
+        for (int i = 0; i < count; i++) {
+            String branchPath = indexed ? path + "[" + i + "]" : path;
+            JsonElement entry = indexed ? el.getAsJsonArray().get(i) : el;
+            if (!entry.isJsonObject()) {
+                sink.error(branchPath, "Transition branch must be an object with a destination 'to'");
+                continue;
+            }
+            JsonObject obj = entry.getAsJsonObject();
+            sink.checkOnlyKeys(obj, Set.of("to", "signal", "exclude_trigger_target", "when"), branchPath, "transition branch");
+            if (obj.has("when") && !budget.accept(obj.get("when"), 1)) {
+                sink.error(branchPath + ".when", "Transition conditions exceed 16 levels or 256 nodes per event");
+                return StageTransitions.Routes.NONE;
+            }
+            ConditionSpec when = obj.has("when")
+                    ? SkillEffectAndStatusReader.parseConditionCollecting(sink, obj.get("when"), branchPath + ".when")
+                    : null;
+            if (when == null && i < count - 1) {
+                sink.error(branchPath, "Unconditional fallback must be the final transition branch");
+                continue;
+            }
+            if (!obj.has("to") || !obj.get("to").isJsonPrimitive() || !obj.getAsJsonPrimitive("to").isString()
+                    || obj.get("to").getAsString().isBlank()) {
+                sink.error(branchPath + ".to", "Branch requires a nonblank stage id");
+                continue;
+            }
+            try {
+                branches.add(new StageTransitions.Branch(when, new StageTransitions.Target(str(obj, "to"),
+                        optStr(obj, "signal", ""), optBool(obj, "exclude_trigger_target", false))));
+            } catch (RuntimeException ex) {
+                sink.error(branchPath, ex.getMessage());
+            }
+        }
+        return new StageTransitions.Routes(branches, indexed);
+    }
+
+    private static final class TransitionConditionBudget {
+        private int remaining = 256;
+
+        boolean accept(JsonElement el, int depth) {
+            if (--remaining < 0 || depth > 16) return false;
+            if (!el.isJsonObject()) return true;
+            JsonObject obj = el.getAsJsonObject();
+            for (String op : List.of("all_of", "any_of")) {
+                JsonElement value = obj.get(op);
+                if (value != null && value.isJsonArray()) {
+                    for (JsonElement child : value.getAsJsonArray()) {
+                        if (!accept(child, depth + 1)) return false;
+                    }
+                }
+            }
+            return !obj.has("not") || accept(obj.get("not"), depth + 1);
+        }
     }
 
     private static StageTransitions.Target parseTransitionTarget(JsonObject root, String field) {

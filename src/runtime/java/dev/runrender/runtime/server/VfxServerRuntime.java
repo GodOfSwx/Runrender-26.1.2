@@ -197,6 +197,36 @@ public final class VfxServerRuntime {
         return id;
     }
 
+    /** A distinct tracker with the original clock and replay log, not a fresh cast animation. */
+    static synchronized long forkPlayback(ServerLevel level, long sourceId) {
+        if (sourceId <= 0) return -1L;
+        VfxServerState st = SESSIONS.peek(level.getServer());
+        ActiveEntry src = st == null ? null : st.active.get(sourceId);
+        if (src == null || src.level != level || level.getGameTime() >= src.expiresAtGameTime) return -1L;
+        long id = st.nextId.getAndIncrement();
+        ActiveEntry copy = new ActiveEntry(id, level, src.dimension, src.chunkPos, src.asset, src.isolatedPhase,
+                src.loopIsolated, src.startGameTime, src.expiresAtGameTime, src.anchorMode, src.entityId,
+                src.x, src.y, src.z, src.yaw, src.pitch, src.params, src.rightOffset, src.upOffset, src.forwardOffset,
+                src.holdAtEnd, src.orbit);
+        for (var c : src.history) copy.history.add(rebind(id, c));
+        if (src.anchorPose != null) copy.anchorPose = rebind(id, src.anchorPose);
+        var start = copy.toStartPayload();
+        st.active.put(id, copy);
+        try {
+            broadcastToTrackers(copy, start);
+        } catch (RuntimeException ex) {
+            st.active.remove(id);
+            try { broadcastToTrackers(copy, VfxPayloads.Control.stop(id)); }
+            catch (RuntimeException ignored) { ex.addSuppressed(ignored); }
+            throw ex;
+        }
+        return id;
+    }
+
+    private static VfxPayloads.Control rebind(long id, VfxPayloads.Control c) {
+        return new VfxPayloads.Control(id, c.action(), c.gameTime(), c.textArg(), c.numericArg(), c.targetPoint(), c.worldForward());
+    }
+
     public static synchronized void moveWorld(long id, Vec3 origin) {
         ActiveEntry entry = findEntry(id);
         if (entry == null || entry.anchorPose == null || entry.anchorPose.action() != VfxPayloads.ControlAction.WORLD_POSITION

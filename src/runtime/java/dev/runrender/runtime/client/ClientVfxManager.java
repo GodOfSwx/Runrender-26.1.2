@@ -67,9 +67,10 @@ public final class ClientVfxManager {
     }
     private static final double PREVIEW_DISTANCE = 8.2;
     private static final int MAX_LOCAL = 16;
-    static final int MAX_SYNCED = 64;
-    static final int MAX_SYNCED_STARTS_PER_TICK = 16;
-    private static int syncedStartsThisTick = 0;
+    // Cosmetic admission only: reserve headroom for nearby/player-attached effects.
+    // An admitted effect is never evicted to make room for an unrelated start.
+    private static final SyncedVfxBudget SYNCED_BUDGET = new SyncedVfxBudget(64, 8, 8, 2);
+    private static final double PRIORITY_DISTANCE_SQ = 16.0 * 16.0;
 
     private static final KeyMapping.Category KEY_CATEGORY =
             new KeyMapping.Category(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vfx"));
@@ -80,6 +81,7 @@ public final class ClientVfxManager {
     private static final Map<Integer, VfxPlayback> LOCAL = new LinkedHashMap<>();
     private static VfxPlayback[] activeScratch = new VfxPlayback[16];
     private static final Map<Identifier, Map<String, Double>> workbenchParams = new HashMap<>();
+    private static final WorkbenchParamPresets<Identifier> PRESETS = new WorkbenchParamPresets<>();
     private static ClientLevel activeWorld;
     private static ClientLevel markerWorld;
     private static WorkbenchAnchor lastFixedMarkerAnchor;
@@ -347,8 +349,9 @@ public final class ClientVfxManager {
         return overrides;
     }
 
-    static double workbenchParamValue(Identifier asset, SkillDefinition.ParamSpec spec) {
-        return spec.clamp(workbenchParams.getOrDefault(asset, Map.of()).getOrDefault(spec.name(), spec.defaultValue()));
+    static double workbenchParamValue(Identifier asset, SkillDefinition definition, SkillDefinition.ParamSpec spec) {
+        return spec.clamp(workbenchParams.getOrDefault(asset, Map.of()).getOrDefault(spec.name(),
+                WorkbenchParamPresets.baseValue(definition, spec)));
     }
 
     static VfxPlayback localPreview(long id) {
@@ -360,21 +363,48 @@ public final class ClientVfxManager {
         var spec = definition.params().get(name);
         if (spec == null || !Double.isFinite(value) || value < spec.min() || value > spec.max()) return false;
         var overrides = previewOverrides(asset, definition);
-        if (value == spec.defaultValue()) overrides.remove(name);
+        if (value == WorkbenchParamPresets.baseValue(definition, spec)) overrides.remove(name);
         else overrides.put(name, value);
+        return applyOverrides(asset, definition, current, overrides, false);
+    }
+
+    static void saveWorkbenchPreset(Identifier asset, SkillDefinition definition, WorkbenchParamPresets.Slot slot) {
+        PRESETS.save(asset, slot, definition, workbenchParams.getOrDefault(asset, Map.of()));
+    }
+
+    static boolean hasWorkbenchPreset(Identifier asset, WorkbenchParamPresets.Slot slot) {
+        return PRESETS.has(asset, slot);
+    }
+
+    static boolean applyWorkbenchPreset(Identifier asset, SkillDefinition definition, VfxPlayback current,
+                                        WorkbenchParamPresets.Slot slot) {
+        var overrides = PRESETS.overrides(asset, slot, definition);
+        return overrides != null && applyOverrides(asset, definition, current, overrides, true);
+    }
+
+    private static boolean applyOverrides(Identifier asset, SkillDefinition definition, VfxPlayback current,
+                                          Map<String, Double> overrides, boolean preserveCursor) {
         if (current != null && (!asset.equals(current.asset())
-                || !replacePreview(current, definition.withBoundParameters(overrides)))) return false;
+                || !replacePreview(current, definition.withBoundParameters(overrides), preserveCursor))) return false;
         if (overrides.isEmpty()) workbenchParams.remove(asset);
         else workbenchParams.put(asset, overrides);
         return true;
     }
 
     private static boolean replacePreview(VfxPlayback current, SkillDefinition edited) {
+        return replacePreview(current, edited, false);
+    }
+
+    private static boolean replacePreview(VfxPlayback current, SkillDefinition edited, boolean preserveCursor) {
         int id = Math.toIntExact(current.id());
         if (LOCAL.get(id) != current) return false;
         try {
             var updated = current.reloadedPreview(edited);
             if (updated == null) return false;
+            if (preserveCursor && Math.abs(current.phaseTime() - updated.phaseTime()) > 1.0e-6) {
+                updated.stop();
+                return false;
+            }
             LOCAL.put(id, updated);
             current.stop();
             return true;
@@ -433,26 +463,19 @@ public final class ClientVfxManager {
         var game = Minecraft.getInstance();
         if (game.level == null) return;
         if (activeWorld != game.level) clearAll();
-        VfxPlayback existing = SYNCED.remove(msg.instanceId());
-        if (existing != null) existing.stop();
         long now = game.level.getGameTime();
-        if (now >= msg.expiresAtGameTime()) return;
-
-        boolean isReplacement = existing != null;
-        if (!isReplacement) {
-            if (syncedStartsThisTick >= MAX_SYNCED_STARTS_PER_TICK) {
-                return;
+        VfxPlayback existing = SYNCED.get(msg.instanceId());
+        if (now >= msg.expiresAtGameTime()) {
+            if (existing != null) {
+                existing.stop();
+                SYNCED.remove(msg.instanceId());
             }
-            var player = game.player;
-            boolean hasRef = player != null;
-            double refX = hasRef ? player.getX() : 0.0;
-            double refY = hasRef ? player.getY() : 0.0;
-            double refZ = hasRef ? player.getZ() : 0.0;
-            if (!tryReserveSyncedSlot(SYNCED, msg.x(), msg.y(), msg.z(), refX, refY, refZ, hasRef, MAX_SYNCED)) {
-                return;
-            }
-            syncedStartsThisTick++;
+            return;
         }
+        boolean priority = game.player != null && ((msg.anchorMode() != VfxPayloads.ANCHOR_WORLD
+                && msg.anchorEntityId() == game.player.getId())
+                || game.player.distanceToSqr(msg.x(), msg.y(), msg.z()) <= PRIORITY_DISTANCE_SQ);
+        if (!SYNCED_BUDGET.tryStart(SYNCED.size(), existing != null, priority)) return;
 
         try {
             SkillDefinition def = VdfAssetCatalog.getOrLoad(game.getResourceManager(), msg.asset());
@@ -473,6 +496,7 @@ public final class ClientVfxManager {
             if (msg.orbit() != null) pb.configureOrbit(msg.orbit(), origin);
             pb.syncAnchor(game.level, msg.rightOffset(), msg.upOffset(), msg.forwardOffset());
             pb.beginSynced(msg, now);
+            if (existing != null) existing.stop();
             SYNCED.put(msg.instanceId(), pb);
             activeWorld = game.level;
             if (game.player != null && now - msg.startGameTime() <= 4L) {
@@ -621,7 +645,7 @@ public final class ClientVfxManager {
         stopAllLocal();
         SYNCED.values().forEach(VfxPlayback::stop);
         SYNCED.clear();
-        syncedStartsThisTick = 0;
+        SYNCED_BUDGET.nextTick();
         activeWorld = null;
         ClientCameraShake.reset();
     }
@@ -682,7 +706,7 @@ public final class ClientVfxManager {
 
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
-        syncedStartsThisTick = 0;
+        SYNCED_BUDGET.nextTick();
         var game = Minecraft.getInstance();
         while (WORKBENCH_KEY.consumeClick()) {
             openWorkbench();
@@ -742,7 +766,9 @@ public final class ClientVfxManager {
     @SubscribeEvent
     public static void logout(ClientPlayerNetworkEvent.LoggingOut event) {
         clearAll();
+        SYNCED_BUDGET.nextTick();
         workbenchParams.clear();
+        PRESETS.clear();
         DistortionPipeline.clear();
         VolumeRaymarchPipeline.clear();
         SoftVolumePipeline.clear();

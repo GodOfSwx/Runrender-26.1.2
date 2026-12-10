@@ -1,6 +1,7 @@
 package dev.runrender.runtime.server;
 
 import com.mojang.logging.LogUtils;
+import dev.runrender.engine.definition.CatalogLimits;
 import dev.runrender.engine.definition.Diagnostic;
 import dev.runrender.engine.definition.SkillJsonReader;
 import dev.runrender.engine.definition.SkillPreprocessor;
@@ -75,7 +76,11 @@ public final class SkillCatalog {
         event.addListener(LISTENER_ID, new SimplePreparableReloadListener<Snapshot>() {
             @Override
             protected Snapshot prepare(ResourceManager rm, ProfilerFiller profiler) {
-                return loadFromResources(rm);
+                Snapshot candidate = loadFromResources(rm, false);
+                // Failing preparation also prevents partial application during a full datapack reload.
+                var error = candidate.diagnostics().stream().filter(Diagnostic::isError).findFirst();
+                if (error.isPresent()) throw new IllegalStateException("RunRender catalog rejected: " + error.get().format());
+                return candidate;
             }
 
             @Override
@@ -150,30 +155,27 @@ public final class SkillCatalog {
         }
         Snapshot prev = current;
         Snapshot snap = loadFromResources(server.getResourceManager(), true);
-        List<String> errorStrings = new ArrayList<>();
-        int warningCount = 0;
-        for (Diagnostic d : snap.diagnostics()) {
-            if (d.isError()) errorStrings.add(d.format());
-            else warningCount++;
-        }
-        Snapshot chosen = selectSafeSnapshot(prev, snap);
-        boolean keptPrevious = chosen == prev && snap != prev;
-        if (!keptPrevious) {
-            current = chosen;
+        return applyManualReload(snap, prev.skills().size(), () -> {
+            current = snap;
             if (!server.isSameThread()) {
-                server.execute(() -> EngineServerRuntime.onCatalogReloaded(server, chosen.config()));
+                server.execute(() -> EngineServerRuntime.onCatalogReloaded(server, snap.config()));
             } else {
-                EngineServerRuntime.onCatalogReloaded(server, chosen.config());
+                EngineServerRuntime.onCatalogReloaded(server, snap.config());
             }
-            LOGGER.info("Reloaded {} RunRender skills via /skill reload (default={}, errors={}, warnings={})",
-                    chosen.skills().size(), chosen.config().defaultSkill(), errorStrings.size(), warningCount);
-        } else {
-            LOGGER.warn("Aborted /skill reload due to {} error(s); preserved active catalog ({} skills)",
-                    errorStrings.size(), prev.skills().size());
+            Runnable hook = postReloadHook;
+            if (hook != null) hook.run();
+        });
+    }
+
+    static ReloadResult applyManualReload(Snapshot snap, int previousCount, Runnable publishAndNotify) {
+        List<String> errors = snap.diagnostics().stream().filter(Diagnostic::isError).map(Diagnostic::format).toList();
+        if (!errors.isEmpty()) {
+            LOGGER.warn("Rejected RunRender catalog ({} errors); keeping {} active skills", errors.size(), previousCount);
+            return new ReloadResult(previousCount, errors, snap.diagnostics());
         }
-        Runnable hook = postReloadHook;
-        if (hook != null) hook.run();
-        return new ReloadResult(chosen.skills().size(), Collections.unmodifiableList(errorStrings), snap.diagnostics());
+        publishAndNotify.run();
+        LOGGER.info("Reloaded {} RunRender skills ({} warnings)", snap.skills().size(), snap.diagnostics().size());
+        return new ReloadResult(snap.skills().size(), List.of(), snap.diagnostics());
     }
 
     static boolean hasErrors(Snapshot snap) {
@@ -202,8 +204,9 @@ public final class SkillCatalog {
             return List.of(new Diagnostic(Diagnostic.Severity.ERROR, "<server>", "$", "Server is unavailable"));
         }
         List<Diagnostic> diags = new ArrayList<>();
-        SkillSpec.EngineResourceConfig cfg = readEngineConfig(server.getResourceManager(), diags);
-        var result = compileBundleFromResources(server.getResourceManager(), cfg, diags);
+        var budget = new CatalogLimits.ReadBudget();
+        SkillSpec.EngineResourceConfig cfg = readEngineConfig(server.getResourceManager(), diags, budget);
+        var result = compileBundleFromResources(server.getResourceManager(), cfg, diags, budget);
         String target = (filterSkillId == null || filterSkillId.isBlank() || "all".equalsIgnoreCase(filterSkillId.trim()))
                 ? null : normalizeId(filterSkillId.trim());
         if (target == null) {
@@ -236,14 +239,11 @@ public final class SkillCatalog {
         return raw.indexOf(':') >= 0 ? raw : RunRenderMod.ID + ":" + raw;
     }
 
-    private static Snapshot loadFromResources(ResourceManager rm) {
-        return loadFromResources(rm, false);
-    }
-
     private static Snapshot loadFromResources(ResourceManager rm, boolean preserveExistingOnEmpty) {
         List<Diagnostic> diagnostics = new ArrayList<>();
-        SkillSpec.EngineResourceConfig config = readEngineConfig(rm, diagnostics);
-        var bundle = compileBundleFromResources(rm, config, diagnostics);
+        var budget = new CatalogLimits.ReadBudget();
+        SkillSpec.EngineResourceConfig config = readEngineConfig(rm, diagnostics, budget);
+        var bundle = compileBundleFromResources(rm, config, diagnostics, budget);
 
         Map<String, SkillSpec> skills = new LinkedHashMap<>();
         for (var entry : bundle.compiledSkills().entrySet()) {
@@ -254,10 +254,9 @@ public final class SkillCatalog {
 
         if (skills.isEmpty()) {
             if (preserveExistingOnEmpty && !current.skills().isEmpty()) {
-                diagnostics.add(new Diagnostic(Diagnostic.Severity.WARNING, "<catalog>", "$",
+                diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, "<catalog>", "$",
                         "Reload produced 0 valid skills; preserving previous active catalog (" + current.skills().size() + " skills)"));
-                return snapshotOf(current.config(), new LinkedHashMap<>(current.skills()),
-                        current.reactions(), current.passives(), Collections.unmodifiableList(diagnostics));
+                // Leave the candidate empty: applyManualReload rejects it without replacing current.
             }
             Snapshot fallback = loadBuiltinFallback();
             return snapshotOf(config, new LinkedHashMap<>(fallback.skills()), reactionList,
@@ -266,12 +265,13 @@ public final class SkillCatalog {
         return snapshotOf(config, skills, reactionList, passiveMap, Collections.unmodifiableList(diagnostics));
     }
 
-    private static SkillSpec.EngineResourceConfig readEngineConfig(ResourceManager rm, List<Diagnostic> diagnosticsOut) {
+    private static SkillSpec.EngineResourceConfig readEngineConfig(ResourceManager rm, List<Diagnostic> diagnosticsOut, CatalogLimits.ReadBudget budget) {
         SkillSpec.EngineResourceConfig config = SkillSpec.EngineResourceConfig.DEFAULT;
         Optional<Resource> cfgRes = rm.getResource(ENGINE_CONFIG_ID);
         if (cfgRes.isPresent()) {
             try (var stream = cfgRes.get().open()) {
-                config = SkillJsonReader.parseEngineConfig(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+                budget.reserveFiles(1);
+                config = SkillJsonReader.parseEngineConfig(budget.readJson(stream));
             } catch (Exception ex) {
                 LOGGER.warn("Failed to parse {}: {}", ENGINE_CONFIG_ID, ex.getMessage());
                 diagnosticsOut.add(new Diagnostic(Diagnostic.Severity.ERROR, "skill_engine", "$", ex.getMessage()));
@@ -281,11 +281,11 @@ public final class SkillCatalog {
     }
 
     private static SkillPreprocessor.CompileBundleResult compileBundleFromResources(
-            ResourceManager rm, SkillSpec.EngineResourceConfig config, List<Diagnostic> diagnosticsOut
+            ResourceManager rm, SkillSpec.EngineResourceConfig config, List<Diagnostic> diagnosticsOut, CatalogLimits.ReadBudget budget
     ) {
-        Map<String, String> rawSkills = readJsonFolder(rm, "skills", diagnosticsOut);
-        Map<String, String> rawReactions = readJsonFolder(rm, "skill_reactions", diagnosticsOut);
-        Map<String, String> rawPassives = readJsonFolder(rm, "skill_passives", diagnosticsOut);
+        Map<String, String> rawSkills = readJsonFolder(rm, "skills", diagnosticsOut, budget);
+        Map<String, String> rawReactions = readJsonFolder(rm, "skill_reactions", diagnosticsOut, budget);
+        Map<String, String> rawPassives = readJsonFolder(rm, "skill_passives", diagnosticsOut, budget);
 
         var bundle = SkillPreprocessor.compileBundle(rawSkills, rawReactions, rawPassives, config);
         for (Diagnostic d : bundle.diagnostics()) {
@@ -300,11 +300,17 @@ public final class SkillCatalog {
     }
 
     private static Map<String, String> readJsonFolder(
-            ResourceManager rm, String folder, List<Diagnostic> diagnosticsOut
+            ResourceManager rm, String folder, List<Diagnostic> diagnosticsOut, CatalogLimits.ReadBudget budget
     ) {
         String prefix = folder + "/";
         Map<String, String> out = new LinkedHashMap<>();
         Map<Identifier, Resource> raw = rm.listResources(folder, id -> id.getPath().endsWith(".json"));
+        try {
+            budget.reserveFiles(raw.size());
+        } catch (java.io.IOException ex) {
+            diagnosticsOut.add(new Diagnostic(Diagnostic.Severity.ERROR, folder, "$", ex.getMessage()));
+            return out;
+        }
         List<Identifier> keys = new ArrayList<>(raw.keySet());
         keys.sort(Comparator.comparing(Identifier::toString));
         for (Identifier resId : keys) {
@@ -312,7 +318,7 @@ public final class SkillCatalog {
             String trimmed = path.substring(prefix.length(), path.length() - ".json".length());
             String entryId = resId.getNamespace() + ":" + trimmed;
             try (var stream = raw.get(resId).open()) {
-                out.put(entryId, new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+                out.put(entryId, budget.readJson(stream));
             } catch (Exception ex) {
                 LOGGER.warn("Failed to read {} datapack {}: {}", folder, resId, ex.getMessage());
                 diagnosticsOut.add(new Diagnostic(Diagnostic.Severity.ERROR, entryId, "$",

@@ -104,7 +104,7 @@ final class ArcGeometryTest {
     }
 
     @Test
-    void multiPhaseOrbRunsChargeConvergingMotesStraightFlightAndImpact() {
+    void multiPhaseOrbRunsChargeConvergingMotesStraightFlightAndImpact() throws ReflectiveOperationException {
         String json = """
                 {
                   "vdf_version": 2,
@@ -207,6 +207,9 @@ final class ArcGeometryTest {
         assertTrue(chargeGeom.radialQuads >= 64 * 2,
                 "Expected charge radials, got radial=" + chargeGeom.radialQuads);
         assertEquals(0, chargeGeom.arcQuads);
+        var smokeBuffer = VfxPlayback.class.getDeclaredField("volumeQuads");
+        smokeBuffer.setAccessible(true);
+        assertNull(smokeBuffer.get(playback), "No smoke buffer before the first visible volume");
 
         for (int i = 0; i < 31; i++) {
             assertTrue(playback.tick(null));
@@ -228,6 +231,10 @@ final class ArcGeometryTest {
         assertTrue(impactGeom.distortionQuads >= 80, "Expected horizontal impact distortion shockwave");
         assertTrue(impactGeom.volumeQuads > 0, "Expected impact afterglow volume");
         assertTrue(impactGeom.particleTrailQuads > 0, "Expected impact spark trails");
+        Object firstSmokeBuffer = smokeBuffer.get(playback);
+        assertNotNull(firstSmokeBuffer);
+        playback.extract(cameraAt(new Vec3(-4.0, 0.8, 5.0)), 1.0F);
+        assertSame(firstSmokeBuffer, smokeBuffer.get(playback), "Reuse the same buffer across volume extracts");
     }
 
     @Test

@@ -80,10 +80,13 @@ final class EngineServerState {
     final List<UUID> lockPruneScratch = new ArrayList<>();
     final List<PendingWindup> windupReadyScratch = new ArrayList<>();
     final List<BufferedPress> bufferCheckScratch = new ArrayList<>();
+    final List<StageInstance> dueStageClones = new ArrayList<>();
+    final CasterEchoService casterEchoes = new CasterEchoService();
     final List<StageInstance> activeStages = new ArrayList<>();
-    final List<StageInstance> interactionActiveScratch = new ArrayList<>();
+    final StagePairIndex stagePairIndex = new StagePairIndex();
     final StageInteractionResolver.PairTracker stageInteractions = new StageInteractionResolver.PairTracker();
     final List<StageInteractionResolver.MatchedInteraction> stageMatchScratch = new ArrayList<>();
+    final List<LivingEntity> nearbyCountScratch = new ArrayList<>();
     final List<PendingSalvo> pendingSalvos = new ArrayList<>();
     final List<List<SpawnPatternCalculator.SpawnSlot>> spawnSlotsPool = createSpawnSlotsPool();
     int spawnSlotsDepth = 0;
@@ -317,10 +320,13 @@ final class EngineServerState {
     }
 
     void resetAll() {
+        casterEchoes.clear();
         activeStages.clear();
         stageInteractions.clearAll();
         stageMatchScratch.clear();
         pendingSalvos.clear();
+        dueStageClones.clear();
+        nearbyCountScratch.clear();
         for (int i = 0; i < spawnSlotsPool.size(); i++) spawnSlotsPool.get(i).clear();
         spawnSlotsDepth = 0;
         for (int i = 0; i < detectorScratchPool.size(); i++) detectorScratchPool.get(i).clear();

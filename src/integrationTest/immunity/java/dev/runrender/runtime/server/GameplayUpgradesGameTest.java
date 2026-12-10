@@ -121,10 +121,26 @@ public final class GameplayUpgradesGameTest {
             test.assertTrue(player.getHealth() > 10.0F, "ON_DAMAGE hit trigger healed caster");
             double hpAfterPulse = cow.getHealth();
 
-            // Second PRESS triggers recast detonation via the standard input path!
-            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(zone.id(), EnginePayloads.InputAction.PRESS, 2));
-            test.assertTrue(cow.getHealth() <= hpAfterPulse - 6.0, "recast detonated zone onto cow");
             var st = EngineServerRuntime.state(test.getLevel().getServer());
+            UUID id = player.getUUID();
+            long now = player.level().getGameTime();
+            st.energy.adjust(id, -st.energy.maxEnergy(), now);
+            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(zone.id(), EnginePayloads.InputAction.PRESS, 2));
+            test.assertTrue(st.recasts.isArmed(id, zone.id(), now), "no energy preserves the recast window");
+            test.assertTrue(cow.getHealth() == hpAfterPulse, "rejected recast caused no damage");
+
+            st.energy.refill(id);
+            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(zone.id(), EnginePayloads.InputAction.PRESS, 3));
+            test.assertTrue(cow.getHealth() <= hpAfterPulse - 6.0, "retry detonated zone onto cow");
+            test.assertTrue(!st.recasts.isArmed(id, zone.id(), now), "successful one-shot recast consumes window");
+            double expected = st.energy.maxEnergy() - 7.0;
+            test.assertTrue(Math.abs(st.energy.current(id, now) - expected) < 1.0e-6, "successful recast costs exactly seven energy");
+
+            // A stale ready window without a live stage must clear without charging again.
+            st.recasts.arm(id, zone.id(), Long.MAX_VALUE, now, now + 10, zone.recast());
+            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(zone.id(), EnginePayloads.InputAction.PRESS, 4));
+            test.assertTrue(!st.recasts.isArmed(id, zone.id(), now), "stale recast was retired");
+            test.assertTrue(Math.abs(st.energy.current(id, now) - expected) < 1.0e-6, "missing stage refunds energy");
             test.assertTrue(st.activeStages.stream().noneMatch(z -> player.getUUID().equals(z.casterUuid)),
                     "zone removed on end_on_recast");
             test.succeed();

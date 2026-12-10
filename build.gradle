@@ -22,7 +22,7 @@ def engineMain = evaluationDependsOn(':engine').sourceSets.main
 
 sourceSets {
     main {
-        java.srcDirs = ['src/runtime/java']
+        java.srcDirs = ['src/runtime/java', 'src/shared/java']
         resources {
             srcDirs = ['src/runtime/resources', 'src/generated/resources']
             exclude("**/*.bbmodel") // BlockBench project files
@@ -133,12 +133,18 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+tasks.named('processTestResources') {
+    from('docs/examples/astra-showcase') {
+        into 'astra-showcase'
+    }
+}
+
 tasks.named('test') {
     useJUnitPlatform()
 }
 
 tasks.named('check') {
-    dependsOn ':engine:check'
+    dependsOn ':engine:check', ':packlint:check'
 }
 
 tasks.named('jar', Jar) {

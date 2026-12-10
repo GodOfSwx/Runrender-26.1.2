@@ -68,39 +68,28 @@ final class StageInteractionRunner {
     }
 
     static void resolveStepInteractions(MinecraftServer server, EngineServerState st, long now, Logger logger) {
-        int totalCount = st.activeStages.size();
-        if (totalCount < 2) return;
+        int count = st.activeStages.size();
+        if (count < 2) return;
 
-        // Pre-filter active gameplay stages once in O(n) and exit early when no stage declares interaction rules.
-        List<StageInstance> active = st.interactionActiveScratch;
-        active.clear();
-        boolean anyHasRules = false;
-        for (int i = 0; i < totalCount; i++) {
-            StageInstance s = st.activeStages.get(i);
-            if (s.pendingCancel) continue;
-            if (s.envelope != null && !s.envelope.isGameplayActive(now - s.stageStartTick)) continue;
-            active.add(s);
-            if (!anyHasRules && !s.stage().effectiveInteractions().isEmpty()) {
-                anyHasRules = true;
-            }
+        StagePairIndex pairs = st.stagePairIndex;
+        pairs.begin(count);
+        for (int i = count - 1; i >= 0; i--) {
+            StageInstance stage = st.activeStages.get(i);
+            pairs.add(i, stage.level, stage.stage().hasEffectiveInteractions());
         }
-        int count = active.size();
-        if (count < 2 || !anyHasRules) {
-            active.clear();
-            return;
-        }
+        pairs.finish();
 
         for (int i = 0; i < count; i++) {
-            StageInstance a = active.get(i);
+            StageInstance a = st.activeStages.get(i);
             if (a.pendingCancel) continue;
+            if (a.envelope != null && !a.envelope.isGameplayActive(now - a.stageStartTick)) continue;
             List<StageInteractionSpec> rulesA = a.stage().effectiveInteractions();
-            boolean hasRulesA = !rulesA.isEmpty();
-
-            for (int j = i + 1; j < count; j++) {
-                StageInstance b = active.get(j);
-                if (b.pendingCancel || a.level != b.level) continue;
+            boolean anyPartner = !rulesA.isEmpty();
+            for (int j = pairs.next(i, anyPartner); j >= 0; j = pairs.next(j, anyPartner)) {
+                StageInstance b = st.activeStages.get(j);
+                if (b.pendingCancel) continue;
+                if (b.envelope != null && !b.envelope.isGameplayActive(now - b.stageStartTick)) continue;
                 List<StageInteractionSpec> rulesB = b.stage().effectiveInteractions();
-                if (!hasRulesA && rulesB.isEmpty()) continue;
                 if (!st.stageInteractions.canInteract(a.activeId, b.activeId, now)) continue;
                 if (!intersectsStages(a, b, st.vecScratch)) continue;
 
@@ -121,7 +110,6 @@ final class StageInteractionRunner {
                 if (a.pendingCancel) break;
             }
         }
-        active.clear();
 
         // Apply deferred cancellations and interaction-driven stage transitions safely after pair sweep.
         for (int i = st.activeStages.size() - 1; i >= 0; i--) {

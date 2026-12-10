@@ -17,7 +17,8 @@ public record StageContext(
         boolean excludeTriggerTarget,
         double damageMultiplier,
         double speedMultiplier,
-        double radiusMultiplier
+        double radiusMultiplier,
+        boolean cloneDescendant
 ) {
     public static final int DEFAULT_MAX_SPAWN_DEPTH = 16;
     public static final double MIN_MULTIPLIER = 0.1;
@@ -32,6 +33,18 @@ public record StageContext(
         damageMultiplier = clampMultiplier(damageMultiplier);
         speedMultiplier = clampMultiplier(speedMultiplier);
         radiusMultiplier = clampMultiplier(radiusMultiplier);
+    }
+
+    public StageContext(UUID castId, double chargeRatio, int spawnDepth, long originTick, UUID triggerTargetId,
+                        boolean excludeTriggerTarget, double damageMultiplier, double speedMultiplier, double radiusMultiplier) {
+        this(castId, chargeRatio, spawnDepth, originTick, triggerTargetId, excludeTriggerTarget, damageMultiplier,
+                speedMultiplier, radiusMultiplier, false);
+    }
+
+    /** Keep provenance and current amplifiers. All descendants of this branch remain terminal for cloning. */
+    public StageContext forClone() {
+        return new StageContext(castId, chargeRatio, spawnDepth + 1, originTick, triggerTargetId,
+                excludeTriggerTarget, damageMultiplier, speedMultiplier, radiusMultiplier, true);
     }
 
     public StageContext(
@@ -52,7 +65,7 @@ public record StageContext(
     public StageContext advance(UUID nextTriggerTargetId, boolean excludeTrigger) {
         return new StageContext(
                 castId, chargeRatio, spawnDepth + 1, originTick, nextTriggerTargetId, excludeTrigger,
-                damageMultiplier, speedMultiplier, radiusMultiplier);
+                damageMultiplier, speedMultiplier, radiusMultiplier, cloneDescendant);
     }
 
     public StageContext withMultiplied(double dMult, double sMult, double rMult) {
@@ -60,7 +73,7 @@ public record StageContext(
                 castId, chargeRatio, spawnDepth, originTick, triggerTargetId, excludeTriggerTarget,
                 clampMultiplier(damageMultiplier * safeMult(dMult)),
                 clampMultiplier(speedMultiplier * safeMult(sMult)),
-                clampMultiplier(radiusMultiplier * safeMult(rMult)));
+                clampMultiplier(radiusMultiplier * safeMult(rMult)), cloneDescendant);
     }
 
     public boolean exceedsMaxDepth(int maxDepth) {

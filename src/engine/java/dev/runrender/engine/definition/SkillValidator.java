@@ -100,6 +100,11 @@ public final class SkillValidator {
             checkNoOverkillWarning(fx.healExpr(), id, base + ".effects.heal", out);
             checkEffectsOverkillWarning(stage.extraEffects(), id, base + ".on_hit_effects", out);
 
+            StageTransitions tr = stage.transitions();
+            validateRoutes(tr.blockHitRoutes(), false, id, base + ".transitions.on_block_hit", out);
+            validateRoutes(tr.entityHitRoutes(), true, id, base + ".transitions.on_entity_hit", out);
+            validateRoutes(tr.expireRoutes(), false, id, base + ".transitions.on_expire", out);
+
             List<StageInteractionSpec> interactions = stage.interactions();
             for (int k = 0; k < interactions.size(); k++) {
                 String nextStage = interactions.get(k).nextStage();
@@ -313,9 +318,9 @@ public final class SkillValidator {
             SkillStageSpec st = stages.get(cur);
             StageTransitions tr = st.transitions();
             enqueueTransition(tr.onGroundHover(), stageIndices, visited, queue);
-            enqueueTransition(tr.onBlockHit(), stageIndices, visited, queue);
-            enqueueTransition(tr.onEntityHit(), stageIndices, visited, queue);
-            enqueueTransition(tr.onExpire(), stageIndices, visited, queue);
+            enqueueTransition(tr.blockHitRoutes(), stageIndices, visited, queue);
+            enqueueTransition(tr.entityHitRoutes(), stageIndices, visited, queue);
+            enqueueTransition(tr.expireRoutes(), stageIndices, visited, queue);
             enqueueTransition(tr.onRecast(), stageIndices, visited, queue);
             enqueueTransition(tr.onKill(), stageIndices, visited, queue);
             for (StageInteractionSpec inter : st.interactions()) {
@@ -344,6 +349,28 @@ public final class SkillValidator {
                         "Stage '" + stages.get(i).id() + "' is unreachable from entry stage or combo_chain"));
             }
         }
+    }
+
+    private static void validateRoutes(StageTransitions.Routes routes, boolean hasTarget, String skillId, String path,
+                                       List<Diagnostic> out) {
+        for (int i = 0; i < routes.branches().size(); i++) {
+            var when = routes.branches().get(i).when();
+            if (when == null) continue;
+            String conditionPath = routes.path(path, i) + ".when";
+            if (!hasTarget && when.referencesTarget()) {
+                out.add(new Diagnostic(Diagnostic.Severity.ERROR, skillId, conditionPath,
+                        "This event has no entity target; target conditions are only available on on_entity_hit"));
+            }
+            if (when.referencesOverkillAmount()) {
+                out.add(new Diagnostic(Diagnostic.Severity.ERROR, skillId, conditionPath,
+                        "overkill_amount is only available in an ON_OVERKILL hook"));
+            }
+        }
+    }
+
+    private static void enqueueTransition(StageTransitions.Routes routes, Map<String, Integer> stageIndices,
+                                          Set<Integer> visited, ArrayDeque<Integer> queue) {
+        for (var branch : routes.branches()) enqueueTransition(branch.target(), stageIndices, visited, queue);
     }
 
     private static void enqueueTransition(

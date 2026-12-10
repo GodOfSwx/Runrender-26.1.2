@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import dev.runrender.engine.expr.ExprValue;
 import dev.runrender.engine.model.CastOriginSpec;
 import dev.runrender.engine.model.CastPhaseSpec;
+import dev.runrender.engine.model.CasterEchoSpec;
 import dev.runrender.engine.model.ComboChainSpec;
 import dev.runrender.engine.model.ConditionSpec;
 import dev.runrender.engine.model.DamageImmunity;
@@ -40,7 +41,7 @@ public final class SkillJsonReader {
             "interrupt_damage", "max_charges", "charge", "stage", "stages", "mobility", "vfx",
             "allow_lock_on", "damage_immunity", "target_filter", "on_cast_statuses",
             "on_hit_statuses", "detonate_marks", "recast", "hit_triggers", "cast_origin",
-            "displacements", "combo_chain", "sustain", "cast_phase", "passive_ids"
+            "displacements", "combo_chain", "sustain", "cast_phase", "passive_ids", "caster_echo"
     );
 
     private SkillJsonReader() {}
@@ -203,6 +204,25 @@ public final class SkillJsonReader {
         } catch (RuntimeException ex) {
             sink.error("$.cast_phase", ex.getMessage());
         }
+        CasterEchoSpec casterEcho = null;
+        if (root.has("caster_echo")) {
+            try {
+                JsonObject e = obj(root, "caster_echo");
+                onlyKeysIn(e, Set.of("mode", "duration_ticks", "interval_ticks", "max_actions", "amount", "range"), "caster_echo");
+                casterEcho = new CasterEchoSpec(
+                        CasterEchoSpec.Mode.valueOf(str(e, "mode").toUpperCase(Locale.ROOT)),
+                        e.has("duration_ticks") ? number(e, "duration_ticks").getAsBigDecimal().intValueExact() : 80,
+                        e.has("interval_ticks") ? number(e, "interval_ticks").getAsBigDecimal().intValueExact() : 12,
+                        e.has("max_actions") ? number(e, "max_actions").getAsBigDecimal().intValueExact() : 3,
+                        e.has("amount") ? number(e, "amount").getAsDouble() : 2.0,
+                        e.has("range") ? number(e, "range").getAsDouble() : 6.0);
+                if (casterEcho.mode() == CasterEchoSpec.Mode.SUPPORT_HEAL && !targetFilter.allowsSelf()) {
+                    sink.error("$.caster_echo.mode", "SUPPORT_HEAL requires SELF_ONLY or ALLY_AND_SELF target_filter");
+                }
+            } catch (RuntimeException ex) {
+                sink.error("$.caster_echo", ex.getMessage());
+            }
+        }
         List<String> passiveIds = safeOptStrList(sink, root, "passive_ids", "$.passive_ids");
 
         if (stages.isEmpty()) {
@@ -216,8 +236,11 @@ public final class SkillJsonReader {
                     charge, stages, mobility, vfx,
                     allowLockOn, immunity, targetFilter,
                     statuses, recast, hitTriggers, castOrigin, displacements,
-                    comboChain, sustain, castPhase, cooldownExpr, energyCostExpr, passiveIds
+                    comboChain, sustain, castPhase, cooldownExpr, energyCostExpr, passiveIds, casterEcho
             );
+        } catch (SkillSpec.UnknownTransitionStage ex) {
+            sink.error(ex.jsonPath(singleStageSyntax), ex.getMessage());
+            return null;
         } catch (RuntimeException ex) {
             sink.error("$", ex.getMessage());
             return null;

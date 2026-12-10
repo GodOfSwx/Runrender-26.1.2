@@ -228,7 +228,7 @@ final class StageMotionStepper {
                             return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onKill(), true);
                         }
                     }
-                    return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onExpire(), false);
+                    return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().expireRoutes(), false);
                 }
                 boolean active = inst.envelope == null
                         || (inst.sustainSessionId > 0L && inst.spec.sustain().repeatIntervalTicks() == 0)
@@ -242,7 +242,7 @@ final class StageMotionStepper {
             }
             case SkillMotionSpec.WallFrame ignored -> {
                 if (now >= inst.endTick) {
-                    return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onExpire(), false);
+                    return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().expireRoutes(), false);
                 }
                 boolean active = inst.envelope == null
                         || (inst.sustainSessionId > 0L && inst.spec.sustain().repeatIntervalTicks() == 0)
@@ -273,7 +273,7 @@ final class StageMotionStepper {
                     return false;
                 }
                 if (inst.cadence != null && inst.cadence.isExpired(now)) {
-                    return StageRunner.handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().onExpire(), true);
+                    return StageRunner.handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().expireRoutes(), true);
                 }
                 Vec3 eyes = sp.getEyePosition();
                 LivingEntity target = TargetLockService.resolveLockedTargetForCast(st, sp, inst.spec, eyes);
@@ -353,7 +353,7 @@ final class StageMotionStepper {
                 }
                 if (now >= inst.endTick) {
                     WorldVfxCues.stopDynamicTether(inst.level, inst.activeId, tc.x, tc.y, tc.z);
-                    return StageRunner.handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().onExpire(), false);
+                    return StageRunner.handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().expireRoutes(), false);
                 }
                 Vec3 aimToCenter = dist > 1.0e-5 ? tc.subtract(eyes).scale(1.0 / dist) : sp.getLookAngle();
                 CastOriginSpec originSpec = inst.spec.resolvedCastOrigin();
@@ -385,7 +385,7 @@ final class StageMotionStepper {
                             return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onKill(), true);
                         }
                     }
-                    return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onExpire(), false);
+                    return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().expireRoutes(), false);
                 }
                 if (!inst.orbitAnchorLost && orbit.anchor() != SkillMotionSpec.Orbit.AnchorMode.FIXED_POINT) {
                     Entity anchor = orbit.anchor() == SkillMotionSpec.Orbit.AnchorMode.CASTER
@@ -478,12 +478,15 @@ final class StageMotionStepper {
             return false;
         }
 
-        StageTransitions.Target next = switch (outcome) {
-            case BLOCK_HIT -> tr.onBlockHit();
-            case ENTITY_HIT -> tr.onEntityHit();
-            case EXPIRED -> tr.onExpire();
-            default -> StageTransitions.Target.NONE;
+        LivingEntity hit = outcome == BallisticMotionMath.Outcome.ENTITY_HIT
+                && inst.level.getEntity(targetEntityId) instanceof LivingEntity living ? living : null;
+        StageTransitions.Routes routes = switch (outcome) {
+            case BLOCK_HIT -> tr.blockHitRoutes();
+            case ENTITY_HIT -> tr.entityHitRoutes();
+            case EXPIRED -> tr.expireRoutes();
+            default -> StageTransitions.Routes.NONE;
         };
+        StageTransitions.Target next = StageRunner.selectTransition(st, inst, caster, routes, hit, now);
 
         boolean shouldExplode = outcome == BallisticMotionMath.Outcome.BLOCK_HIT
                 || outcome == BallisticMotionMath.Outcome.ENTITY_HIT
@@ -511,6 +514,7 @@ final class StageMotionStepper {
             return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, tr.onKill(), true);
         }
         if (next.isPresent()) {
+            if (hit != null) inst.stepTriggerTargetUuid = hit.getUUID(); // Not an adjacent splash victim.
             return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, next, true);
         }
         if (!shouldExplode && !(stage.motion() instanceof SkillMotionSpec.TerrainFollow)) {

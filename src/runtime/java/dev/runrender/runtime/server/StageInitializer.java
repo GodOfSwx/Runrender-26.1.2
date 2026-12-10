@@ -123,8 +123,11 @@ final class StageInitializer {
                         VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().hitSignal(), hitPos, launchAim);
                         StageDetectorRunner.resolveImpact(st, level, inst.casterUuid, player, spec, stage,
                                 inst.chargeRatio, hitPos, launchAim, hit.isBlock ? -1 : hit.entityId, inst, StageRunner.LOGGER);
-                        if (StageRunner.trySwitchOnKill(st, inst, player, now)) return true;
-                        if (!initialCast) st.activeStages.remove(inst);
+                        inst.posX = hit.x; inst.posY = hit.y; inst.posZ = hit.z;
+                        var routes = hit.isBlock ? stage.transitions().blockHitRoutes() : stage.transitions().entityHitRoutes();
+                        LivingEntity struck = !hit.isBlock && level.getEntity(hit.entityId) instanceof LivingEntity e ? e : null;
+                        var next = StageRunner.selectTransition(st, inst, player, routes, struck, now);
+                        StageRunner.finishLaunchContact(st, inst, player, next, struck, now);
                         return true;
                     }
                     VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().releaseSignal(), desiredOrigin, launchAim);
@@ -208,7 +211,8 @@ final class StageInitializer {
                             inst.posX = hitPos.x; inst.posY = hitPos.y; inst.posZ = hitPos.z;
                             StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, player, now, true, StageRunner.LOGGER);
                             if (inst.vfxInstanceId > 0L) VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().hitSignal(), hitPos, hAim);
-                            if (!initialCast) st.activeStages.remove(inst);
+                            var next = StageRunner.selectTransition(st, inst, player, stage.transitions().blockHitRoutes(), null, now);
+                            StageRunner.finishLaunchContact(st, inst, player, next, null, now);
                             return true;
                         }
                         curX = st.terrainSweepScratch.x;
@@ -509,7 +513,7 @@ final class StageInitializer {
             }
         }
 
-        if (player != null && inst.spec.recast().enabled()) {
+        if (player != null && !inst.context.cloneDescendant() && inst.spec.recast().enabled()) {
             RecastSpec r = inst.spec.recast();
             boolean eligibleStage = stage.transitions().onRecast().isPresent()
                     || !stage.effects().recastDamageExpr().isConstant()
