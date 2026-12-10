@@ -196,7 +196,7 @@ final class Batch3RuntimeTest {
     }
 
     @Test
-    void gpuMeshCachePacksExact144ByteStd140ParamsWithoutStd140Builder() {
+    void gpuMeshCachePreservesLegacyStd140OffsetsAndZeroesDissolveSlots() {
         var draw = new VfxGeometry.GpuMeshDraw();
         draw.relX = 1.5f;
         draw.relY = 2.5f;
@@ -211,17 +211,20 @@ final class Batch3RuntimeTest {
 
         java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocateDirect(GpuMeshCache.MESH_PARAMS_UBO_SIZE).order(java.nio.ByteOrder.nativeOrder());
         GpuMeshCache.packMeshParamsForTest(draw, buf);
-        assertEquals(144, buf.position());
+        assertEquals(176, buf.position());
         // Column 3 of worldMat (translation) is at bytes 48..63
         assertEquals(1.5f, buf.getFloat(48), 1e-6f);
         assertEquals(2.5f, buf.getFloat(52), 1e-6f);
         assertEquals(-3.5f, buf.getFloat(56), 1e-6f);
         assertEquals(1.0f, buf.getFloat(60), 1e-6f);
-        // Trailing vec4(shading, rimStrength, additive, 0) is at bytes 128..143
+        // The original vec4(shading, rimStrength, additive, 0) stays at bytes 128..143.
         assertEquals(0.75f, buf.getFloat(128), 1e-6f);
         assertEquals(0.5f, buf.getFloat(132), 1e-6f);
         assertEquals(1.0f, buf.getFloat(136), 1e-6f);
         assertEquals(0.0f, buf.getFloat(140), 1e-6f);
+        for (int i = 144; i < 176; i += Float.BYTES) {
+            assertEquals(0.0f, buf.getFloat(i), 1e-6f);
+        }
     }
 
     @Test
