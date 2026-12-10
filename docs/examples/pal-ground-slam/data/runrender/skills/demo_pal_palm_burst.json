@@ -1,0 +1,23 @@
+{
+  "schema_version": 2,
+  "id": "runrender:demo_pal_palm_burst",
+  "display_name": "Song Chưởng (PAL Demo)",
+  "cooldown_ticks": 42,
+  "energy_cost": 13,
+  "interrupt_damage": 1,
+  "allow_lock_on": false,
+  "target_filter": { "mode": "HOSTILE_ONLY" },
+  "animation": {
+    "windup": "runrender:palm_prepare",
+    "active": "runrender:palm_release",
+    "cancel_on_interrupt": true
+  },
+  "cast_phase": { "windup_ticks": 7, "active_ticks": 1, "recovery_ticks": 7, "lock_cast": true },
+  "stage": {
+    "motion": { "mode": "CASTER_ATTACHED", "range": 4, "horizontal_only": true },
+    "detector": { "shape": "CONE_SWEEP", "half_angle_deg": 45, "vertical_tolerance": 1.6, "max_targets": 8 },
+    "cadence": { "mode": "DELAYED_CONTACT", "delay_ticks": 0 },
+    "effects": { "damage": 4, "knockback_strength": 0.65, "knockback_lift": 0.08 }
+  },
+  "vfx": { "asset": "runrender:sundial_tide_pulse", "tail_seconds": 0.3 }
+}

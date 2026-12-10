@@ -1,0 +1,27 @@
+{
+  "schema_version": 2,
+  "id": "runrender:demo_pal_javelin",
+  "display_name": "Ném Lao (PAL Demo)",
+  "cooldown_ticks": 42,
+  "energy_cost": 12,
+  "interrupt_damage": 1,
+  "target_filter": { "mode": "HOSTILE_ONLY" },
+  "animation": {
+    "windup": "runrender:javelin_prepare",
+    "active": "runrender:javelin_release",
+    "cancel_on_interrupt": true
+  },
+  "cast_phase": { "windup_ticks": 8, "active_ticks": 1, "recovery_ticks": 8, "lock_cast": true },
+  "cast_origin": {
+    "base": "EYES", "right_offset": 0.33, "up_offset": -0.18, "forward_offset": 0.72, "mirror_main_arm": false
+  },
+  "stage": {
+    "motion": {
+      "mode": "STRAIGHT", "speed_per_tick": 0.75, "max_range": 18, "hit_radius": 0.3
+    },
+    "detector": { "shape": "POINT_SPHERE", "radius": 0.8 },
+    "cadence": { "mode": "INSTANT_CONTACT" },
+    "effects": { "damage": 6, "direct_hit_bonus": 1, "knockback_strength": 0.3 }
+  },
+  "vfx": { "asset": "runrender:astra_prism_ricochet", "release_signal": "release", "hit_signal": "hit", "tail_seconds": 0.6 }
+}
