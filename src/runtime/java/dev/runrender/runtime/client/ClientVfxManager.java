@@ -77,6 +77,7 @@ public final class ClientVfxManager {
     private static final Map<Integer, VfxPlayback> LOCAL = new LinkedHashMap<>();
     private static VfxPlayback[] activeScratch = new VfxPlayback[16];
     private static final Map<Identifier, Map<String, Double>> workbenchParams = new HashMap<>();
+    private static final WorkbenchParamPresets<Identifier> PRESETS = new WorkbenchParamPresets<>();
     private static ClientLevel activeWorld;
     private static ClientLevel markerWorld;
     private static WorkbenchAnchor lastFixedMarkerAnchor;
@@ -307,8 +308,9 @@ public final class ClientVfxManager {
         return overrides;
     }
 
-    static double workbenchParamValue(Identifier asset, SkillDefinition.ParamSpec spec) {
-        return spec.clamp(workbenchParams.getOrDefault(asset, Map.of()).getOrDefault(spec.name(), spec.defaultValue()));
+    static double workbenchParamValue(Identifier asset, SkillDefinition definition, SkillDefinition.ParamSpec spec) {
+        return spec.clamp(workbenchParams.getOrDefault(asset, Map.of()).getOrDefault(spec.name(),
+                WorkbenchParamPresets.baseValue(definition, spec)));
     }
 
     static VfxPlayback localPreview(long id) {
@@ -320,21 +322,48 @@ public final class ClientVfxManager {
         var spec = definition.params().get(name);
         if (spec == null || !Double.isFinite(value) || value < spec.min() || value > spec.max()) return false;
         var overrides = previewOverrides(asset, definition);
-        if (value == spec.defaultValue()) overrides.remove(name);
+        if (value == WorkbenchParamPresets.baseValue(definition, spec)) overrides.remove(name);
         else overrides.put(name, value);
+        return applyOverrides(asset, definition, current, overrides, false);
+    }
+
+    static void saveWorkbenchPreset(Identifier asset, SkillDefinition definition, WorkbenchParamPresets.Slot slot) {
+        PRESETS.save(asset, slot, definition, workbenchParams.getOrDefault(asset, Map.of()));
+    }
+
+    static boolean hasWorkbenchPreset(Identifier asset, WorkbenchParamPresets.Slot slot) {
+        return PRESETS.has(asset, slot);
+    }
+
+    static boolean applyWorkbenchPreset(Identifier asset, SkillDefinition definition, VfxPlayback current,
+                                        WorkbenchParamPresets.Slot slot) {
+        var overrides = PRESETS.overrides(asset, slot, definition);
+        return overrides != null && applyOverrides(asset, definition, current, overrides, true);
+    }
+
+    private static boolean applyOverrides(Identifier asset, SkillDefinition definition, VfxPlayback current,
+                                          Map<String, Double> overrides, boolean preserveCursor) {
         if (current != null && (!asset.equals(current.asset())
-                || !replacePreview(current, definition.withBoundParameters(overrides)))) return false;
+                || !replacePreview(current, definition.withBoundParameters(overrides), preserveCursor))) return false;
         if (overrides.isEmpty()) workbenchParams.remove(asset);
         else workbenchParams.put(asset, overrides);
         return true;
     }
 
     private static boolean replacePreview(VfxPlayback current, SkillDefinition edited) {
+        return replacePreview(current, edited, false);
+    }
+
+    private static boolean replacePreview(VfxPlayback current, SkillDefinition edited, boolean preserveCursor) {
         int id = Math.toIntExact(current.id());
         if (LOCAL.get(id) != current) return false;
         try {
             var updated = current.reloadedPreview(edited);
             if (updated == null) return false;
+            if (preserveCursor && Math.abs(current.phaseTime() - updated.phaseTime()) > 1.0e-6) {
+                updated.stop();
+                return false;
+            }
             LOCAL.put(id, updated);
             current.stop();
             return true;
@@ -635,6 +664,7 @@ public final class ClientVfxManager {
         clearAll();
         SYNCED_BUDGET.nextTick();
         workbenchParams.clear();
+        PRESETS.clear();
         DistortionPipeline.clear();
         ObjMeshCache.clear();
         VfxPerfMonitor.releaseGpuResources();

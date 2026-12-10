@@ -242,7 +242,7 @@ final class CoreNextZeroAllocationTest {
         VolumeSlicer slicer = new VolumeSlicer();
         VolumeSlicer.QuadOutput quadOut = new VolumeSlicer.QuadOutput(2048);
 
-        // Warmup JIT and steady-state pools thoroughly across multiple full [0..16s] cycles
+        // Warm up steady-state pools across multiple full [0..16s] cycles.
         session.setLoopIsolatedPhase(false);
         for (int round = 0; round < 5; round++) {
             session.start();

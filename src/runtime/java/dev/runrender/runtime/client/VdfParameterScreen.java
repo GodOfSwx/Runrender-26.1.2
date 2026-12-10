@@ -24,8 +24,8 @@ final class VdfParameterScreen extends Screen {
     private int index;
     private VdfWorkbenchLayout layout;
     private EditBox value;
-    private Button apply, reset;
-    private String error;
+    private Button apply, reset, saveA, saveB, loadA, loadB;
+    private String error, notice;
 
     VdfParameterScreen(VdfWorkbenchScreen workbench, Identifier asset, SkillDefinition definition, VfxPlayback preview) {
         super(Component.literal("Tham số VDF"));
@@ -49,8 +49,13 @@ final class VdfParameterScreen extends Screen {
         value.setMaxLength(48);
         apply = button("Áp dụng", x + w - 53, y + 49, 53, this::applyValue);
         reset = button("Mặc định", x, y + 92, 58, () -> commit(parameters.get(index).defaultValue()));
+        int half = (w - 4) / 2;
+        saveA = presetButton("Lưu A", x, y + 115, half, WorkbenchParamPresets.Slot.A, true);
+        saveB = presetButton("Lưu B", x + half + 4, y + 115, w - half - 4, WorkbenchParamPresets.Slot.B, true);
+        loadA = presetButton("Dùng A", x, y + 136, half, WorkbenchParamPresets.Slot.A, false);
+        loadB = presetButton("Dùng B", x + half + 4, y + 136, w - half - 4, WorkbenchParamPresets.Slot.B, false);
         value.setResponder(ignored -> {
-            error = null;
+            error = notice = null;
             updateButtons();
         });
         select(index);
@@ -61,12 +66,43 @@ final class VdfParameterScreen extends Screen {
                 .bounds(x, y, width, 18).build());
     }
 
+    private Button presetButton(String label, int x, int y, int w, WorkbenchParamPresets.Slot slot, boolean save) {
+        var b = button(label, x, y, w, () -> {
+            var entry = VdfAssetCatalog.entry(asset);
+            if (entry == null || entry.definition() != definition) {
+                notice = null;
+                error = "VDF đã tải lại: mở lại Tham số";
+                return;
+            }
+            if (save) {
+                ClientVfxManager.saveWorkbenchPreset(asset, definition, slot);
+                error = null;
+                notice = "Đã lưu bộ " + slot + " cho VDF này";
+                updateButtons();
+            } else {
+                var current = ClientVfxManager.localPreview(previewId);
+                if ((previewId >= 0 && current == null)
+                        || !ClientVfxManager.applyWorkbenchPreset(asset, definition, current, slot)) {
+                    notice = null;
+                    error = "Bộ " + slot + " không khớp VDF hoặc pha hiện tại";
+                    return;
+                }
+                select(index);
+                notice = "Đang dùng bộ " + slot;
+            }
+        });
+        b.setTooltip(Tooltip.create(Component.literal(save
+                ? "Lưu toàn bộ tham số đã áp dụng. Lưu lại sẽ ghi đè ô này."
+                : "Dùng tham số đã lưu tại pha và thời điểm hiện tại.")));
+        return b;
+    }
+
     private void select(int next) {
         index = Math.floorMod(next, parameters.size());
         var spec = parameters.get(index);
         value.setTooltip(Tooltip.create(Component.literal(spec.name())));
-        value.setValue(Double.toString(ClientVfxManager.workbenchParamValue(asset, spec)));
-        error = null;
+        value.setValue(Double.toString(ClientVfxManager.workbenchParamValue(asset, definition, spec)));
+        error = notice = null;
         updateButtons();
     }
 
@@ -82,9 +118,14 @@ final class VdfParameterScreen extends Screen {
         var spec = parameters.get(index);
         double entered = enteredValue();
         boolean valid = Double.isFinite(entered) && entered >= spec.min() && entered <= spec.max();
-        double current = ClientVfxManager.workbenchParamValue(asset, spec);
+        double current = ClientVfxManager.workbenchParamValue(asset, definition, spec);
         apply.active = valid && entered != current;
         reset.active = current != spec.defaultValue() || entered != spec.defaultValue();
+        // Never replace an uncommitted edit by switching presets.
+        boolean clean = valid && entered == current;
+        saveA.active = saveB.active = clean;
+        loadA.active = clean && ClientVfxManager.hasWorkbenchPreset(asset, WorkbenchParamPresets.Slot.A);
+        loadB.active = clean && ClientVfxManager.hasWorkbenchPreset(asset, WorkbenchParamPresets.Slot.B);
         value.setTextColor(valid ? 0xFFE6F1FF : 0xFFFF9F9F);
     }
 
@@ -108,12 +149,13 @@ final class VdfParameterScreen extends Screen {
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
         int x = layout.vdfX(), y = layout.vdfY(), w = layout.vdfWidth();
         var spec = parameters.get(index);
-        g.fill(x, y, x + w, y + 117, 0xF0111B29);
+        g.fill(x, y, x + w, y + 161, 0xF0111B29);
         g.fill(x, y, x + w, y + 23, 0xEE1F2E44);
         g.text(font, getTitle(), x + 8, y + 8, 0xFFECF4FF);
         g.centeredText(font, font.plainSubstrByWidth(spec.name(), w - 66), x + w / 2, y + 30, 0xFFECF4FF);
         String range = "Từ " + spec.min() + " đến " + spec.max();
-        g.text(font, font.plainSubstrByWidth(error == null ? range : error, w - 16),
+        String status = error != null ? error : notice != null ? notice : range;
+        g.text(font, font.plainSubstrByWidth(status, w - 16),
                 x + 8, y + 75, error == null ? 0xFFB0C2D5 : 0xFFFF9F9F);
         super.extractRenderState(g, mouseX, mouseY, partialTick);
     }

@@ -1,9 +1,11 @@
 package dev.runrender.runtime.client;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.logging.LogUtils;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.runrender.engine.rules.SkillWheelMath;
 import dev.runrender.engine.rules.ThreeBeatEnvelope;
+import dev.runrender.runtime.client.WheelFavorites.Slot;
 import dev.runrender.runtime.network.EnginePayloads;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
@@ -15,10 +17,13 @@ import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.state.gui.GuiElementRenderState;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
+import net.neoforged.fml.loading.FMLPaths;
 import org.joml.Matrix3x2f;
 import org.joml.Matrix3x2fc;
 import org.lwjgl.glfw.GLFW;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 
@@ -28,6 +33,20 @@ import java.util.Locale;
 public final class SkillWheelScreen extends Screen {
     private static final double INNER_DEADZONE = 20.0;
     private static final long OPEN_ANIM_MS = 110L;
+
+    private static final int TAB_HALF_WIDTH = 80;
+    private static final int TAB_HEIGHT = 15;
+    private static final org.slf4j.Logger LOGGER = LogUtils.getLogger();
+    private static WheelFavorites favorites;
+    private static boolean writable = true;
+
+    private boolean favoritesTab, firstInit = true, tabHeld, pinHeld;
+    private int allPage;
+    private String feedback;
+    private long feedbackUntil;
+    private List<EnginePayloads.SkillOption> lastCatalog;
+    private EnginePayloads.HudSync lastFallback;
+    private List<Slot<EnginePayloads.SkillOption>> slots = List.of();
 
     private final long openedAtMs;
     private boolean awaitingHoldRelease;
@@ -55,6 +74,19 @@ public final class SkillWheelScreen extends Screen {
     @Override
     protected void init() {
         super.init();
+        if (firstInit) {
+            firstInit = false;
+            if (favorites == null) {
+                try {
+                    favorites = WheelFavorites.read(favoritesFile());
+                } catch (IOException ex) {
+                    LOGGER.warn("Could not load skill wheel favorites; leaving file untouched", ex);
+                    favorites = WheelFavorites.EMPTY;
+                    writable = false;
+                }
+            }
+            favoritesTab = EngineClientState.catalog().stream().anyMatch(opt -> favorites.contains(opt.skillId()));
+        }
         if (!hasMousePos) {
             lastMouseX = this.width * 0.5;
             lastMouseY = this.height * 0.5;
@@ -77,35 +109,46 @@ public final class SkillWheelScreen extends Screen {
         this.lastMouseX = mx;
         this.lastMouseY = my;
         this.hasMousePos = true;
-        int hover = pointerSector(mx, my);
-        if (hover >= 0) {
-            this.scrollSelected = -1;
-        }
+        this.scrollSelected = -1;
     }
 
     @Override
     public boolean mouseScrolled(double mx, double my, double scrollX, double scrollY) {
-        List<EnginePayloads.SkillOption> options = resolveOptions();
+        List<Slot<EnginePayloads.SkillOption>> options = resolveOptions();
+        if (!favoritesTab && scrollY != 0.0 && tabAt(mx, my) == 0
+                && WheelFavorites.pageCount(EngineClientState.catalog().size()) > 1) {
+            changePage(scrollY > 0 ? -1 : 1);
+            return true;
+        }
         if (options.isEmpty() || scrollY == 0.0) {
             return super.mouseScrolled(mx, my, scrollX, scrollY);
         }
         int cur = activeSector(mx, my, options);
         if (cur < 0) cur = currentEquippedIndex(options);
         int dir = scrollY > 0.0 ? -1 : 1;
-        scrollSelected = Math.floorMod(Math.max(0, cur) + dir, options.size());
+        scrollSelected = cur < 0 ? (dir < 0 ? options.size() - 1 : 0) : Math.floorMod(cur + dir, options.size());
         return true;
     }
 
     @Override
     public boolean mouseClicked(MouseButtonEvent e, boolean doubled) {
-        List<EnginePayloads.SkillOption> options = resolveOptions();
+        List<Slot<EnginePayloads.SkillOption>> options = resolveOptions();
         if (e.button() == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+            int tab = tabAt(e.x(), e.y());
+            if (tab >= 0) {
+                switchTab(tab == 1);
+                return true;
+            }
             int chosen = activeSector(e.x(), e.y(), options);
             if (chosen >= 0) {
-                selectAndClose(options.get(chosen).skillId());
+                selectAndClose(options.get(chosen));
             } else {
                 onClose();
             }
+            return true;
+        }
+        if (e.button() == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+            togglePin(e.x(), e.y());
             return true;
         }
         if (e.button() == GLFW.GLFW_MOUSE_BUTTON_RIGHT) {
@@ -135,19 +178,33 @@ public final class SkillWheelScreen extends Screen {
             onClose();
             return true;
         }
-        List<EnginePayloads.SkillOption> options = resolveOptions();
+        if (key == GLFW.GLFW_KEY_TAB) {
+            if (!tabHeld) switchTab(!favoritesTab);
+            tabHeld = true;
+            return true;
+        }
+        if (key == GLFW.GLFW_KEY_F) {
+            if (!pinHeld) togglePin(lastMouseX, lastMouseY);
+            pinHeld = true;
+            return true;
+        }
+        if (!favoritesTab && (key == GLFW.GLFW_KEY_PAGE_UP || key == GLFW.GLFW_KEY_PAGE_DOWN)) {
+            changePage(key == GLFW.GLFW_KEY_PAGE_UP ? -1 : 1);
+            return true;
+        }
+        List<Slot<EnginePayloads.SkillOption>> options = resolveOptions();
         if (!options.isEmpty()) {
             if (key >= GLFW.GLFW_KEY_1 && key <= GLFW.GLFW_KEY_9) {
                 int slot = key - GLFW.GLFW_KEY_1;
                 if (slot < options.size()) {
-                    selectAndClose(options.get(slot).skillId());
+                    selectAndClose(options.get(slot));
                     return true;
                 }
             }
             if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
                 int chosen = activeSector(lastMouseX, lastMouseY, options);
                 if (chosen >= 0) {
-                    selectAndClose(options.get(chosen).skillId());
+                    selectAndClose(options.get(chosen));
                     return true;
                 }
             }
@@ -156,7 +213,7 @@ public final class SkillWheelScreen extends Screen {
                 int cur = activeSector(lastMouseX, lastMouseY, options);
                 if (cur < 0) cur = currentEquippedIndex(options);
                 int delta = (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_UP) ? -1 : 1;
-                scrollSelected = Math.floorMod(Math.max(0, cur) + delta, options.size());
+                scrollSelected = cur < 0 ? (delta < 0 ? options.size() - 1 : 0) : Math.floorMod(cur + delta, options.size());
                 return true;
             }
         }
@@ -165,6 +222,8 @@ public final class SkillWheelScreen extends Screen {
 
     @Override
     public boolean keyReleased(KeyEvent e) {
+        if (e.key() == GLFW.GLFW_KEY_TAB) tabHeld = false;
+        if (e.key() == GLFW.GLFW_KEY_F) pinHeld = false;
         if (awaitingHoldRelease && EngineClientInput.CYCLE_SKILL_KEY.matches(e)) {
             handleWheelKeyRelease();
             return true;
@@ -174,54 +233,116 @@ public final class SkillWheelScreen extends Screen {
 
     private void handleWheelKeyRelease() {
         awaitingHoldRelease = false;
-        List<EnginePayloads.SkillOption> options = resolveOptions();
+        List<Slot<EnginePayloads.SkillOption>> options = resolveOptions();
         int chosen = activeSector(lastMouseX, lastMouseY, options);
         long heldMs = Math.max(0L, System.currentTimeMillis() - openedAtMs);
         if (SkillWheelMath.shouldCloseOnKeyRelease(heldMs, SkillWheelMath.DEFAULT_HOLD_THRESHOLD_MS, chosen)) {
             if (chosen >= 0 && chosen < options.size()) {
-                selectAndClose(options.get(chosen).skillId());
+                selectAndClose(options.get(chosen));
             } else {
                 onClose();
             }
         }
     }
 
-    private void selectAndClose(String skillId) {
-        if (skillId != null && !skillId.isBlank() && minecraft != null && minecraft.getConnection() != null) {
-            ClientPacketDistributor.sendToServer(new EnginePayloads.SelectSkill(skillId));
+    private static Path favoritesFile() {
+        return FMLPaths.CONFIGDIR.get().resolve("runrender-wheel-favorites.txt");
+    }
+
+    private void invalidateOptions() {
+        lastCatalog = null;
+        scrollSelected = -1;
+    }
+
+    private void changePage(int dir) {
+        allPage = Math.floorMod(allPage + dir, WheelFavorites.pageCount(EngineClientState.catalog().size()));
+        invalidateOptions();
+        awaitingHoldRelease = false;
+    }
+
+    private void switchTab(boolean showFavorites) {
+        favoritesTab = showFavorites;
+        awaitingHoldRelease = false; // Changing/curating the wheel must not equip something on key release.
+        feedback = null;
+        invalidateOptions();
+    }
+
+    private void note(String key) {
+        feedback = "screen.runrender.skill_wheel." + key;
+        feedbackUntil = System.currentTimeMillis() + 2000L;
+    }
+
+    private void togglePin(double mx, double my) {
+        awaitingHoldRelease = false;
+        var options = resolveOptions();
+        int i = activeSector(mx, my, options);
+        if (i < 0) return;
+        var selected = options.get(i);
+        if (!writable) { note("save_failed"); return; }
+        boolean wasPinned = favorites.contains(selected.id());
+        WheelFavorites next = favorites.toggle(selected.id());
+        if (next == favorites) { note(favorites.size() == WheelFavorites.LIMIT ? "full" : "invalid"); return; }
+        try {
+            next.write(favoritesFile());
+            favorites = next;
+            invalidateOptions();
+            note(wasPinned ? "unpinned" : "pinned");
+        } catch (IOException ex) {
+            LOGGER.warn("Could not save skill wheel favorites", ex);
+            note("save_failed");
+        }
+    }
+
+    private void selectAndClose(Slot<EnginePayloads.SkillOption> slot) {
+        if (!slot.available()) { note("unavailable"); return; }
+        if (minecraft != null && minecraft.getConnection() != null) {
+            ClientPacketDistributor.sendToServer(new EnginePayloads.SelectSkill(slot.id()));
         }
         onClose();
     }
 
-    private List<EnginePayloads.SkillOption> resolveOptions() {
+    private List<Slot<EnginePayloads.SkillOption>> resolveOptions() {
         List<EnginePayloads.SkillOption> catalog = EngineClientState.catalog();
-        if (!catalog.isEmpty()) return catalog;
-        var hud = EngineClientState.current();
-        if (!hud.activeSkillId().isEmpty()) {
-            return List.of(new EnginePayloads.SkillOption(
-                    hud.activeSkillId(), hud.displayName(), 0.0, hud.cooldownTotalTicks(), hud.maxCharges()));
+        var hud = catalog.isEmpty() && !favoritesTab ? EngineClientState.current() : null;
+        if (catalog == lastCatalog && hud == lastFallback) return slots;
+        lastCatalog = catalog;
+        lastFallback = hud;
+        if (favoritesTab) {
+            slots = favorites.slots(catalog, EnginePayloads.SkillOption::skillId);
+        } else {
+            if (hud != null && !hud.activeSkillId().isEmpty()) {
+                catalog = List.of(new EnginePayloads.SkillOption(
+                        hud.activeSkillId(), hud.displayName(), 0.0, hud.cooldownTotalTicks(), hud.maxCharges()));
+            }
+            allPage = Math.min(allPage, WheelFavorites.pageCount(catalog.size()) - 1);
+            slots = WheelFavorites.page(catalog, EnginePayloads.SkillOption::skillId, allPage);
         }
-        return List.of();
+        return slots;
     }
 
-    private int pointerSector(double mx, double my) {
-        List<EnginePayloads.SkillOption> options = resolveOptions();
-        return SkillWheelMath.sectorIndex(mx - this.width * 0.5, my - this.height * 0.5, options.size(), INNER_DEADZONE);
+    private int tabY() {
+        return Math.max(2, (int) (height * 0.5 - Math.clamp(Math.min(width, height) * 0.34, 86.0, 134.0) - 25));
     }
 
-    private int activeSector(double mx, double my, List<EnginePayloads.SkillOption> options) {
-        int pointer = SkillWheelMath.sectorIndex(
+    private int tabAt(double mx, double my) {
+        int cx = width / 2;
+        if (my < tabY() || my >= tabY() + TAB_HEIGHT || mx < cx - TAB_HALF_WIDTH || mx >= cx + TAB_HALF_WIDTH) return -1;
+        return mx < cx ? 0 : 1;
+    }
+
+    private int activeSector(double mx, double my, List<Slot<EnginePayloads.SkillOption>> options) {
+        if (scrollSelected >= 0 && scrollSelected < options.size()) return scrollSelected;
+        if (tabAt(mx, my) >= 0) return -1;
+        return SkillWheelMath.sectorIndex(
                 mx - this.width * 0.5, my - this.height * 0.5, options.size(), INNER_DEADZONE);
-        if (pointer >= 0) return pointer;
-        return scrollSelected >= 0 && scrollSelected < options.size() ? scrollSelected : -1;
     }
 
-    private static int currentEquippedIndex(List<EnginePayloads.SkillOption> options) {
+    private static int currentEquippedIndex(List<Slot<EnginePayloads.SkillOption>> options) {
         String activeId = EngineClientState.current().activeSkillId();
         for (int i = 0; i < options.size(); i++) {
-            if (options.get(i).skillId().equals(activeId)) return i;
+            if (options.get(i).available() && options.get(i).id().equals(activeId)) return i;
         }
-        return 0;
+        return -1;
     }
 
     @Override
@@ -230,7 +351,7 @@ public final class SkillWheelScreen extends Screen {
         this.lastMouseY = mouseY;
         this.hasMousePos = true;
 
-        List<EnginePayloads.SkillOption> options = resolveOptions();
+        List<Slot<EnginePayloads.SkillOption>> options = resolveOptions();
         double anim = Math.clamp((System.currentTimeMillis() - openedAtMs) / (double) OPEN_ANIM_MS, 0.0, 1.0);
         double ease = 1.0 - Math.pow(1.0 - anim, 3.0);
 
@@ -251,8 +372,20 @@ public final class SkillWheelScreen extends Screen {
 
         super.extractRenderState(g, mouseX, mouseY, partialTick);
 
+        int tabColor = 0xFF8BE8FF, idleColor = 0xFF90A3B7;
+        int pages = WheelFavorites.pageCount(EngineClientState.catalog().size());
+        Component all = pages > 1 ? Component.translatable("screen.runrender.skill_wheel.all_pages", allPage + 1, pages)
+                : Component.translatable("screen.runrender.skill_wheel.all");
+        g.centeredText(this.font, all, (int) cx - TAB_HALF_WIDTH/2, tabY() + 3, favoritesTab ? idleColor : tabColor);
+        g.centeredText(this.font, Component.translatable("screen.runrender.skill_wheel.favorites", favorites.size(), WheelFavorites.LIMIT),
+                (int) cx + TAB_HALF_WIDTH/2, tabY() + 3, favoritesTab ? tabColor : idleColor);
+        int controlsY = Math.min(height - 10, (int) (cy + outerR + 23));
+        Component controls = feedback != null && System.currentTimeMillis() < feedbackUntil ? Component.translatable(feedback)
+                : Component.translatable(!favoritesTab && pages > 1 ? "screen.runrender.skill_wheel.manage_pages" : "screen.runrender.skill_wheel.manage");
+        g.centeredText(this.font, controls, (int) cx, controlsY, 0xFFE4C585);
+
         if (options.isEmpty()) {
-            g.centeredText(this.font, Component.translatable("screen.runrender.skill_wheel.empty"),
+            g.centeredText(this.font, Component.translatable(favoritesTab ? "screen.runrender.skill_wheel.empty_pins" : "screen.runrender.skill_wheel.empty"),
                     (int) cx, (int) cy - 4, 0xFFB8CBE0);
             return;
         }
@@ -262,16 +395,17 @@ public final class SkillWheelScreen extends Screen {
         float labelR = (innerR + outerR) * 0.52f;
         int maxSliceW = (int) Math.max(44, Math.min(82, (n <= 4 ? 80 : 340.0 / n)));
         for (int i = 0; i < n; i++) {
-            EnginePayloads.SkillOption opt = options.get(i);
+            var slot = options.get(i);
+            EnginePayloads.SkillOption opt = slot.option();
             double ang = SkillWheelMath.sectorCenterAngleRad(i, n);
             float pop = (i == hovered) ? 3.5f : 0.0f;
             int sx = Math.round(cx + (float) Math.cos(ang) * (labelR + pop));
             int sy = Math.round(cy + (float) Math.sin(ang) * (labelR + pop));
-            String name = Component.translatable(opt.displayName()).getString();
+            String name = opt == null ? slot.id() : Component.translatable(opt.displayName()).getString();
             String fitted = this.font.plainSubstrByWidth(name, maxSliceW);
-            int textCol = i == hovered ? 0xFFFFFFFF : (i == equipped ? 0xFF9DF0FF : 0xFFD0DEEE);
+            int textCol = opt == null ? 0xFF83909F : i == hovered ? 0xFFFFFFFF : (i == equipped ? 0xFF9DF0FF : 0xFFD0DEEE);
             if (i < 9) {
-                String slotTag = Integer.toString(i + 1);
+                String slotTag = (favorites.contains(slot.id()) ? "★ " : "") + (i + 1);
                 g.centeredText(this.font, slotTag, sx, sy - 11, i == hovered ? 0xFF7BE8FF : 0xFF7C94AE);
                 g.centeredText(this.font, fitted, sx, sy - 1, textCol);
             } else {
@@ -281,13 +415,14 @@ public final class SkillWheelScreen extends Screen {
 
         // Draw center hub summary for hovered or currently equipped skill
         int inspectIdx = hovered >= 0 ? hovered : Math.clamp(equipped, 0, n - 1);
-        EnginePayloads.SkillOption focusOpt = options.get(inspectIdx);
-        String focusName = Component.translatable(focusOpt.displayName()).getString();
+        var focus = options.get(inspectIdx);
+        EnginePayloads.SkillOption focusOpt = focus.option();
+        String focusName = focusOpt == null ? focus.id() : Component.translatable(focusOpt.displayName()).getString();
         String fittedFocus = this.font.plainSubstrByWidth(focusName, Math.max(46, (int) (innerR * 1.85f)));
         g.centeredText(this.font, fittedFocus, (int) cx, (int) cy - 10,
                 hovered >= 0 ? 0xFFFFFFFF : 0xFF8BE8FF);
 
-        String stats = String.format(Locale.ROOT, "%.0f⚡ · %.1fs",
+        String stats = focusOpt == null ? Component.translatable("screen.runrender.skill_wheel.missing").getString() : String.format(Locale.ROOT, "%.0f⚡ · %.1fs",
                 focusOpt.energyCost(), focusOpt.cooldownTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND);
         g.centeredText(this.font, stats, (int) cx, (int) cy + 2, 0xFF9BC2DB);
 
@@ -295,7 +430,7 @@ public final class SkillWheelScreen extends Screen {
         Component hint = Component.translatable(
                 awaitingHoldRelease ? "screen.runrender.skill_wheel.hint_hold" : "screen.runrender.skill_wheel.hint_tap",
                 keyName);
-        g.centeredText(this.font, hint, (int) cx, (int) (cy + outerR + 14), 0xCCB6CCE2);
+        g.centeredText(this.font, hint, (int) cx, controlsY - 11, 0xCCB6CCE2);
     }
 
     private record WheelRenderState(
