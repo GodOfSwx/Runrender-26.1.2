@@ -1,0 +1,99 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:astra_aegis_counter",
+  "initial_phase": "recoil",
+  "materials": {
+    "return": {
+      "color": [1, 0.89, 0.57, {"curve": [[0, 0.81], [0.16, 1], [0.58, 0.86], [1, 0]]}],
+      "blend": "ALPHA"
+    },
+    "brass": {
+      "color": [1, 0.61, 0.2, {"curve": [[0, 0.1], [0.15, 0.93], [0.64, 0.49], [1, 0]]}],
+      "blend": "ADDITIVE"
+    }
+  },
+  "phases": {
+    "recoil": {
+      "duration": 0.56,
+      "elements": [
+        {
+          "id": "recoil_n",
+          "duration": 0.53,
+          "offset": [0, {"curve": [[0, 1.02], [0.2, 0.94], [0.57, 1.1], [1, 1.47]]}, 0],
+          "baseRotationDeg": [0, 0, 0],
+          "rotationDeg": [-5, {"curve": [[0, 0], [0.18, -5], [0.44, 8], [1, 32]]}, 0],
+          "scale": [
+            {"curve": [[0, 1], [0.18, 0.84], [0.44, 1.24], [1, 1.93]]},
+            {"curve": [[0, 1], [0.19, 0.91], [0.48, 0.87], [1, 0.4]]},
+            {"curve": [[0, 1], [0.18, 0.84], [0.44, 1.24], [1, 1.93]]}
+          ],
+          "material": "return",
+          "mesh": {"resource": "runrender:models/vfx/astra_aegis_plate.obj", "shading": 0.57, "rimStrength": 0.55}
+        },
+        {
+          "id": "recoil_e",
+          "duration": 0.53,
+          "offset": [0, {"curve": [[0, 1.02], [0.2, 0.94], [0.57, 1.1], [1, 1.47]]}, 0],
+          "baseRotationDeg": [0, 90, 0],
+          "rotationDeg": [-5, {"curve": [[0, 0], [0.18, -5], [0.44, 8], [1, 32]]}, 0],
+          "scale": [
+            {"curve": [[0, 1], [0.18, 0.84], [0.44, 1.24], [1, 1.93]]},
+            {"curve": [[0, 1], [0.19, 0.91], [0.48, 0.87], [1, 0.4]]},
+            {"curve": [[0, 1], [0.18, 0.84], [0.44, 1.24], [1, 1.93]]}
+          ],
+          "material": "return",
+          "mesh": {"resource": "runrender:models/vfx/astra_aegis_plate.obj", "shading": 0.57, "rimStrength": 0.55}
+        },
+        {
+          "id": "recoil_s",
+          "duration": 0.53,
+          "offset": [0, {"curve": [[0, 1.02], [0.2, 0.94], [0.57, 1.1], [1, 1.47]]}, 0],
+          "baseRotationDeg": [0, 180, 0],
+          "rotationDeg": [-5, {"curve": [[0, 0], [0.18, -5], [0.44, 8], [1, 32]]}, 0],
+          "scale": [
+            {"curve": [[0, 1], [0.18, 0.84], [0.44, 1.24], [1, 1.93]]},
+            {"curve": [[0, 1], [0.19, 0.91], [0.48, 0.87], [1, 0.4]]},
+            {"curve": [[0, 1], [0.18, 0.84], [0.44, 1.24], [1, 1.93]]}
+          ],
+          "material": "return",
+          "mesh": {"resource": "runrender:models/vfx/astra_aegis_plate.obj", "shading": 0.57, "rimStrength": 0.55}
+        },
+        {
+          "id": "recoil_w",
+          "duration": 0.53,
+          "offset": [0, {"curve": [[0, 1.02], [0.2, 0.94], [0.57, 1.1], [1, 1.47]]}, 0],
+          "baseRotationDeg": [0, 270, 0],
+          "rotationDeg": [-5, {"curve": [[0, 0], [0.18, -5], [0.44, 8], [1, 32]]}, 0],
+          "scale": [
+            {"curve": [[0, 1], [0.18, 0.84], [0.44, 1.24], [1, 1.93]]},
+            {"curve": [[0, 1], [0.19, 0.91], [0.48, 0.87], [1, 0.4]]},
+            {"curve": [[0, 1], [0.18, 0.84], [0.44, 1.24], [1, 1.93]]}
+          ],
+          "material": "return",
+          "mesh": {"resource": "runrender:models/vfx/astra_aegis_plate.obj", "shading": 0.57, "rimStrength": 0.55}
+        },
+        {
+          "id": "copper_wave",
+          "duration": 0.48,
+          "offset": [0, 0.82, 0],
+          "scale": [
+            {"curve": [[0, 0.88], [0.23, 1.42], [0.64, 2.34], [1, 2.8]]},
+            0.74,
+            {"curve": [[0, 0.88], [0.23, 1.42], [0.64, 2.34], [1, 2.8]]}
+          ],
+          "material": "brass",
+          "mesh": {
+            "shape": "TORUS",
+            "radius": 1,
+            "tubeRadius": 0.042,
+            "segments": 24,
+            "tubeSegments": 5,
+            "shading": 0.45,
+            "rimStrength": 0.65
+          },
+          "delay": 0.08
+        }
+      ]
+    }
+  }
+}

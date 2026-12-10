@@ -1,0 +1,13 @@
+{
+  "extends": "runrender:chrono_zone",
+  "id": "runrender:sundial_tide",
+  "display_name": "Nhật Quỹ Thủy Triều",
+  "stage": {
+    "effects": {
+      "pulse_vfx_asset": "runrender:sundial_tide_pulse"
+    }
+  },
+  "vfx": {
+    "asset": "runrender:sundial_tide"
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:sundial_tide",
+  "params": {
+    "radius": {"default": 4.5, "min": 0.5, "max": 24},
+    "diameter": {"default": 9, "min": 1, "max": 48}
+  },
+  "phases": {
+    "daylight": {
+      "duration": 3.9,
+      "transitions": [{"on": "SIGNAL", "signal": "recast", "to": "sunset"}],
+      "elements": [
+        {
+          "id": "hour_markers",
+          "duration": 3.9,
+          "offset": [0, 0.035, 0],
+          "rotation": [0, 0, 0],
+          "scale": [{"mul": [{"param": "radius"}, {"curve": [[0, 0.14], [0.077, 1], [0.846, 1], [1, 0.82]]}]}, {"curve": [[0, 0.05], [0.077, 1], [0.846, 1], [1, 0.04]]}, {"mul": [{"param": "radius"}, {"curve": [[0, 0.14], [0.077, 1], [0.846, 1], [1, 0.82]]}]}],
+          "material": {"color": [0.91, 0.47, 0.18, {"curve": [[0, 0.03], [0.077, 0.95], [0.846, 0.95], [1, 0]]}], "blend": "ALPHA"},
+          "mesh": {"resource": "runrender:models/vfx/sundial_hours.obj", "shading": 0.76, "rimStrength": 0.75}
+        },
+        {
+          "id": "gnomon",
+          "duration": 3.9,
+          "offset": [0, 0.1, 0],
+          "rotation": [0, {"mul": [{"time": "ELEMENT"}, 1.65]}, 0],
+          "scale": [{"mul": [{"param": "radius"}, 0.23]}, {"curve": [[0, 0.05], [0.077, 1.7], [0.846, 1.7], [1, 0.04]]}, {"mul": [{"mul": [{"param": "radius"}, {"curve": [[0, 0.14], [0.077, 1], [0.846, 1], [1, 0.82]]}]}, 0.95]}],
+          "material": {"color": [0.87, 0.54, 0.27, {"curve": [[0, 0.03], [0.077, 0.95], [0.846, 0.95], [1, 0]]}], "blend": "ALPHA"},
+          "mesh": {"resource": "runrender:models/vfx/sundial_gnomon.obj", "shading": 0.76, "rimStrength": 1.05}
+        },
+        {
+          "id": "spindle",
+          "duration": 3.9,
+          "offset": [0, {"curve": [[0, 0.16], [0.077, 1.8], [0.846, 1.8], [1, 0.14]]}, 0],
+          "rotation": [0, 0, 0.76],
+          "scale": [0.13, 0.19, 0.13],
+          "material": {"color": [0.33, 0.96, 0.88, {"curve": [[0, 0.03], [0.077, 0.95], [0.846, 0.95], [1, 0]]}], "blend": "ALPHA"},
+          "mesh": {"shape": "SPHERE", "facets": 8, "shading": 0.52, "rimStrength": 1.25}
+        },
+        {
+          "id": "dial_lip",
+          "duration": 3.9,
+          "offset": [0, 0.13, 0],
+          "rotation": [0, 0, 0],
+          "scale": [{"mul": [{"mul": [{"param": "radius"}, {"curve": [[0, 0.14], [0.077, 1], [0.846, 1], [1, 0.82]]}]}, 0.968]}, 1, {"mul": [{"mul": [{"param": "radius"}, {"curve": [[0, 0.14], [0.077, 1], [0.846, 1], [1, 0.82]]}]}, 0.968]}],
+          "material": {"color": [0.22, 0.75, 0.65, {"curve": [[0, 0], [0.077, 0.57], [0.846, 0.48], [1, 0]]}], "blend": "ADDITIVE"},
+          "mesh": {"shape": "TORUS", "radius": 1, "tubeRadius": 0.01, "segments": 32, "tubeSegments": 6, "shading": 0.38, "rimStrength": 0.75}
+        }
+      ]
+    },
+    "sunset": {
+      "duration": 0.65,
+      "elements": [
+        {
+          "id": "gather_hours",
+          "duration": 0.37,
+          "offset": [0, {"curve": [[0, 0.035], [1, 1.05]]}, 0],
+          "rotation": [0, {"mul": [{"time": "ELEMENT"}, 2.6]}, 0],
+          "scale": [{"mul": [{"param": "radius"}, {"curve": [[0, 1], [0.32, 0.89], [0.75, 0.17], [1, 0.025]]}]}, {"curve": [[0, 1], [0.6, 1.35], [1, 0.05]]}, {"mul": [{"param": "radius"}, {"curve": [[0, 1], [0.32, 0.89], [0.75, 0.17], [1, 0.025]]}]}],
+          "material": {"color": [0.98, 0.54, 0.2, {"curve": [[0, 0.9], [0.72, 1], [1, 0]]}], "blend": "ALPHA"},
+          "mesh": {"resource": "runrender:models/vfx/sundial_hours.obj", "shading": 0.76, "rimStrength": 0.75}
+        },
+        {
+          "id": "setting_sun",
+          "duration": 0.52,
+          "delay": 0.11,
+          "offset": [0, {"curve": [[0, 0.4], [0.33, 0.94], [0.68, 1.4], [1, 1.6]]}, 0],
+          "rotation": [1.12, {"mul": [{"time": "ELEMENT"}, -0.8]}, 0.18],
+          "scale": [{"curve": [[0, 0.035], [0.26, 0.19], [0.56, 0.66], [1, 0.86]]}, {"curve": [[0, 0.035], [0.26, 0.19], [0.56, 0.66], [1, 0.86]]}, {"curve": [[0, 0.035], [0.26, 0.19], [0.56, 0.66], [1, 0.86]]}],
+          "material": {"color": [1, 0.73, 0.32, {"curve": [[0, 0], [0.23, 1], [0.62, 0.8], [1, 0]]}], "blend": "ADDITIVE"},
+          "mesh": {"shape": "TORUS", "radius": 1, "tubeRadius": 0.046, "segments": 28, "tubeSegments": 6, "shading": 0.38, "rimStrength": 0.75}
+        }
+      ]
+    }
+  }
+}

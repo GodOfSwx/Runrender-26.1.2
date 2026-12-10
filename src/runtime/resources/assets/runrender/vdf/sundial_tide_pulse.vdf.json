@@ -1,0 +1,24 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:sundial_tide_pulse",
+  "params": {
+    "radius": {"default": 4.5, "min": 0.5, "max": 24},
+    "diameter": {"default": 9, "min": 1, "max": 48}
+  },
+  "phases": {
+    "sweep": {
+      "duration": 0.42,
+      "elements": [
+        {
+          "id": "inward_tide",
+          "duration": 0.42,
+          "offset": [0, {"curve": [[0, 0.14], [0.7, 0.23], [1, 0.39]]}, 0],
+          "rotation": [0, 0, 0],
+          "scale": [{"mul": [{"param": "diameter"}, {"curve": [[0, 0.485], [0.22, 0.44], [0.8, 0.13], [1, 0.025]]}]}, 1, {"mul": [{"param": "diameter"}, {"curve": [[0, 0.485], [0.22, 0.44], [0.8, 0.13], [1, 0.025]]}]}],
+          "material": {"color": [0.23, 0.97, 0.83, {"curve": [[0, 0], [0.13, 0.82], [0.7, 0.68], [1, 0]]}], "blend": "ADDITIVE"},
+          "mesh": {"shape": "TORUS", "radius": 1, "tubeRadius": 0.027, "segments": 32, "tubeSegments": 6, "shading": 0.38, "rimStrength": 0.75}
+        }
+      ]
+    }
+  }
+}

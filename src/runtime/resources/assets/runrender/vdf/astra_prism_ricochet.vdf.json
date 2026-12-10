@@ -1,0 +1,107 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:astra_prism_ricochet",
+  "initial_phase": "charge",
+  "params": {
+    "power": { "default": 1.0, "min": 0.8, "max": 1.35 }
+  },
+  "paths": {
+    "forward": { "kind": "LINEAR", "space": "LOCAL", "from": [0, 0, 0], "to": [0, 0, 20.8] }
+  },
+  "phases": {
+    "charge": {
+      "duration": 2.15,
+      "elements": [
+        {
+          "id": "amber_seed", "duration": 2.15,
+          "rotation": [0, 0, { "mul": [3.3, { "time": "ELEMENT" }] }],
+          "scale": [
+            { "curve": [[0, 0.16], [0.35, 1.16], [1, 1.0]] },
+            { "curve": [[0, 0.16], [0.35, 1.16], [1, 1.0]] },
+            { "curve": [[0, 0.16], [0.65, 1.0], [1, 1.0]] }
+          ],
+          "material": { "color": [1, 1, 1, 1], "blend": "ALPHA" },
+          "mesh": { "resource": "runrender:models/vfx/astra_prism_ricochet.obj", "shading": 0.63, "rimStrength": 0.44 }
+        },
+        {
+          "id": "winding_dial", "duration": 2.15,
+          "rotation": [1.16, { "mul": [-2.8, { "time": "ELEMENT" }] }, 0.25],
+          "scale": [
+            { "curve": [[0, 1.65], [0.60, 0.70], [1, 0.82]] }, 1,
+            { "curve": [[0, 1.65], [0.60, 0.70], [1, 0.82]] }
+          ],
+          "material": { "color": [0.42, 1.0, 0.76, 0.85], "blend": "ADDITIVE" },
+          "mesh": { "shape": "TORUS", "radius": 0.43, "tubeRadius": 0.021, "segments": 12, "tubeSegments": 4 }
+        }
+      ],
+      "transitions": [
+        { "on": "SIGNAL", "signal": "release", "to": "flight" },
+        { "on": "COMPLETE", "to": "flight", "anchor": "amber_seed" }
+      ]
+    },
+    "flight": {
+      "duration": 1.6,
+      "elements": [
+        {
+          "id": "spinning_seed", "duration": 1.6, "path": "forward",
+          "rotation": [0, 0, { "mul": [9.0, { "time": "ELEMENT" }] }],
+          "scale": [{"param": "power"}, {"param": "power"}, 1],
+          "material": { "color": [1.0, 1.0, 1.0, 1.0], "blend": "ALPHA" },
+          "mesh": { "resource": "runrender:models/vfx/astra_prism_ricochet.obj", "shading": 0.60, "rimStrength": 0.42 }
+        },
+        {
+          "id": "mint_filament", "duration": 1.6, "path": "forward",
+          "offset": [0, 0, -0.42],
+          "material": { "color": [0.55, 1.0, 0.75, 0.88], "blend": "ADDITIVE" },
+          "ribbon": {
+            "facing": "TUBE", "tubeSides": 5, "maxPoints": 20, "spacing": 0.10, "lifetime": 0.14,
+            "widthOverLife": [[0, 0.045], [0.55, 0.032], [1, 0.004]],
+            "colorOverLife": [[0, [0.84, 1, 0.68, 0.88]], [0.4, [0.41, 0.90, 0.63, 0.7]], [1, [0.26, 0.45, 0.67, 0]]]
+          }
+        }
+      ],
+      "transitions": [
+        { "on": "SIGNAL", "signal": "hit", "to": "bloom" },
+        { "on": "COMPLETE", "to": "bloom", "anchor": "spinning_seed" }
+      ]
+    },
+    "bloom": {
+      "duration": 0.66,
+      "elements": [
+        {
+          "id": "outer_seal", "duration": 0.44,
+          "rotation": [0.7, 0.44, -0.58],
+          "scale": [
+            { "curve": [[0, 0.13], [0.45, 1.06], [1, 1.35]] }, 1,
+            { "curve": [[0, 0.13], [0.45, 1.06], [1, 1.35]] }
+          ],
+          "material": { "color": [1.0, 0.66, 0.22, { "curve": [[0, 1], [0.38, 0.91], [1, 0]] }], "blend": "ADDITIVE" },
+          "mesh": { "shape": "TORUS", "radius": 0.60, "tubeRadius": 0.045, "segments": 12, "tubeSegments": 4 }
+        },
+        {
+          "id": "echo_seal", "duration": 0.55,
+          "rotation": [-0.65, -0.38, 1.13],
+          "scale": [
+            { "curve": [[0, 0.08], [0.23, 0.22], [0.70, 0.97], [1, 1.17]] }, 0.8,
+            { "curve": [[0, 0.08], [0.23, 0.22], [0.70, 0.97], [1, 1.17]] }
+          ],
+          "material": { "color": [0.62, 1, 0.80, { "curve": [[0, 0], [0.18, 0.87], [0.58, 0.6], [1, 0]] }], "blend": "ADDITIVE" },
+          "mesh": { "shape": "TORUS", "radius": 0.53, "tubeRadius": 0.033, "segments": 12, "tubeSegments": 4 }
+        },
+        {
+          "id": "amber_pollen", "duration": 0.66,
+          "material": { "color": [1.0, 0.60, 0.16, 0.94], "blend": "ALPHA" },
+          "emit": {
+            "burst": 8,
+            "motion": { "shape": "SPHERE", "spread": [0.07, 0.07, 0.07], "radialSpeed": 2.0, "vel": [0, 0.55, 0],
+                        "accel": [0, -1.8, 0], "drag": 1.8, "seed": 3407 },
+            "particle": { "capacity": 8, "lifetime": 0.58, "sizeJitter": 0.12,
+                          "sizeOverLife": [[0, 0.14], [0.55, 0.11], [1, 0.03]],
+                          "alphaOverLife": [[0, 1], [0.6, 0.85], [1, 0]],
+                          "mesh": { "shape": "PYRAMID", "orientation": "VELOCITY", "shading": 0.5, "rimStrength": 0.28 } }
+          }
+        }
+      ]
+    }
+  }
+}
