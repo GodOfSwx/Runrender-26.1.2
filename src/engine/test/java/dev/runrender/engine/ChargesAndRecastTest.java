@@ -57,6 +57,8 @@ final class ChargesAndRecastTest {
         assertEquals(RecastTracker.Status.TOO_EARLY, tracker.tryConsume(caster, skill, 102L).status());
         assertTrue(tracker.isArmed(caster, skill, 102L));
 
+        assertEquals(RecastTracker.Status.READY, tracker.peek(caster, skill, 105L).status());
+        assertTrue(tracker.isArmed(caster, skill, 105L), "preflight must not consume the recast");
         var ready = tracker.tryConsume(caster, skill, 105L);
         assertEquals(RecastTracker.Status.READY, ready.status());
         assertEquals(77L, ready.activeId());

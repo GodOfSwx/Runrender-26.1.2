@@ -1,0 +1,22 @@
+plugins { id 'java' }
+
+repositories { mavenCentral() }
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+sourceSets.main.java.srcDir(rootProject.file('src/shared/java'))
+dependencies {
+    implementation project(':core')
+    implementation project(':engine')
+    implementation 'com.google.code.gson:gson:2.10.1'
+    testImplementation platform('org.junit:junit-bom:5.10.3')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+tasks.named('test') { useJUnitPlatform() }
+tasks.register('lintRunRenderPack', JavaExec) {
+    group = 'verification'
+    description = 'Lint one unpacked combined data/resource pack with -PpackDir=<folder>.'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'dev.runrender.lint.PackLint'
+    args rootProject.file(providers.gradleProperty('packDir').getOrElse('src/runtime/resources')).absolutePath
+}

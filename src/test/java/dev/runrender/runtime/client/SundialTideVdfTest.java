@@ -9,8 +9,6 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -51,7 +49,7 @@ final class SundialTideVdfTest {
     void optionalSkillBindsDialAndPulseWithoutChangingItsParentsCadenceOrCost() throws IOException {
         String parent = "runrender:chrono_zone";
         String sample = "runrender:sundial_tide";
-        String childJson = Files.readString(Path.of("docs/examples/astra-showcase/data/runrender/skills/sundial_tide.json"));
+        String childJson = resource("/astra-showcase/data/runrender/skills/sundial_tide.json");
         var catalog = SkillPreprocessor.compileCatalog(Map.of(parent, resource("/data/runrender/skills/chrono_zone.json"),
                 sample, childJson));
         assertFalse(catalog.hasErrors(), () -> catalog.diagnostics().toString());

@@ -66,3 +66,15 @@ Khi máu dưới 35%, nội tại của Hộ Thuẫn có thể chặn cả khi n
 Chạy bài kiểm thử sát thương trên server NeoForge bằng `.\gradlew.bat -I src/integrationTest/immunity.gradle :runGameTestServer --offline`.
 
 [MDK gốc cho Minecraft 26.1.2](https://github.com/NeoForgeMDKs/MDK-26.1.2-ModDevGradle)
+
+### Kiểm tra datapack và VDF mà không mở Minecraft
+
+Từ thư mục dự án (JDK 25), chạy `.\gradlew.bat :packlint:lintRunRenderPack "-PpackDir=D:\packs\my-pack"`
+hoặc `./gradlew :packlint:lintRunRenderPack -PpackDir=/path/to/pack`. Nếu bỏ `packDir`, lệnh kiểm tra tài nguyên
+có sẵn của mod. Thư mục đã giải nén phải chứa `data/<namespace>/skills/` và/hoặc `assets/<namespace>/vdf/`;
+đặt cả tài nguyên phụ thuộc trong cùng gốc. Công cụ không mô phỏng ưu tiên giữa nhiều pack.
+
+Linter dùng bộ biên dịch skill của engine (gồm `extends`, biến, reaction và passive), bộ đọc VDF của core và cùng
+quy tắc đối chiếu skill–VDF với client (asset, tham số, tín hiệu). Kết quả gồm đường dẫn tệp và trường JSON.
+Lỗi trả mã thoát khác 0; cảnh báo không làm hỏng build. Không cần khởi chạy client hoặc server. Chạy bộ kiểm thử
+bằng `.\gradlew.bat :packlint:test`.

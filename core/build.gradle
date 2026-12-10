@@ -141,6 +141,10 @@ tasks.register('allocationTest', Test) {
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
     filter.includeTestsMatching(allocTestPattern)
+    // This is a heap allocation contract, not a timing benchmark. HotSpot can intern a
+    // method's constant-pool strings on the measured thread when it requests JIT compilation.
+    // Interpret this test worker only: no JIT startup noise or escape-analysis elision.
+    jvmArgs '-Xint'
     jacoco.enabled = false
     shouldRunAfter tasks.named('test')
 }

@@ -1461,7 +1461,14 @@ final class StageRunner {
                 StageDetectorRunner.resolveEndOrRecastBurst(st, inst, player,
                         fx.recastDamageExpr(), fx.recastForceStrength(), vfxOverride, fallbackSound, LOGGER);
             }
-            if (!inst.spec.displacements().isEmpty()) {
+            boolean hasRecastDisplacement = false;
+            for (int d = 0; d < inst.spec.displacements().size(); d++) {
+                if (inst.spec.displacements().get(d).trigger() == DisplacementSpec.TriggerEvent.ON_RECAST) {
+                    hasRecastDisplacement = true;
+                    break;
+                }
+            }
+            if (hasRecastDisplacement) {
                 DisplacementService.applyEvent(
                         st, inst.level, DisplacementSpec.TriggerEvent.ON_RECAST,
                         player, inst.casterUuid, null, inst.spec, inst.context,
@@ -1471,10 +1478,14 @@ final class StageRunner {
             }
 
             if (stage.transitions().onKill().isPresent() && inst.consumeKillAnchor()) {
-                return switchToStage(st, inst, player, stage.transitions().onKill(), now);
+                recastTarget = stage.transitions().onKill();
             }
             if (recastTarget.isPresent()) {
-                return switchToStage(st, inst, player, recastTarget, now);
+                boolean switched = switchToStage(st, inst, player, recastTarget, now);
+                if (!switched) st.recasts.disarmIfId(inst.casterUuid, spec.id(), activeId);
+                // A dispatched burst/displacement is already a cast even if the follow-up
+                // transition stops. Do not refund an action whose world effects ran.
+                return switched || hasRecastBurst || hasRecastDisplacement;
             }
             if (rSpec.endOnRecast()) {
                 st.activeStages.remove(i);

@@ -9,7 +9,11 @@ import dev.runrender.engine.rules.TargetSelector.Candidate;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Random;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -45,6 +49,78 @@ final class TargetSelectorTest {
         assertEquals(2, count);
         assertEquals(4, pool.get(ordered[0]).id());
         assertEquals(2, pool.get(ordered[1]).id());
+    }
+
+    @Test
+    void topKSeesTheBestBeyondScratchCapacityAndKeepsStableOrder() {
+        var pool = new ArrayList<Candidate>();
+        for (int i = 0; i < 257; i++) pool.add(cand(256 - i, 256 - i, 1, true, 0, false));
+        int[] scratch = new int[256];
+        for (int k : new int[]{1, 8, 0, 300}) {
+            int count = TargetSelector.collectOrdered(0, 0, 0, 300, null, pool, null, k, scratch);
+            assertEquals(k == 1 || k == 8 ? k : 256, count);
+            for (int j = 0; j < count; j++) assertEquals(j, pool.get(scratch[j]).id());
+        }
+        assertEquals(0, TargetSelector.collectOrdered(0, 0, 0, 300, null, pool, null, 0, new int[0]));
+        var same = cand(7, 1, .25, true, 1, false);
+        int[] ties = new int[2];
+        assertEquals(2, TargetSelector.collectOrdered(0, 0, 0, 10, null,
+                List.of(same, same, same), null, 2, ties));
+        assertArrayEquals(new int[]{0, 1}, ties);
+    }
+
+    @Test
+    void shuffledTopKMatchesFullReferenceIncludingFiltersAndVisibility() {
+        var pool = new ArrayList<Candidate>();
+        for (int i = 0; i < 1024; i++) {
+            pool.add(cand(i, i % 23, (i % 8) / 8.0, (i % 11) != 0, i % 4, (i % 7) == 0));
+        }
+        Collections.shuffle(pool, new Random(734181));
+        for (Priority p : Priority.values()) {
+            var condition = new TargetConditionSpec(true, "test:required", "test:marked", 0.75, p);
+            var expected = new ArrayList<Integer>();
+            for (int i = 0; i < pool.size(); i++) {
+                Candidate c = pool.get(i);
+                if (c.hasRequiredStatus() && c.healthRatio() <= 0.75
+                        && c.centerX() >= 2 && c.distanceSqToPoint(0, 0, 0) <= 225) expected.add(i);
+            }
+            Comparator<Candidate> primary = switch (p) {
+                case LOWEST_HP -> Comparator.comparingDouble(Candidate::healthRatio);
+                case HIGHEST_HP -> Comparator.comparingDouble(Candidate::healthRatio).reversed();
+                case LOCKED_TARGET -> Comparator.comparing(Candidate::isLockedTarget).reversed();
+                case MOST_STATUS_STACKS -> Comparator.comparingInt(Candidate::prioritizedStatusStacks).reversed();
+                case NEAREST -> Comparator.comparingDouble(c -> c.distanceSqToPoint(0, 0, 0));
+            };
+            Comparator<Candidate> order = Comparator.<Candidate, Boolean>comparing(c -> c.prioritizedStatusStacks() == 0)
+                    .thenComparing(primary).thenComparingDouble(c -> c.distanceSqToPoint(0, 0, 0))
+                    .thenComparingInt(Candidate::id);
+            expected.sort((a, b) -> order.compare(pool.get(a), pool.get(b)));
+            for (int k : new int[]{1, 8, 37, 0}) {
+                int[] indices = new int[37];
+                int n = TargetSelector.collectOrdered(0, 0, 0, 15, condition, pool,
+                        (x0, y0, z0, x1, y1, z1) -> x1 >= 2, k, indices);
+                assertEquals(Math.min(expected.size(), k == 0 ? 37 : k), n);
+                assertArrayEquals(expected.stream().limit(n).mapToInt(Integer::intValue).toArray(),
+                        Arrays.copyOf(indices, n), p + ", k=" + k);
+            }
+        }
+    }
+
+    @Test
+    void nearEqualSecondaryDistancesHavePermutationIndependentTies() {
+        var pool = new ArrayList<Candidate>();
+        for (int i = 0; i < 3; i++) {
+            double x = Math.sqrt(1.0 + i * 0.70e-9);
+            pool.add(new Candidate(3 - i, x, 0, 0, x, 0, 0, 1, true, 0, false));
+        }
+        var cond = new TargetConditionSpec(false, "", "", 1, Priority.LOWEST_HP);
+        for (int seed = 0; seed < 12; seed++) {
+            Collections.shuffle(pool, new Random(seed));
+            int[] indices = new int[2];
+            assertEquals(2, TargetSelector.collectOrdered(0, 0, 0, 2, cond, pool, null, 2, indices));
+            assertEquals(3, pool.get(indices[0]).id());
+            assertEquals(1, pool.get(indices[1]).id());
+        }
     }
 
     @Test

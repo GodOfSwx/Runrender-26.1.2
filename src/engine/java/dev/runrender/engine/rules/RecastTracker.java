@@ -59,7 +59,8 @@ public final class RecastTracker {
         return entry == null ? 0L : Math.max(0L, entry.minReadyTick - nowTick);
     }
 
-    public ConsumeResult tryConsume(UUID caster, String skillId, long nowTick) {
+    /** Reads readiness without consuming a valid window. Expired entries are still pruned. */
+    public ConsumeResult peek(UUID caster, String skillId, long nowTick) {
         if (caster == null || skillId == null) return ConsumeResult.NONE;
         Key key = new Key(caster, skillId);
         Entry entry = armed.get(key);
@@ -71,10 +72,16 @@ public final class RecastTracker {
         if (nowTick < entry.minReadyTick) {
             return new ConsumeResult(Status.TOO_EARLY, entry.activeId, entry.spec);
         }
-        if (entry.spec.endOnRecast()) {
-            armed.remove(key);
-        }
         return new ConsumeResult(Status.READY, entry.activeId, entry.spec);
+    }
+
+    /** Immediate consume for callers with no subsequent rejection path. */
+    public ConsumeResult tryConsume(UUID caster, String skillId, long nowTick) {
+        ConsumeResult result = peek(caster, skillId, nowTick);
+        if (result.status() == Status.READY && result.spec().endOnRecast()) {
+            disarmIfId(caster, skillId, result.activeId());
+        }
+        return result;
     }
 
     public void disarm(UUID caster, String skillId) {

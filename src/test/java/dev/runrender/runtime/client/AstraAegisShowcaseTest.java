@@ -11,8 +11,6 @@ import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Map;
 import java.util.UUID;
 
@@ -25,8 +23,8 @@ class AstraAegisShowcaseTest {
 
     @Test void realCastWindowDispatchesASeparateCounterAssetOnlyOnBlock() throws IOException {
         assertNull(getClass().getResource("/data/runrender/skills/astra_aegis.json"), "The example must remain opt-in");
-        var path = Path.of("docs/examples/astra-showcase/data/runrender/skills/astra_aegis.json");
-        var bundle = SkillPreprocessor.compileCatalog(Map.of(SKILL, Files.readString(path)));
+        var bundle = SkillPreprocessor.compileCatalog(Map.of(SKILL,
+                read("/astra-showcase/data/runrender/skills/astra_aegis.json")));
         assertFalse(bundle.hasErrors(), () -> bundle.diagnostics().toString());
         var skill = bundle.compiledSkills().get(SKILL).spec();
         assertEquals(asset("astra_aegis_guard").id(), skill.vfx().asset());
