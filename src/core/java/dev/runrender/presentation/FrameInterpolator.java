@@ -169,6 +169,8 @@ public final class FrameInterpolator {
 
             int outStrip = out.beginStrip(slot, visit, seq, curr.additive(s), curr.texture(s),
                     facingMode, tubeSides, curr.tileLength(s));
+            int subdivisions = curr.slashSubdivisions(s);
+            if (subdivisions > 0) out.configureSlash(outStrip, subdivisions, curr.edgeSoftness(s));
             int start = curr.stripStart(s);
             int prevStrip = prev.findMatchingStrip(slot, visit, seq);
             boolean hasPrev = prevStrip >= 0 && prev.stripLength(prevStrip) >= 1;
@@ -219,6 +221,10 @@ public final class FrameInterpolator {
                             curr.width(cp), curr.r(cp), curr.g(cp), curr.b(cp), curr.a(cp),
                             curr.nx(cp), curr.ny(cp), curr.nz(cp),
                             curr.dist(cp), cSampleSeq);
+                }
+                if (subdivisions > 0) {
+                    out.setLastPointAge(matchPrevIdx >= 0
+                            ? lerpF(prev.ageFraction(matchPrevIdx), curr.ageFraction(cp), t) : curr.ageFraction(cp));
                 }
             }
         }

@@ -42,8 +42,18 @@ public final class VisualSpec {
 
     public record Ribbon(int maxPoints, double pointSpacing, double lifetime,
                          Curve widthOverLife, Curve.ColorCurve colorOverLife,
-                         Facing facing, double tileLength, int tubeSides) implements ElementVisual {
+                         Facing facing, double tileLength, int tubeSides,
+                         Style style, int subdivisions, double edgeSoftness) implements ElementVisual {
         public enum Facing { CAMERA, SURFACE, TUBE }
+        public enum Style { AUTO, SLASH }
+        public static final int MAX_SLASH_SOURCE_POINTS = 128;
+        public static final double DEFAULT_EDGE_SOFTNESS = 0.35;
+
+        public Ribbon(int maxPoints, double pointSpacing, double lifetime,
+                      Curve widthOverLife, Curve.ColorCurve colorOverLife, Facing facing, double tileLength, int tubeSides) {
+            this(maxPoints, pointSpacing, lifetime, widthOverLife, colorOverLife, facing, tileLength, tubeSides,
+                    Style.AUTO, 1, DEFAULT_EDGE_SOFTNESS);
+        }
 
         public Ribbon(int maxPoints, double pointSpacing, double lifetime,
                       Curve widthOverLife, Curve.ColorCurve colorOverLife) {
@@ -66,6 +76,13 @@ public final class VisualSpec {
                     || !Double.isFinite(tileLength) || tileLength < 0.0
                     || tubeSides < 3 || tubeSides > 24) {
                 throw new VdfException("MODEL_VISUAL", "ribbon", "Ribbon requires maxPoints >= 2, spacing > 0, lifetime > 0, tubeSides in [3,24]");
+            }
+            if (style == null || subdivisions < 1 || subdivisions > 4
+                    || !Double.isFinite(edgeSoftness) || edgeSoftness < 0.0 || edgeSoftness > 1.0) {
+                throw new VdfException("MODEL_VISUAL", "ribbon", "Expected style, subdivisions in [1,4], edgeSoftness in [0,1]");
+            }
+            if (style == Style.SLASH && (facing != Facing.SURFACE || maxPoints > MAX_SLASH_SOURCE_POINTS)) {
+                throw new VdfException("MODEL_VISUAL", "ribbon", "SLASH requires SURFACE and maxPoints <= " + MAX_SLASH_SOURCE_POINTS);
             }
         }
     }

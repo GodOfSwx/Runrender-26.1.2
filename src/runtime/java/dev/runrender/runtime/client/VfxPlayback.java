@@ -38,6 +38,7 @@ public final class VfxPlayback {
     private final SkillDefinition definition;
     private final SkillSession session;
     private final VfxGeometry geometry;
+    private RibbonSpline slashSpline;
     private final DynamicSpace space;
     private final WorkbenchAnchor editingAnchor;
     private final RenderSnapshot interp = RenderSnapshot.createDefault();
@@ -689,6 +690,12 @@ public final class VfxPlayback {
         for (int s = 0; s < strips; s++) {
             int len = rb.stripLength(s);
             if (len < 2) continue;
+            if (rb.slashSubdivisions(s) > 0) {
+                if (slashSpline == null) slashSpline = new RibbonSpline();
+                var batch = geometry.batch(RibbonTextures.ensureRegistered() ? RibbonTextures.SLASH : null, false);
+                geometry.ribbonQuads += submitSlash(geometry, batch, slashSpline.smooth(rb, s));
+                continue;
+            }
             int start = rb.stripStart(s);
             var tex = texId(rb.texture(s));
             var batch = geometry.batch(tex, rb.additive(s));
@@ -712,6 +719,19 @@ public final class VfxPlayback {
                         : geometry.finishStrip(batch);
             }
         }
+    }
+
+    static int submitSlash(VfxGeometry geometry, VfxGeometry.QuadBatch batch, RibbonBuffer smoothed) {
+        // Use monotonic, bounded arc-length UVs. Index-based UVs would jump when the tail loses a row.
+        geometry.beginStrip(1.0f);
+        for (int p = 0; p < smoothed.pointCount(); p++) {
+            double length = Math.max(0, smoothed.dist(p));
+            double v = length / (length + 3.0);
+            geometry.stripPoint(smoothed.x(p), smoothed.y(p), smoothed.z(p), smoothed.width(p),
+                    color(smoothed.a(p), smoothed.r(p), smoothed.g(p), smoothed.b(p)),
+                    smoothed.nx(p), smoothed.ny(p), smoothed.nz(p), v);
+        }
+        return geometry.finishSurfaceStrip(batch);
     }
 
     private void submitArcs(ArcBuffer ab) {

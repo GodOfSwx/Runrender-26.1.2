@@ -17,6 +17,9 @@ public final class RibbonBuffer {
     private int[] tubeSides;
     private boolean[] additive;
     private float[] tileLength;
+    // Zero means legacy AUTO. A positive value is SLASH with that subdivision limit.
+    private byte[] slashSubdivisions;
+    private float[] edgeSoftness;
     private String[] texture;
     private int[] stripStart;
     private int[] stripLength;
@@ -26,7 +29,7 @@ public final class RibbonBuffer {
     private double[] x, y, z;
     private float[] width, r, g, b, a;
     private float[] nx, ny, nz;
-    private float[] dist;
+    private float[] dist, ageFraction;
     private int[] pointSampleSeq;
     private int autoSampleSeq;
     private int[] stripLookup;
@@ -42,6 +45,8 @@ public final class RibbonBuffer {
         this.tubeSides = new int[stripCap];
         this.additive = new boolean[stripCap];
         this.tileLength = new float[stripCap];
+        this.slashSubdivisions = new byte[stripCap];
+        this.edgeSoftness = new float[stripCap];
         this.texture = new String[stripCap];
         this.stripStart = new int[stripCap];
         this.stripLength = new int[stripCap];
@@ -59,6 +64,7 @@ public final class RibbonBuffer {
         this.ny = new float[pointCap];
         this.nz = new float[pointCap];
         this.dist = new float[pointCap];
+        this.ageFraction = new float[pointCap];
         this.pointSampleSeq = new int[pointCap];
         this.stripLookup = new int[Math.max(32, Integer.highestOneBit(stripCap * 4 - 1) << 1)];
         Arrays.fill(this.stripLookup, -1);
@@ -121,6 +127,8 @@ public final class RibbonBuffer {
         tubeSides = Arrays.copyOf(tubeSides, n);
         additive = Arrays.copyOf(additive, n);
         tileLength = Arrays.copyOf(tileLength, n);
+        slashSubdivisions = Arrays.copyOf(slashSubdivisions, n);
+        edgeSoftness = Arrays.copyOf(edgeSoftness, n);
         texture = Arrays.copyOf(texture, n);
         stripStart = Arrays.copyOf(stripStart, n);
         stripLength = Arrays.copyOf(stripLength, n);
@@ -142,6 +150,7 @@ public final class RibbonBuffer {
         ny = Arrays.copyOf(ny, n);
         nz = Arrays.copyOf(nz, n);
         dist = Arrays.copyOf(dist, n);
+        ageFraction = Arrays.copyOf(ageFraction, n);
         pointSampleSeq = Arrays.copyOf(pointSampleSeq, n);
         pointCap = n;
     }
@@ -176,6 +185,8 @@ public final class RibbonBuffer {
         tubeSides[s] = sides;
         additive[s] = isAdditive;
         tileLength[s] = stripTileLength;
+        slashSubdivisions[s] = 0;
+        edgeSoftness[s] = 0;
         texture[s] = tex;
         stripStart[s] = pointCount;
         stripLength[s] = 0;
@@ -223,8 +234,19 @@ public final class RibbonBuffer {
         ny[p] = normalY;
         nz[p] = normalZ;
         dist[p] = arcDist;
+        ageFraction[p] = 0;
         pointSampleSeq[p] = sampleSeq;
         stripLength[stripIndex]++;
+    }
+
+    public void configureSlash(int strip, int subdivisions, float softness) {
+        slashSubdivisions[strip] = (byte) subdivisions;
+        edgeSoftness[strip] = softness;
+    }
+
+    /** Age travels with the real sample so expiration never retapers surviving points. */
+    public void setLastPointAge(float fraction) {
+        ageFraction[pointCount - 1] = fraction;
     }
 
     public void discardStripIfSinglePoint(int stripIndex) {
@@ -253,6 +275,8 @@ public final class RibbonBuffer {
         System.arraycopy(src.tubeSides, 0, tubeSides, 0, stripCount);
         System.arraycopy(src.additive, 0, additive, 0, stripCount);
         System.arraycopy(src.tileLength, 0, tileLength, 0, stripCount);
+        System.arraycopy(src.slashSubdivisions, 0, slashSubdivisions, 0, stripCount);
+        System.arraycopy(src.edgeSoftness, 0, edgeSoftness, 0, stripCount);
         System.arraycopy(src.texture, 0, texture, 0, stripCount);
         System.arraycopy(src.stripStart, 0, stripStart, 0, stripCount);
         System.arraycopy(src.stripLength, 0, stripLength, 0, stripCount);
@@ -269,6 +293,7 @@ public final class RibbonBuffer {
         System.arraycopy(src.ny, 0, ny, 0, pointCount);
         System.arraycopy(src.nz, 0, nz, 0, pointCount);
         System.arraycopy(src.dist, 0, dist, 0, pointCount);
+        System.arraycopy(src.ageFraction, 0, ageFraction, 0, pointCount);
         System.arraycopy(src.pointSampleSeq, 0, pointSampleSeq, 0, pointCount);
         if (stripCount * 2 >= stripLookup.length) {
             rehashStripLookup(Math.max(32, Integer.highestOneBit(stripCount * 4 - 1) << 1));
@@ -308,6 +333,8 @@ public final class RibbonBuffer {
     public boolean additive(int s) { return additive[s]; }
     public float tileLength(int s) { return tileLength[s]; }
     public String texture(int s) { return texture[s]; }
+    public int slashSubdivisions(int s) { return slashSubdivisions[s]; }
+    public float edgeSoftness(int s) { return edgeSoftness[s]; }
     public int stripStart(int s) { return stripStart[s]; }
     public int stripLength(int s) { return stripLength[s]; }
 
@@ -324,4 +351,5 @@ public final class RibbonBuffer {
     public float nz(int p) { return nz[p]; }
     public float dist(int p) { return dist[p]; }
     public int pointSampleSeq(int p) { return pointSampleSeq[p]; }
+    public float ageFraction(int p) { return ageFraction[p]; }
 }

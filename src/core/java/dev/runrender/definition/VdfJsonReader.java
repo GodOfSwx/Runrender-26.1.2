@@ -51,7 +51,7 @@ public final class VdfJsonReader {
             "minRadius", "maxRadius", "thicknessRatio", "strength", "facets", "facing");
     private static final Set<String> RIBBON_KEYS = Set.of(
             "maxPoints", "spacing", "lifetime", "widthOverLife", "colorOverLife",
-            "facing", "tileLength", "uvTileLength", "tubeSides", "sides");
+            "facing", "tileLength", "uvTileLength", "tubeSides", "sides", "style", "subdivisions", "edgeSoftness");
     private static final Set<String> BEAM_BILLBOARD_KEYS = Set.of("width", "length", "height", "spin", "beam");
     private static final Set<String> EMIT_KEYS = Set.of("burst", "rate", "motion", "particle");
     private static final Set<String> MOTION_KEYS = Set.of(
@@ -662,7 +662,16 @@ public final class VdfJsonReader {
                 };
                 double tileLength = optNum(ro, "tileLength", optNum(ro, "uvTileLength", 0.0, rp + ".uvTileLength"), rp + ".tileLength");
                 int tubeSides = optInt(ro, "tubeSides", optInt(ro, "sides", 8, rp + ".sides"), rp + ".tubeSides");
-                yield new VisualSpec.Ribbon(maxPts, spacing, life, wOverLife, cOverLife, facing, tileLength, tubeSides);
+                String styleName = optStr(ro, "style", "AUTO", rp + ".style").toUpperCase(Locale.ROOT);
+                VisualSpec.Ribbon.Style style = switch (styleName) {
+                    case "AUTO" -> VisualSpec.Ribbon.Style.AUTO;
+                    case "SLASH" -> VisualSpec.Ribbon.Style.SLASH;
+                    default -> throw new VdfException("DEF_RIBBON", rp + ".style", "Expected AUTO or SLASH");
+                };
+                int subdivisions = optInt(ro, "subdivisions", 1, rp + ".subdivisions");
+                double softness = optNum(ro, "edgeSoftness", VisualSpec.Ribbon.DEFAULT_EDGE_SOFTNESS, rp + ".edgeSoftness");
+                yield new VisualSpec.Ribbon(maxPts, spacing, life, wOverLife, cOverLife, facing, tileLength, tubeSides,
+                        style, subdivisions, softness);
             }
             case "BEAM", "BILLBOARD", "PARTICLE" -> {
                 JsonObject bo = o.has("beam") ? obj(o, "beam", path + ".beam")

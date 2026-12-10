@@ -3,6 +3,7 @@ package dev.runrender.simulation;
 import dev.runrender.model.BlendMode;
 import dev.runrender.model.VisualSpec;
 import dev.runrender.presentation.RibbonBuffer;
+import dev.runrender.presentation.RibbonSpline;
 
 /** Zero-allocation phase-isolated ribbon trail state machine supporting clean cross-phase fadeout. */
 public final class RibbonSimulator {
@@ -201,6 +202,8 @@ public final class RibbonSimulator {
                 case TUBE -> RibbonBuffer.FACING_TUBE;
             };
             int tubeSides = s.spec.tubeSides();
+            boolean slash = s.spec.style() == VisualSpec.Ribbon.Style.SLASH;
+            int subdivisions = slash ? RibbonSpline.subdivisionsFor(s.spec.maxPoints(), s.spec.subdivisions()) : 0;
             double maxLife = s.spec.lifetime();
 
             int activeSeq = Integer.MIN_VALUE;
@@ -215,6 +218,7 @@ public final class RibbonSimulator {
                     activeSeq = seq;
                     strip = out.beginStrip(s.elementSlot, s.phaseVisit, seq, additive, s.material.texture(),
                             facingMode, tubeSides, (float) s.spec.tileLength());
+                    if (slash) out.configureSlash(strip, subdivisions, (float) s.spec.edgeSoftness());
                 }
                 double frac = Math.clamp(s.age[idx] / maxLife, 0.0, 1.0);
                 float width = (float) Math.max(0.002, s.spec.widthOverLife().sample(frac));
@@ -225,6 +229,7 @@ public final class RibbonSimulator {
                 float aa = (float) Math.clamp(rgbaTmp[3] * s.baseA, 0.0, 1.0);
                 out.appendPoint(strip, s.x[idx], s.y[idx], s.z[idx], width, rr, gg, bb, aa,
                         s.nx[idx], s.ny[idx], s.nz[idx], (float) s.arcDist[idx], s.sampleSeq[idx]);
+                if (slash) out.setLastPointAge((float) frac);
             }
             if (strip >= 0) {
                 out.discardStripIfSinglePoint(strip);

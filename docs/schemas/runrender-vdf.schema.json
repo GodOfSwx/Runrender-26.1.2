@@ -275,8 +275,15 @@
             "tileLength": { "type": "number", "minimum": 0 },
             "uvTileLength": { "type": "number", "minimum": 0 },
             "tubeSides": { "type": "integer", "minimum": 3, "maximum": 24 },
-            "sides": { "type": "integer", "minimum": 3, "maximum": 24 }
-          }
+            "sides": { "type": "integer", "minimum": 3, "maximum": 24 },
+            "style": { "type": "string", "enum": ["AUTO", "SLASH"], "default": "AUTO" },
+            "subdivisions": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1 },
+            "edgeSoftness": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.35 }
+          },
+          "if": { "required": ["style"], "properties": { "style": { "const": "SLASH" } } },
+          "then": { "required": ["facing"], "properties": {
+            "facing": { "const": "SURFACE" }, "maxPoints": { "maximum": 128 }
+          } }
         },
         "volume": {
           "type": "object",
