@@ -119,18 +119,19 @@ final class StageInitializer {
                         Vec3 hitPos = new Vec3(hit.x, hit.y, hit.z);
                         double backoff = Math.max(0.15, eyes.distanceTo(hitPos) * 0.85);
                         Vec3 muzzle = eyes.add(launchAim.scale(backoff));
-                        VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().releaseSignal(), muzzle, launchAim);
-                        VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().hitSignal(), hitPos, launchAim);
+                        StageRunner.signal(st, inst, now, spec.vfx().releaseSignal(), muzzle, launchAim);
+                        StageRunner.signal(st, inst, now, spec.vfx().hitSignal(), hitPos, launchAim);
                         StageDetectorRunner.resolveImpact(st, level, inst.casterUuid, player, spec, stage,
                                 inst.chargeRatio, hitPos, launchAim, hit.isBlock ? -1 : hit.entityId, inst, StageRunner.LOGGER);
                         inst.posX = hit.x; inst.posY = hit.y; inst.posZ = hit.z;
                         var routes = hit.isBlock ? stage.transitions().blockHitRoutes() : stage.transitions().entityHitRoutes();
                         LivingEntity struck = !hit.isBlock && level.getEntity(hit.entityId) instanceof LivingEntity e ? e : null;
-                        var next = StageRunner.selectTransition(st, inst, player, routes, struck, now);
+                        var next = StageRunner.selectTransition(st, inst, player, routes, struck, now,
+                                hit.isBlock ? "on_block_hit" : "on_entity_hit");
                         StageRunner.finishLaunchContact(st, inst, player, next, struck, now);
                         return true;
                     }
-                    VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().releaseSignal(), desiredOrigin, launchAim);
+                    StageRunner.signal(st, inst, now, spec.vfx().releaseSignal(), desiredOrigin, launchAim);
                     StageDetectorRunner.playCue(level, desiredOrigin.x, desiredOrigin.y, desiredOrigin.z,
                             stage.effects().sounds().castSound(), SoundEvents.WIND_CHARGE_THROW, 0.9f, 1.15f);
                 }
@@ -210,8 +211,8 @@ final class StageInitializer {
                             }
                             inst.posX = hitPos.x; inst.posY = hitPos.y; inst.posZ = hitPos.z;
                             StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, player, now, true, StageRunner.LOGGER);
-                            if (inst.vfxInstanceId > 0L) VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().hitSignal(), hitPos, hAim);
-                            var next = StageRunner.selectTransition(st, inst, player, stage.transitions().blockHitRoutes(), null, now);
+                            if (inst.vfxInstanceId > 0L) StageRunner.signal(st, inst, now, spec.vfx().hitSignal(), hitPos, hAim);
+                            var next = StageRunner.selectTransition(st, inst, player, stage.transitions().blockHitRoutes(), null, now, "on_block_hit");
                             StageRunner.finishLaunchContact(st, inst, player, next, null, now);
                             return true;
                         }

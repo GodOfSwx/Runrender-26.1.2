@@ -120,7 +120,15 @@ public final class SkillPreprocessor {
                     }
                 }
                 entry.rawObject = obj;
-                byEffectiveId.put(entry.effectiveId, entry);
+                // This lookup also contains filename aliases. Only two actual owners
+                // of the same effective ID conflict; an alias alone is not an owner.
+                RawEntry owner = byEffectiveId.get(entry.effectiveId);
+                if (owner != null && owner.effectiveId.equals(entry.effectiveId)) {
+                    diagnostics.add(duplicateId(entry.effectiveId, owner, entry));
+                    owner.state = entry.state = VisitState.FAILED;
+                } else {
+                    byEffectiveId.put(entry.effectiveId, entry);
+                }
                 byEffectiveId.putIfAbsent(keyId, entry);
             } catch (Exception ex) {
                 diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, keyId, "$",
@@ -136,6 +144,7 @@ public final class SkillPreprocessor {
             }
         }
 
+        Map<String, RawEntry> publishedOwners = new HashMap<>();
         // Pass 3 & 4: Resolve ${var}, parse via SkillJsonReader, and validate with multi-error diagnostics
         for (RawEntry entry : orderedEntries) {
             if (entry.state != VisitState.RESOLVED || entry.mergedObject == null) {
@@ -147,6 +156,13 @@ public final class SkillPreprocessor {
             }
             List<Diagnostic> itemDiagnostics = new ArrayList<>();
             JsonObject substituted = substituteVariables(entry.mergedObject, entry.effectiveId, itemDiagnostics);
+            // Use the final namespaced ID for publication even when written relative
+            // to the resource namespace or produced by variable substitution.
+            JsonElement finalId = substituted.get("id");
+            if (finalId != null && finalId.isJsonPrimitive() && finalId.getAsJsonPrimitive().isString()
+                    && !finalId.getAsString().isBlank()) {
+                substituted.addProperty("id", normalizeId(finalId.getAsString().trim(), entry.keyId));
+            }
             dev.runrender.engine.model.SkillSpec spec = SkillJsonReader.parseSkillCollecting(
                     substituted, entry.effectiveId, itemDiagnostics);
             diagnostics.addAll(itemDiagnostics);
@@ -158,11 +174,27 @@ public final class SkillPreprocessor {
                 }
             }
             if (!hasError && spec != null) {
-                compiled.put(spec.id(), new SkillSpecEntry(spec.id(), spec));
+                RawEntry owner = publishedOwners.putIfAbsent(spec.id(), entry);
+                if (owner == null) {
+                    compiled.put(spec.id(), new SkillSpecEntry(spec.id(), spec));
+                } else {
+                    compiled.remove(spec.id());
+                    diagnostics.add(duplicateId(spec.id(), owner, entry));
+                }
             }
         }
 
         return new CompileResult(compiled, diagnostics);
+    }
+
+    private static Diagnostic duplicateId(String id, RawEntry first, RawEntry other) {
+        return new Diagnostic(Diagnostic.Severity.ERROR, id, "$.id",
+                "Duplicate skill ID '" + id + "' in " + skillSource(first.keyId) + " and " + skillSource(other.keyId));
+    }
+
+    private static String skillSource(String key) {
+        int colon = key.indexOf(':');
+        return colon < 0 ? key : "data/" + key.substring(0, colon) + "/skills/" + key.substring(colon + 1) + ".json";
     }
 
     public static CompileBundleResult compileBundle(

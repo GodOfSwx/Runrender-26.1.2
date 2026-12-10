@@ -10,7 +10,7 @@ Mod VFX 3D (VDF v2) và Skill Engine (schema v2) cho Minecraft Java `26.1.2` (Ne
 - `packlint` (`:packlint`): Linter offline cho datapack skill và VDF (không cần khởi chạy Minecraft).
 - `docs/schemas/`: JSON Schema cho VDF (`runrender-vdf.schema.json`) và Skill (`runrender-skill.schema.json`).
 - `docs/FEATURES-AND-COMMANDS.md`: Danh sách tính năng, phím tắt và cú pháp chi tiết `/vdf`, `/vfx`, `/skill`.
-- `docs/stage-expansion.md`, `docs/astra-vfx-showcase.md`, `docs/workbench-presets.md`, `docs/skill-wheel-favorites.md`, `docs/catalog-limits.md`: Tài liệu chuyên đề và datapack mẫu tùy chọn.
+- `docs/stage-expansion.md`, `docs/skill-trace.md`, `docs/astra-vfx-showcase.md`, `docs/workbench-presets.md`, `docs/skill-wheel-favorites.md`, `docs/catalog-limits.md`: Tài liệu chuyên đề và datapack mẫu tùy chọn.
 - `run/client`: World, log và cấu hình client dev. `build/libs`: JAR build đầu ra.
 
 ## Lệnh build & kiểm tra
@@ -37,4 +37,4 @@ Mở dự án bằng Gradle Wrapper với JDK 25:
   - `F3+T`: Nạp lại tài nguyên VDF.
   - `/vdf`: `play`, `phase`, `signal`, `ui`, `stop`, `perf`, `shaders <auto|gpu|vanilla>`, `juice <on|off|toggle>`.
   - `/vfx`: `spawn`, `attach`, `decal`, `debris`, `tether`, `trail`, `signal`, `param`, `stop`.
-  - `/skill`: `list`, `inspect`, `reload`, `validate`, `select`, `cast`, `energy`, `cooldown`, `passive`.
+  - `/skill`: `list`, `inspect`, `reload`, `validate`, `select`, `cast`, `trace`, `energy`, `cooldown`, `passive` (chi tiết trace một lần cast tại [docs/skill-trace.md](docs/skill-trace.md)).

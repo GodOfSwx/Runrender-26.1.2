@@ -219,7 +219,7 @@ final class StageMotionStepper {
                             || stage.effects().endPopDamage() > 0.0
                             || stage.effects().endPopKnockback() > 0.0;
                     if (hasEndPop) {
-                        VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(),
+                        StageRunner.signal(st, inst, now, inst.spec.vfx().hitSignal(),
                                 new Vec3(inst.posX, inst.posY + 0.6, inst.posZ), new Vec3(0, 0, 1));
                         StageDetectorRunner.resolveEndOrRecastBurst(st, inst, caster,
                                 stage.effects().endPopDamageExpr(), stage.effects().endPopKnockback(),
@@ -376,7 +376,7 @@ final class StageMotionStepper {
                     if (!stage.effects().endPopDamageExpr().isConstant()
                             || stage.effects().endPopDamage() > 0.0
                             || stage.effects().endPopKnockback() > 0.0) {
-                        VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(),
+                        StageRunner.signal(st, inst, now, inst.spec.vfx().hitSignal(),
                                 new Vec3(inst.posX, inst.posY, inst.posZ), new Vec3(inst.dirX, 0, inst.dirZ));
                         StageDetectorRunner.resolveEndOrRecastBurst(st, inst, caster,
                                 stage.effects().endPopDamageExpr(), stage.effects().endPopKnockback(),
@@ -465,7 +465,7 @@ final class StageMotionStepper {
                 return StageRunner.handleTransitionOrStop(st, inst, caster, listIndex, now, tr.onGroundHover(), false);
             }
             if (stage.effects().explodeOnExpire()) {
-                VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(), pos, aim);
+                StageRunner.signal(st, inst, now, inst.spec.vfx().hitSignal(), pos, aim);
                 StageDetectorRunner.resolveImpact(st, inst.level, inst.casterUuid, caster, inst.spec, stage,
                         inst.chargeRatio, pos, aim, -1, inst, StageRunner.LOGGER);
                 if (tr.onKill().isPresent() && inst.consumeKillAnchor()) {
@@ -486,13 +486,13 @@ final class StageMotionStepper {
             case EXPIRED -> tr.expireRoutes();
             default -> StageTransitions.Routes.NONE;
         };
-        StageTransitions.Target next = StageRunner.selectTransition(st, inst, caster, routes, hit, now);
+        StageTransitions.Target next = StageRunner.selectTransition(st, inst, caster, routes, hit, now, outcome.name());
 
         boolean shouldExplode = outcome == BallisticMotionMath.Outcome.BLOCK_HIT
                 || outcome == BallisticMotionMath.Outcome.ENTITY_HIT
                 || (outcome == BallisticMotionMath.Outcome.EXPIRED && stage.effects().explodeOnExpire());
         if (shouldExplode && !(stage.motion() instanceof SkillMotionSpec.TerrainFollow)) {
-            VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(), pos, aim);
+            StageRunner.signal(st, inst, now, inst.spec.vfx().hitSignal(), pos, aim);
             if (outcome == BallisticMotionMath.Outcome.BLOCK_HIT) {
                 float impactR = (float) Math.clamp(stage.detector().radius() > 0.3 ? stage.detector().radius() : 1.8, 0.9, 5.5);
                 WorldVfxCues.sendTerrainImpact(inst.level, pos.x, pos.y, pos.z,
@@ -502,7 +502,7 @@ final class StageMotionStepper {
             StageDetectorRunner.resolveImpact(st, inst.level, inst.casterUuid, caster, inst.spec, stage,
                     inst.chargeRatio, pos, aim, targetEntityId, inst, StageRunner.LOGGER);
         } else if (stage.motion() instanceof SkillMotionSpec.TerrainFollow) {
-            VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(), pos, aim);
+            StageRunner.signal(st, inst, now, inst.spec.vfx().hitSignal(), pos, aim);
             WorldVfxCues.sendTerrainImpact(inst.level, pos.x, pos.y, pos.z,
                     2.2f, 14, dev.runrender.runtime.network.EnginePayloads.DECAL_CRATER,
                     WorldVfxCues.accentColorForSkill(inst.spec.id()), 2.4f, 0.0f, 1.0f, 0.0f);
@@ -550,6 +550,7 @@ final class StageMotionStepper {
             if (idx < 0) return;
 
             var chosen = scratch.candidates.get(idx);
+            if (st.tracing(inst)) st.trace.event(now, "homing " + homing.selector().priority() + " entity=" + chosen.id());
             BallisticMotionMath.steerDirection(inst.dirX, inst.dirY, inst.dirZ,
                     chosen.centerX() - inst.posX, chosen.centerY() - inst.posY, chosen.centerZ() - inst.posZ,
                     homing.turnRateDegPerTick(), st.vecScratch);

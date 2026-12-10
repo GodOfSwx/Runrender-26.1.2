@@ -1,6 +1,7 @@
 package dev.runrender.runtime.server;
 
 import dev.runrender.engine.definition.Diagnostic;
+import dev.runrender.engine.definition.SkillPreprocessor;
 import dev.runrender.engine.model.SkillSpec;
 import org.junit.jupiter.api.Test;
 
@@ -25,6 +26,22 @@ final class CatalogReloadTest {
         assertTrue(accepted.errors().isEmpty());
         assertEquals(1, accepted.skillCount());
         assertEquals(1, calls.get());
+    }
+
+    @Test
+    void duplicateEffectiveIdsRejectTheReloadWithoutPublishingEvenWithASurvivor() {
+        String json = """
+                {"id":"test:dupe","stage":{"motion":{"mode":"STATIONARY"}},"vfx":{"asset":"test:fx"}}
+                """;
+        var bundle = SkillPreprocessor.compileBundle(Map.of(
+                "test:a", json, "test:b", json, "test:other", json.replace("test:dupe", "test:other")),
+                Map.of(), Map.of(), SkillSpec.EngineResourceConfig.DEFAULT);
+        var survivor = bundle.compiledSkills().get("test:other").spec();
+        var snap = new SkillCatalog.Snapshot(SkillSpec.EngineResourceConfig.DEFAULT,
+                Map.of(survivor.id(), survivor), List.of(survivor.id()), List.of(), List.of(), Map.of(), bundle.diagnostics());
+        var rejected = SkillCatalog.applyManualReload(snap, 7, () -> fail("must not publish"));
+        assertEquals(7, rejected.skillCount());
+        assertTrue(rejected.errors().stream().anyMatch(s -> s.contains("Duplicate skill ID 'test:dupe'")));
     }
 
     private static SkillCatalog.Snapshot candidate(Diagnostic diag) {

@@ -36,6 +36,7 @@ import java.util.function.Consumer;
 public final class GameplayUpgradesGameTest {
     @SubscribeEvent
     public static void register(RegisterEvent event) {
+        register(event, "single_cast_trace", GameplayUpgradesGameTest::singleCastTrace);
         register(event, "zone_recast_triggers", GameplayUpgradesGameTest::zoneRecastAndTriggers);
         register(event, "barrier_intercept", GameplayUpgradesGameTest::barrierInterceptsProjectileAndRepelsMob);
         register(event, "tether_and_charges", GameplayUpgradesGameTest::tetherChargesAndBreak);
@@ -103,6 +104,35 @@ public final class GameplayUpgradesGameTest {
         player.xRotO = 0.0F;
         player.setYHeadRot(0.0F);
         return player;
+    }
+
+    private static void singleCastTrace(GameTestHelper test) {
+        var player = setupArena(test, "TraceOwner");
+        var level = test.getLevel();
+        var server = level.getServer();
+        var source = new net.minecraft.commands.CommandSourceStack(net.minecraft.commands.CommandSource.NULL,
+                player.position(), net.minecraft.world.phys.Vec2.ZERO, level,
+                net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER, "TraceOwner",
+                net.minecraft.network.chat.Component.literal("TraceOwner"), server, player);
+        var st = EngineServerRuntime.state(server);
+        try {
+            int cast = executePrefixedCommand(server, source, "skill trace cast runrender:zone_gt");
+            test.assertValueEqual(1, cast, "Trace launches a real cast");
+            var first = st.trace;
+            test.assertTrue(first != null && first.bound(), "Trace binds the actual root cast ID");
+            test.assertTrue(st.activeStages.stream().anyMatch(s -> first.matches(s.context.castId())
+                    && s.casterUuid.equals(player.getUUID())), "Tracked stage belongs to this cast");
+            test.assertValueEqual(1, executePrefixedCommand(server, source, "skill trace show"), "Report readable");
+            test.assertValueEqual(0, executePrefixedCommand(server, source, "skill trace cast runrender:zone_gt"),
+                    "Traced cast obeys the real cooldown");
+            test.assertTrue(st.trace.page(1).stream().anyMatch(s -> s.contains("denied") && s.contains("cooldown")),
+                    "Real preflight refusal explains the failure");
+            test.assertValueEqual(1, executePrefixedCommand(server, source, "skill trace clear"), "Report cleared");
+            test.assertTrue(st.trace == null, "Clearing trace restores disabled state");
+        } finally {
+            if (st.trace != null && st.trace.owner.equals(player.getUUID())) st.clearTrace();
+        }
+        test.succeed();
     }
 
     private static void zoneRecastAndTriggers(GameTestHelper test) {

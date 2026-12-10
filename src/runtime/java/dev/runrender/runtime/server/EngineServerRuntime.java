@@ -89,6 +89,7 @@ public final class EngineServerRuntime {
 
     public static void onCatalogReloaded(MinecraftServer server, SkillSpec.EngineResourceConfig config) {
         EngineServerState st = state(server);
+        st.clearTrace();
         st.casterEchoes.clear();
         st.energy.reconfigure(config);
         st.immunity.endAllWindows();
@@ -234,6 +235,7 @@ public final class EngineServerRuntime {
         StageRunner.runIsolated("stages", () -> StageRunner.stepAll(server, st, now));
         StageRunner.runIsolated("forced-motion", () -> DisplacementService.stepForcedMotions(server, st, now));
         StageRunner.runIsolated("statuses", () -> CombatResolver.stepStatuses(st, now));
+        if (st.trace != null) st.tickTrace(now);
         StageRunner.runIsolated("resource-settle", () -> EngineHudSync.settleResources(server, st, now));
     }
 

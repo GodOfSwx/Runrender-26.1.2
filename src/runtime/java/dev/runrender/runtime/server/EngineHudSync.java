@@ -58,6 +58,9 @@ final class EngineHudSync {
     }
 
     static void notifyRejection(EngineServerState st, ServerPlayer player, String key, long cooldownRem) {
+        if (st.trace != null && st.trace.dispatching && st.trace.owner.equals(player.getUUID())) {
+            st.trace.event(player.level().getGameTime(), "denied " + key + (cooldownRem > 0 ? " remaining=" + cooldownRem + "t" : ""));
+        }
         syncHud(st, player, key);
         if ("skill.runrender.feedback.cooldown".equals(key)) {
             String cooldown = String.format(Locale.ROOT, "%.1fs", cooldownRem / ThreeBeatEnvelope.TICKS_PER_SECOND);

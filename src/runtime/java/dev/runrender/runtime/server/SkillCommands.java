@@ -108,7 +108,7 @@ public final class SkillCommands {
 
         dispatcher.register(
                 Commands.literal("skill").then(list).then(inspect).then(reload).then(validate)
-                        .then(cast).then(select).then(energy).then(cooldown).then(passive));
+                        .then(CastTraceCommands.command()).then(cast).then(select).then(energy).then(cooldown).then(passive));
     }
 
     private static int listSkills(CommandSourceStack source) {
