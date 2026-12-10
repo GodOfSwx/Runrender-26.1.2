@@ -15,6 +15,7 @@ import dev.runrender.engine.model.EffectSpec;
 import dev.runrender.engine.model.HitTriggerSpec;
 import dev.runrender.engine.model.PassiveSpec;
 import dev.runrender.engine.model.RecastSpec;
+import dev.runrender.engine.model.SkillAnimationSpec;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.model.SkillStageSpec;
 import dev.runrender.engine.model.StatusReactionSpec;
@@ -41,7 +42,7 @@ public final class SkillJsonReader {
             "interrupt_damage", "max_charges", "charge", "stage", "stages", "mobility", "vfx",
             "allow_lock_on", "damage_immunity", "target_filter", "on_cast_statuses",
             "on_hit_statuses", "detonate_marks", "recast", "hit_triggers", "cast_origin",
-            "displacements", "combo_chain", "sustain", "cast_phase", "passive_ids", "caster_echo"
+            "displacements", "combo_chain", "sustain", "cast_phase", "passive_ids", "caster_echo", "animation"
     );
 
     private SkillJsonReader() {}
@@ -204,6 +205,12 @@ public final class SkillJsonReader {
         } catch (RuntimeException ex) {
             sink.error("$.cast_phase", ex.getMessage());
         }
+        SkillAnimationSpec animation = SkillAnimationSpec.NONE;
+        try {
+            animation = parseAnimation(optObj(root, "animation"));
+        } catch (RuntimeException ex) {
+            sink.error("$.animation", ex.getMessage());
+        }
         CasterEchoSpec casterEcho = null;
         if (root.has("caster_echo")) {
             try {
@@ -236,7 +243,7 @@ public final class SkillJsonReader {
                     charge, stages, mobility, vfx,
                     allowLockOn, immunity, targetFilter,
                     statuses, recast, hitTriggers, castOrigin, displacements,
-                    comboChain, sustain, castPhase, cooldownExpr, energyCostExpr, passiveIds, casterEcho
+                    comboChain, sustain, castPhase, cooldownExpr, energyCostExpr, passiveIds, casterEcho, animation
             );
         } catch (SkillSpec.UnknownTransitionStage ex) {
             sink.error(ex.jsonPath(singleStageSyntax), ex.getMessage());
@@ -500,6 +507,16 @@ public final class SkillJsonReader {
                 optBool(o, "lock_aim", false),
                 optBool(o, "lock_cast", false),
                 optBool(o, "cancelable", true)
+        );
+    }
+
+    private static SkillAnimationSpec parseAnimation(JsonObject o) {
+        if (o == null) return SkillAnimationSpec.NONE;
+        onlyKeysIn(o, Set.of("windup", "active", "cancel_on_interrupt"), "animation");
+        return new SkillAnimationSpec(
+                optStr(o, "windup", ""),
+                optStr(o, "active", ""),
+                optBool(o, "cancel_on_interrupt", true)
         );
     }
 

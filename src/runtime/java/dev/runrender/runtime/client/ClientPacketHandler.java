@@ -1,5 +1,6 @@
 package dev.runrender.runtime.client;
 
+import dev.runrender.runtime.network.SkillPosePayload;
 import dev.runrender.runtime.network.VfxPayloads;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 
@@ -13,5 +14,9 @@ public final class ClientPacketHandler {
 
     public static void handleControl(VfxPayloads.Control payload, IPayloadContext ctx) {
         ctx.enqueueWork(() -> ClientVfxManager.handleSyncedControl(payload));
+    }
+
+    public static void handleSkillPose(SkillPosePayload payload, IPayloadContext ctx) {
+        ctx.enqueueWork(() -> SkillPoseClient.apply(payload));
     }
 }

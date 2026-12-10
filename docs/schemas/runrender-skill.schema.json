@@ -114,6 +114,7 @@
     "combo_chain": { "$ref": "#/$defs/comboChainSpec" },
     "sustain": { "$ref": "#/$defs/sustainSpec" },
     "cast_phase": { "$ref": "#/$defs/castPhaseSpec" },
+    "animation": { "$ref": "#/$defs/animationSpec" },
     "passive_ids": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "damage_immunity": {
       "type": "object",
@@ -195,6 +196,15 @@
         { "type": "integer", "minimum": 0 },
         { "type": "string", "minLength": 1 }
       ]
+    },
+    "animationSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "windup": { "type": "string", "pattern": "^[a-z0-9_.-]+:[a-z0-9/._-]+$", "maxLength": 128 },
+        "active": { "type": "string", "pattern": "^[a-z0-9_.-]+:[a-z0-9/._-]+$", "maxLength": 128 },
+        "cancel_on_interrupt": { "type": "boolean", "default": true }
+      }
     },
     "casterEchoSpec": {
       "type": "object",

@@ -83,3 +83,12 @@ file="META-INF/accesstransformer.cfg"
 # stop your mod loading on the server for example.
 #[features.${mod_id}]
 #openGLVersion="[3.2,)"
+
+
+# Optional client-side player animation playback; never bundle PAL in the RunRender jar.
+[[dependencies.${mod_id}]]
+    modId="player_animation_library"
+    type="optional"
+    versionRange="[1.2.10,)"
+    ordering="AFTER"
+    side="CLIENT"

@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "id": "runrender:demo_ground_slam",
+  "display_name": "Địa Chấn (PAL Demo)",
+  "cooldown_ticks": 55,
+  "energy_cost": 12,
+  "interrupt_damage": 1.0,
+  "allow_lock_on": false,
+  "target_filter": { "mode": "HOSTILE_ONLY" },
+  "cast_phase": {
+    "windup_ticks": 14,
+    "active_ticks": 1,
+    "recovery_ticks": 10,
+    "lock_move": true,
+    "lock_cast": true,
+    "cancelable": true
+  },
+  "animation": {
+    "windup": "runrender:ground_slam_windup",
+    "active": "runrender:ground_slam_impact",
+    "cancel_on_interrupt": true
+  },
+  "stage": {
+    "motion": { "mode": "CASTER_ATTACHED", "range": 3.5, "horizontal_only": true },
+    "detector": { "shape": "CONE_SWEEP", "half_angle_deg": 180, "vertical_tolerance": 1.7, "max_targets": 8 },
+    "cadence": { "mode": "DELAYED_CONTACT", "delay_ticks": 0 },
+    "effects": { "damage": 6, "knockback_strength": 0.6, "knockback_lift": 0.12, "melee_damage_source": true }
+  },
+  "vfx": { "asset": "runrender:arc_test/sky_strike", "tail_seconds": 0.5 }
+}

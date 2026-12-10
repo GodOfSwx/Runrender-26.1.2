@@ -38,8 +38,23 @@ public record SkillSpec(
         ExprValue cooldownExpr,
         ExprValue energyCostExpr,
         List<String> passiveIds,
-        CasterEchoSpec casterEcho
+        CasterEchoSpec casterEcho,
+        SkillAnimationSpec animation
 ) {
+    /** Source-compatible constructor for skills without client player animation bindings. */
+    public SkillSpec(String id, String displayName, int cooldownTicks, double energyCost, double interruptDamage,
+                    int maxCharges, ChargeSpec charge, List<SkillStageSpec> stages, MobilitySpec mobility,
+                    VfxBinding vfx, boolean allowLockOn, DamageImmunity damageImmunity, TargetFilter targetFilter,
+                    StatusSpec.SkillStatuses statuses, RecastSpec recast, List<HitTriggerSpec> hitTriggers,
+                    CastOriginSpec castOrigin, List<DisplacementSpec> displacements, ComboChainSpec comboChain,
+                    SustainSpec sustain, CastPhaseSpec castPhase, ExprValue cooldownExpr, ExprValue energyCostExpr,
+                    List<String> passiveIds, CasterEchoSpec casterEcho) {
+        this(id, displayName, cooldownTicks, energyCost, interruptDamage, maxCharges, charge, stages, mobility,
+                vfx, allowLockOn, damageImmunity, targetFilter, statuses, recast, hitTriggers, castOrigin,
+                displacements, comboChain, sustain, castPhase, cooldownExpr, energyCostExpr, passiveIds, casterEcho,
+                SkillAnimationSpec.NONE);
+    }
+
     /** Source-compatible constructor for skills without a caster echo. */
     public SkillSpec(String id, String displayName, int cooldownTicks, double energyCost, double interruptDamage,
                     int maxCharges, ChargeSpec charge, List<SkillStageSpec> stages, MobilitySpec mobility,
@@ -298,6 +313,7 @@ public record SkillSpec(
         comboChain = Objects.requireNonNullElse(comboChain, ComboChainSpec.NONE);
         sustain = Objects.requireNonNullElse(sustain, SustainSpec.NONE);
         castPhase = Objects.requireNonNullElse(castPhase, CastPhaseSpec.NONE);
+        animation = Objects.requireNonNullElse(animation, SkillAnimationSpec.NONE);
         Objects.requireNonNull(damageImmunity, "damageImmunity");
         Objects.requireNonNull(vfx, "vfx");
         passiveIds = sanitizeIdList(passiveIds);

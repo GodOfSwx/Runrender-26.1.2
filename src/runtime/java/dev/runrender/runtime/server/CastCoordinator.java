@@ -393,6 +393,7 @@ final class CastCoordinator {
             st.pendingWindups.put(player.getUUID(), new EngineServerState.PendingWindup(
                     player.level(), player.getUUID(), spec, stageIndex, chargeRatio, energySpent,
                     isComboStep, comboStepIndex, sustainSessionId, phase.cancelable(), now + phase.windupTicks()));
+            SkillPoseSync.sendWindup(player, spec);
             EngineHudSync.syncHud(st, player, "");
             return true;
         }
@@ -423,6 +424,7 @@ final class CastCoordinator {
             EngineHudSync.syncHud(st, player, "");
             return false;
         }
+        SkillPoseSync.sendActive(player, spec);
         if (isComboStep) {
             boolean completed = st.combos.recordStepCast(player.getUUID(), spec, comboStepIndex, now);
             if (completed) {
@@ -494,6 +496,7 @@ final class CastCoordinator {
         var windup = st.pendingWindups.get(id);
         if (windup != null && windup.cancelable()) {
             st.pendingWindups.remove(id);
+            SkillPoseSync.sendCancel(player, windup.spec());
             st.energy.refund(id, windup.energySpent(), now);
             clearControlLock(st, player);
             if (windup.sustainSessionId() > 0L) {
@@ -659,6 +662,7 @@ final class CastCoordinator {
                 continue;
             }
             if (st.status.isStunned(w.casterUuid(), now) || st.status.isSilenced(w.casterUuid(), now)) {
+                SkillPoseSync.sendCancel(player, w.spec());
                 st.energy.refund(w.casterUuid(), w.energySpent(), now);
                 if (w.sustainSessionId() > 0L) {
                     st.sustains.stop(w.casterUuid(), SustainTracker.StopReason.INTERRUPTED);
@@ -673,11 +677,15 @@ final class CastCoordinator {
                 st.tracedWindup = null;
                 trace.dispatching = trace.open();
             }
+            boolean dispatched;
             try {
-                finishStageDispatch(st, player, w.spec(), w.stageIndex(), w.chargeRatio(), -1L, w.energySpent(),
+                dispatched = finishStageDispatch(st, player, w.spec(), w.stageIndex(), w.chargeRatio(), -1L, w.energySpent(),
                         w.isComboStep(), w.comboStepIndex(), w.sustainSessionId(), now);
             } finally {
                 if (trace != null) trace.dispatching = false;
+            }
+            if (!dispatched) {
+                SkillPoseSync.sendCancel(player, w.spec());
             }
         }
     }
@@ -824,6 +832,7 @@ final class CastCoordinator {
         var w = st.pendingWindups.get(player.getUUID());
         if (w != null && w.cancelable()) {
             st.pendingWindups.remove(player.getUUID());
+            SkillPoseSync.sendCancel(player, w.spec());
             st.energy.refund(player.getUUID(), w.energySpent(), player.level().getGameTime());
             if (w.sustainSessionId() > 0L) {
                 st.sustains.stop(player.getUUID(), SustainTracker.StopReason.CANCEL);
@@ -836,6 +845,7 @@ final class CastCoordinator {
         if (player == null) return;
         var w = st.pendingWindups.remove(player.getUUID());
         if (w != null) {
+            SkillPoseSync.sendCancel(player, w.spec());
             st.energy.refund(player.getUUID(), w.energySpent(), player.level().getGameTime());
             if (w.sustainSessionId() > 0L) {
                 st.sustains.stop(player.getUUID(), SustainTracker.StopReason.INTERRUPTED);
@@ -857,7 +867,8 @@ final class CastCoordinator {
         if (player == null) return;
         UUID id = player.getUUID();
         st.bufferedPresses.remove(id);
-        st.pendingWindups.remove(id);
+        var windup = st.pendingWindups.remove(id);
+        if (windup != null) SkillPoseSync.sendCancel(player, windup.spec());
         if (st.trace != null && st.trace.owner.equals(id)) st.clearTrace();
         st.combos.clearPlayer(id);
         stopSustain(st, id, player, null, SustainTracker.StopReason.DISCONNECTED, now);
@@ -866,6 +877,9 @@ final class CastCoordinator {
 
     static void onCatalogReloaded(MinecraftServer server, EngineServerState st, long now) {
         st.bufferedPresses.clear();
+        for (var windup : st.pendingWindups.values()) {
+            SkillPoseSync.sendCancel(resolvePlayer(server, st, windup.casterUuid()), windup.spec());
+        }
         st.pendingWindups.clear();
         st.combos.clearMissingSkills(id -> SkillCatalog.get(id) != null);
         if (!st.sustains.activeTargetIds().isEmpty()) {
