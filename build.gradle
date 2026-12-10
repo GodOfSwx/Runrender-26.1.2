@@ -22,7 +22,7 @@ def engineMain = evaluationDependsOn(':engine').sourceSets.main
 
 sourceSets {
     main {
-        java.srcDirs = ['src/runtime/java']
+        java.srcDirs = ['src/runtime/java', 'src/shared/java']
         resources {
             srcDirs = ['src/runtime/resources', 'src/generated/resources']
             exclude("**/*.bbmodel") // BlockBench project files
@@ -138,7 +138,7 @@ tasks.named('test') {
 }
 
 tasks.named('check') {
-    dependsOn ':engine:check'
+    dependsOn ':engine:check', ':packlint:test'
 }
 
 tasks.named('jar', Jar) {

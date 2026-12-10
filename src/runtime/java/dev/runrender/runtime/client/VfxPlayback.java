@@ -42,7 +42,8 @@ public final class VfxPlayback {
     private final RenderSnapshot interp = RenderSnapshot.createDefault();
     private final RenderSnapshot[] subSnapshots = new RenderSnapshot[SUBSTEPS_PER_TICK + 1];
     private final VolumeSlicer volumeSlicer = new VolumeSlicer();
-    private final VolumeSlicer.QuadOutput volumeQuads = new VolumeSlicer.QuadOutput(2048);
+    // Most effects never render smoke. Grow one reusable output only when this playback actually needs it.
+    private VolumeSlicer.QuadOutput volumeQuads;
     private final Map<String, Identifier> textureCache = new HashMap<>();
     private final double[] particleBasis = new double[9];
 
@@ -759,6 +760,7 @@ public final class VfxPlayback {
 
     private void submitVolumes(CameraRenderState state, VolumeBuffer vb) {
         if (vb.count() == 0) return;
+        if (volumeQuads == null) volumeQuads = new VolumeSlicer.QuadOutput(2048);
         volumeSlicer.sliceInto(vb, state.pos.x, state.pos.y, state.pos.z, volumeQuads);
         int qCount = volumeQuads.quadCount();
         if (qCount == 0) return;

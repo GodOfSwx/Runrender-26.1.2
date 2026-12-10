@@ -212,11 +212,11 @@ public final class SkillCommands {
         int errCount = errs;
         int warnCount = warns;
         source.sendFailure(Component.literal(
-                "Reloaded " + res.skillCount() + " skills with " + errCount + " error(s), " + warnCount + " warning(s):"));
+                "Reload rejected; keeping " + res.skillCount() + " active skills. " + errCount + " error(s), " + warnCount + " warning(s):"));
         for (Diagnostic d : res.diagnostics()) {
             source.sendFailure(Component.literal("  " + d.format()));
         }
-        return res.skillCount();
+        return 0;
     }
 
     private static int validateSkills(CommandSourceStack source, String filter) {

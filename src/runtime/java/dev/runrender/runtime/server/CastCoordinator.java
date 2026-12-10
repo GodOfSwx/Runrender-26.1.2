@@ -186,7 +186,7 @@ final class CastCoordinator {
         }
 
         if (spec.recast().enabled()) {
-            var recast = st.recasts.tryConsume(id, spec.id(), now);
+            var recast = st.recasts.peek(id, spec.id(), now);
             if (recast.status() == RecastTracker.Status.TOO_EARLY) {
                 long rem = st.recasts.minDelayRemainingTicks(id, spec.id(), now);
                 if (allowBuffer && rem > 0L && rem <= bufferWindowTicks()) {
@@ -196,8 +196,8 @@ final class CastCoordinator {
             }
             if (recast.status() == RecastTracker.Status.READY) {
                 st.bufferedPresses.remove(id);
-                executeRecast(st, player, spec, recast.activeId(), recast.spec(), now);
-                return PressOutcome.EXECUTED;
+                return executeRecast(st, player, spec, recast.activeId(), recast.spec(), now)
+                        ? PressOutcome.EXECUTED : PressOutcome.HARD_REJECTED;
             }
         }
 
@@ -571,27 +571,35 @@ final class CastCoordinator {
         return StageRunner.capacityRejection(st, casterUuid, spec);
     }
 
-    private static void executeRecast(
+    private static boolean executeRecast(
             EngineServerState st, ServerPlayer player, SkillSpec spec,
             long activeId, RecastSpec rSpec, long now
     ) {
         if (st.status.isStunned(player.getUUID(), now)) {
             EngineHudSync.notifyRejection(st, player, "skill.runrender.feedback.stunned", 0L);
-            return;
+            return false;
         }
         if (st.status.isSilenced(player.getUUID(), now)) {
             EngineHudSync.notifyRejection(st, player, "skill.runrender.feedback.silenced", 0L);
-            return;
+            return false;
         }
         double recastCost = EngineExprSupport.evalRecastEnergyCost(st, spec, rSpec, player, now);
         if (recastCost > 0.0 && !st.energy.trySpend(player.getUUID(), recastCost, now)) {
             EngineHudSync.notifyRejection(st, player, "skill.runrender.feedback.no_energy", 0L);
-            return;
+            return false;
         }
+        // Reserve the old window only after all ordinary rejections. A successful stage
+        // transition can arm another window with the same activeId during dispatch.
+        if (rSpec.endOnRecast()) st.recasts.disarmIfId(player.getUUID(), spec.id(), activeId);
         if (!StageRunner.executeRecast(st, player, spec, activeId, rSpec, now)) {
+            // Invalid/stale stage: release the reservation, not the next cast's recast window.
+            if (recastCost > 0.0) st.energy.refund(player.getUUID(), recastCost, now);
             st.recasts.disarmIfId(player.getUUID(), spec.id(), activeId);
+            EngineHudSync.syncHud(st, player, "");
+            return false;
         }
         EngineHudSync.syncHud(st, player, "");
+        return true;
     }
 
     static void stepControlLocks(MinecraftServer server, EngineServerState st, long now) {

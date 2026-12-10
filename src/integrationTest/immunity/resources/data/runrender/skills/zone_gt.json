@@ -33,6 +33,7 @@
   "recast": {
     "enabled": true,
     "min_delay_ticks": 2,
+    "energy_cost": 7.0,
     "end_on_recast": true
   },
   "hit_triggers": [

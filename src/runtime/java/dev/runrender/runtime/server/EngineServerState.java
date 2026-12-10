@@ -78,6 +78,7 @@ final class EngineServerState {
     final List<PendingWindup> windupReadyScratch = new ArrayList<>();
     final List<BufferedPress> bufferCheckScratch = new ArrayList<>();
     final List<StageInstance> activeStages = new ArrayList<>();
+    final StagePairIndex stagePairIndex = new StagePairIndex();
     final StageInteractionResolver.PairTracker stageInteractions = new StageInteractionResolver.PairTracker();
     final List<StageInteractionResolver.MatchedInteraction> stageMatchScratch = new ArrayList<>();
     final List<PendingSalvo> pendingSalvos = new ArrayList<>();

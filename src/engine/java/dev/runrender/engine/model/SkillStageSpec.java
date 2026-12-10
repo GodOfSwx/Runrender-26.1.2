@@ -118,6 +118,11 @@ public record SkillStageSpec(
         return Collections.unmodifiableSet(merged);
     }
 
+    /** Allocation-free predicate, including the implicit projectile-blocking rule. */
+    public boolean hasEffectiveInteractions() {
+        return effects.blockProjectiles() || !interactions.isEmpty();
+    }
+
     public List<StageInteractionSpec> effectiveInteractions() {
         if (!effects.blockProjectiles()) {
             return interactions;

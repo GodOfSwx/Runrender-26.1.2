@@ -63,6 +63,10 @@ public final class ClientVfxManager {
     }
     private static final double PREVIEW_DISTANCE = 8.2;
     private static final int MAX_LOCAL = 16;
+    // Cosmetic admission only: reserve headroom for nearby/player-attached effects.
+    // An admitted effect is never evicted to make room for an unrelated start.
+    private static final SyncedVfxBudget SYNCED_BUDGET = new SyncedVfxBudget(64, 8, 8, 2);
+    private static final double PRIORITY_DISTANCE_SQ = 16.0 * 16.0;
 
     private static final KeyMapping.Category KEY_CATEGORY =
             new KeyMapping.Category(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vfx"));
@@ -389,10 +393,19 @@ public final class ClientVfxManager {
         var game = Minecraft.getInstance();
         if (game.level == null) return;
         if (activeWorld != game.level) clearAll();
-        VfxPlayback existing = SYNCED.remove(msg.instanceId());
-        if (existing != null) existing.stop();
         long now = game.level.getGameTime();
-        if (now >= msg.expiresAtGameTime()) return;
+        VfxPlayback existing = SYNCED.get(msg.instanceId());
+        if (now >= msg.expiresAtGameTime()) {
+            if (existing != null) {
+                existing.stop();
+                SYNCED.remove(msg.instanceId());
+            }
+            return;
+        }
+        boolean priority = game.player != null && ((msg.anchorMode() != VfxPayloads.ANCHOR_WORLD
+                && msg.anchorEntityId() == game.player.getId())
+                || game.player.distanceToSqr(msg.x(), msg.y(), msg.z()) <= PRIORITY_DISTANCE_SQ);
+        if (!SYNCED_BUDGET.tryStart(SYNCED.size(), existing != null, priority)) return;
 
         try {
             SkillDefinition def = VdfAssetCatalog.loadOrReload(game.getResourceManager(), msg.asset());
@@ -410,6 +423,7 @@ public final class ClientVfxManager {
             if (msg.orbit() != null) pb.configureOrbit(msg.orbit(), origin);
             pb.syncAnchor(game.level, msg.rightOffset(), msg.upOffset(), msg.forwardOffset());
             pb.beginSynced(msg, now);
+            if (existing != null) existing.stop();
             SYNCED.put(msg.instanceId(), pb);
             activeWorld = game.level;
             if (game.player != null) {
@@ -565,6 +579,7 @@ public final class ClientVfxManager {
 
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
+        SYNCED_BUDGET.nextTick();
         var game = Minecraft.getInstance();
         while (WORKBENCH_KEY.consumeClick()) {
             openWorkbench();
@@ -618,6 +633,7 @@ public final class ClientVfxManager {
     @SubscribeEvent
     public static void logout(ClientPlayerNetworkEvent.LoggingOut event) {
         clearAll();
+        SYNCED_BUDGET.nextTick();
         workbenchParams.clear();
         DistortionPipeline.clear();
         ObjMeshCache.clear();

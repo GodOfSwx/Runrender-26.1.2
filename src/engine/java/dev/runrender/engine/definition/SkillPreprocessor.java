@@ -62,6 +62,7 @@ public final class SkillPreprocessor {
         final String keyId;
         String effectiveId;
         boolean isAbstract;
+        int extendsDepth;
         JsonObject rawObject;
         JsonObject mergedObject;
         VisitState state = VisitState.UNVISITED;
@@ -130,7 +131,7 @@ public final class SkillPreprocessor {
         // Pass 2: Resolve 'extends' inheritance with cycle & missing-parent detection
         for (RawEntry entry : orderedEntries) {
             if (entry.state == VisitState.UNVISITED) {
-                resolveExtends(entry, byEffectiveId, diagnostics, new ArrayList<>());
+                resolveExtends(entry, byEffectiveId, diagnostics);
             }
         }
 
@@ -206,6 +207,16 @@ public final class SkillPreprocessor {
         for (SkillSpecEntry entry : skillRes.compiledSkills().values()) {
             skillMap.put(entry.skillId(), entry.spec());
         }
+        if (skillMap.size() > CatalogLimits.MAX_SKILLS) {
+            diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, "<catalog>", "$",
+                    "Catalog contains " + skillMap.size() + " playable skills; maximum is " + CatalogLimits.MAX_SKILLS));
+        }
+        for (var spec : skillMap.values()) {
+            if (spec.id().length() > CatalogLimits.MAX_OPTION_CHARS || spec.displayName().length() > CatalogLimits.MAX_OPTION_CHARS) {
+                diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, spec.id(), "$",
+                        "Catalog skill ID and display name must fit " + CatalogLimits.MAX_OPTION_CHARS + " characters each"));
+            }
+        }
         SkillValidator.validateBundle(skillMap, reactions, passives, engineConfig, diagnostics);
         return new CompileBundleResult(skillRes.compiledSkills(), reactions, passives, diagnostics);
     }
@@ -236,78 +247,57 @@ public final class SkillPreprocessor {
         return out;
     }
 
-    private static void resolveExtends(
-            RawEntry entry,
-            Map<String, RawEntry> byId,
-            List<Diagnostic> diagnostics,
-            List<String> chain
-    ) {
-        if (entry.state == VisitState.RESOLVED || entry.state == VisitState.FAILED) {
-            return;
-        }
-        if (entry.state == VisitState.VISITING) {
-            chain.add(entry.effectiveId);
-            diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, entry.effectiveId, "$.extends",
-                    "Circular extends inheritance detected: " + String.join(" -> ", chain)));
-            entry.state = VisitState.FAILED;
-            return;
-        }
-
-        JsonObject raw = entry.rawObject;
-        if (!raw.has("extends") || raw.get("extends").isJsonNull()) {
-            entry.mergedObject = raw.deepCopy();
-            entry.state = VisitState.RESOLVED;
-            return;
-        }
-
-        JsonElement extEl = raw.get("extends");
-        if (!extEl.isJsonPrimitive() || !extEl.getAsJsonPrimitive().isString() || extEl.getAsString().isBlank()) {
-            diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, entry.effectiveId, "$.extends",
-                    "Field 'extends' must be a non-empty skill ID string"));
-            entry.state = VisitState.FAILED;
-            return;
+    /** Resolve iteratively: the depth limit must not depend on file ordering or cached parents. */
+    private static void resolveExtends(RawEntry entry, Map<String, RawEntry> byId, List<Diagnostic> diagnostics) {
+        List<RawEntry> children = new ArrayList<>();
+        RawEntry node = entry;
+        while (node.state == VisitState.UNVISITED) {
+            JsonElement ext = node.rawObject.get("extends");
+            if (ext == null || ext.isJsonNull()) {
+                node.mergedObject = node.rawObject.deepCopy();
+                node.state = VisitState.RESOLVED;
+                break;
+            }
+            if (!ext.isJsonPrimitive() || !ext.getAsJsonPrimitive().isString() || ext.getAsString().isBlank()) {
+                rejectParent(node, diagnostics, "Field 'extends' must be a non-empty skill ID string");
+                break;
+            }
+            String ref = normalizeId(ext.getAsString().trim(), node.effectiveId);
+            RawEntry parent = byId.get(ref);
+            if (parent == null) {
+                rejectParent(node, diagnostics, "Parent skill '" + ref + "' not found");
+                break;
+            }
+            if (parent.state == VisitState.VISITING || parent == node) {
+                rejectParent(node, diagnostics, "Circular extends inheritance detected at '" + ref + "'");
+                break;
+            }
+            node.state = VisitState.VISITING;
+            children.add(node);
+            node = parent;
         }
 
-        String parentRef = normalizeId(extEl.getAsString().trim(), entry.effectiveId);
-        RawEntry parent = byId.get(parentRef);
-        if (parent == null) {
-            diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, entry.effectiveId, "$.extends",
-                    "Parent skill '" + parentRef + "' not found"));
-            entry.state = VisitState.FAILED;
-            return;
+        for (int i = children.size() - 1; i >= 0; i--) {
+            RawEntry child = children.get(i);
+            if (node.state != VisitState.RESOLVED) {
+                rejectParent(child, diagnostics, "Cannot inherit from failed parent skill '" + node.effectiveId + "'");
+            } else if (node.extendsDepth >= CatalogLimits.MAX_EXTENDS_DEPTH) {
+                rejectParent(child, diagnostics, "Inheritance exceeds " + CatalogLimits.MAX_EXTENDS_DEPTH + " parent links");
+            } else {
+                child.extendsDepth = node.extendsDepth + 1;
+                JsonObject merged = mergeSkillObjects(node.mergedObject, child.rawObject);
+                if (!child.rawObject.has("abstract")) merged.remove("abstract");
+                if (!child.rawObject.has("id")) merged.addProperty("id", child.effectiveId);
+                child.mergedObject = merged;
+                child.state = VisitState.RESOLVED;
+            }
+            node = child;
         }
+    }
 
-        entry.state = VisitState.VISITING;
-        chain.add(entry.effectiveId);
-        if (parent.state == VisitState.VISITING) {
-            chain.add(parent.effectiveId);
-            diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, entry.effectiveId, "$.extends",
-                    "Circular extends inheritance detected: " + String.join(" -> ", chain)));
-            entry.state = VisitState.FAILED;
-            return;
-        }
-        if (parent.state == VisitState.UNVISITED) {
-            resolveExtends(parent, byId, diagnostics, chain);
-        }
-        chain.remove(chain.size() - 1);
-
-        if (parent.state != VisitState.RESOLVED || parent.mergedObject == null) {
-            diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, entry.effectiveId, "$.extends",
-                    "Cannot inherit from failed parent skill '" + parentRef + "'"));
-            entry.state = VisitState.FAILED;
-            return;
-        }
-
-        JsonObject merged = mergeSkillObjects(parent.mergedObject, raw);
-        // Never inherit parent's abstract flag or parent's id when child omitted it.
-        if (!raw.has("abstract")) {
-            merged.remove("abstract");
-        }
-        if (!raw.has("id")) {
-            merged.addProperty("id", entry.effectiveId);
-        }
-        entry.mergedObject = merged;
-        entry.state = VisitState.RESOLVED;
+    private static void rejectParent(RawEntry entry, List<Diagnostic> diagnostics, String message) {
+        diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, entry.effectiveId, "$.extends", message));
+        entry.state = VisitState.FAILED;
     }
 
     private static JsonObject mergeSkillObjects(JsonObject parent, JsonObject child) {

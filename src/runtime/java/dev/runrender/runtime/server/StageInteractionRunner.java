@@ -71,18 +71,26 @@ final class StageInteractionRunner {
         int count = st.activeStages.size();
         if (count < 2) return;
 
+        StagePairIndex pairs = st.stagePairIndex;
+        pairs.begin(count);
+        for (int i = count - 1; i >= 0; i--) {
+            StageInstance stage = st.activeStages.get(i);
+            pairs.add(i, stage.level, stage.stage().hasEffectiveInteractions());
+        }
+        pairs.finish();
+
         for (int i = 0; i < count; i++) {
             StageInstance a = st.activeStages.get(i);
             if (a.pendingCancel) continue;
             if (a.envelope != null && !a.envelope.isGameplayActive(now - a.stageStartTick)) continue;
             List<StageInteractionSpec> rulesA = a.stage().effectiveInteractions();
 
-            for (int j = i + 1; j < count; j++) {
+            boolean anyPartner = !rulesA.isEmpty();
+            for (int j = pairs.next(i, anyPartner); j >= 0; j = pairs.next(j, anyPartner)) {
                 StageInstance b = st.activeStages.get(j);
-                if (b.pendingCancel || a.level != b.level) continue;
+                if (b.pendingCancel) continue;
                 if (b.envelope != null && !b.envelope.isGameplayActive(now - b.stageStartTick)) continue;
                 List<StageInteractionSpec> rulesB = b.stage().effectiveInteractions();
-                if (rulesA.isEmpty() && rulesB.isEmpty()) continue;
                 if (!st.stageInteractions.canInteract(a.activeId, b.activeId, now)) continue;
                 if (!intersectsStages(a, b, st.vecScratch)) continue;
 
