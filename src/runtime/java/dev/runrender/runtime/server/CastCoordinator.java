@@ -16,6 +16,7 @@ import dev.runrender.runtime.RunRenderMod;
 import dev.runrender.runtime.api.CastOriginResolver;
 import dev.runrender.runtime.api.VfxAnchor;
 import dev.runrender.runtime.network.EnginePayloads;
+import dev.runrender.runtime.network.SkillPosePayload.Phase;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -376,6 +377,7 @@ final class CastCoordinator {
             st.pendingWindups.put(player.getUUID(), new EngineServerState.PendingWindup(
                     player.level(), player.getUUID(), spec, stageIndex, chargeRatio, energySpent,
                     isComboStep, comboStepIndex, sustainSessionId, phase.cancelable(), now + phase.windupTicks()));
+            GroundSlamPose.signal(player, spec, Phase.WINDUP);
             EngineHudSync.syncHud(st, player, "");
             return true;
         }
@@ -405,6 +407,7 @@ final class CastCoordinator {
             EngineHudSync.syncHud(st, player, "");
             return false;
         }
+        GroundSlamPose.signal(player, spec, Phase.IMPACT);
         if (isComboStep) {
             boolean completed = st.combos.recordStepCast(player.getUUID(), spec, comboStepIndex, now);
             if (completed) {
@@ -476,6 +479,7 @@ final class CastCoordinator {
         var windup = st.pendingWindups.get(id);
         if (windup != null && windup.cancelable()) {
             st.pendingWindups.remove(id);
+            GroundSlamPose.signal(player, windup.spec(), Phase.CANCEL);
             st.energy.refund(id, windup.energySpent(), now);
             clearControlLock(st, player);
             if (windup.sustainSessionId() > 0L) {
@@ -640,6 +644,7 @@ final class CastCoordinator {
                 continue;
             }
             if (st.status.isStunned(w.casterUuid(), now) || st.status.isSilenced(w.casterUuid(), now)) {
+                GroundSlamPose.signal(player, w.spec(), Phase.CANCEL);
                 st.energy.refund(w.casterUuid(), w.energySpent(), now);
                 if (w.sustainSessionId() > 0L) {
                     st.sustains.stop(w.casterUuid(), SustainTracker.StopReason.INTERRUPTED);
@@ -648,8 +653,10 @@ final class CastCoordinator {
                 EngineHudSync.syncHud(st, player, "");
                 continue;
             }
-            finishStageDispatch(st, player, w.spec(), w.stageIndex(), w.chargeRatio(), -1L, w.energySpent(),
-                    w.isComboStep(), w.comboStepIndex(), w.sustainSessionId(), now);
+            if (!finishStageDispatch(st, player, w.spec(), w.stageIndex(), w.chargeRatio(), -1L, w.energySpent(),
+                    w.isComboStep(), w.comboStepIndex(), w.sustainSessionId(), now)) {
+                GroundSlamPose.signal(player, w.spec(), Phase.CANCEL);
+            }
         }
     }
 
@@ -795,6 +802,7 @@ final class CastCoordinator {
         var w = st.pendingWindups.get(player.getUUID());
         if (w != null && w.cancelable()) {
             st.pendingWindups.remove(player.getUUID());
+            GroundSlamPose.signal(player, w.spec(), Phase.CANCEL);
             st.energy.refund(player.getUUID(), w.energySpent(), player.level().getGameTime());
             clearControlLock(st, player);
         }
@@ -804,6 +812,7 @@ final class CastCoordinator {
         if (player == null) return;
         var w = st.pendingWindups.remove(player.getUUID());
         if (w != null) {
+            GroundSlamPose.signal(player, w.spec(), Phase.CANCEL);
             st.energy.refund(player.getUUID(), w.energySpent(), player.level().getGameTime());
             if (w.sustainSessionId() > 0L) {
                 st.sustains.stop(player.getUUID(), SustainTracker.StopReason.INTERRUPTED);
@@ -825,7 +834,8 @@ final class CastCoordinator {
         if (player == null) return;
         UUID id = player.getUUID();
         st.bufferedPresses.remove(id);
-        st.pendingWindups.remove(id);
+        var windup = st.pendingWindups.remove(id);
+        if (windup != null) GroundSlamPose.signal(player, windup.spec(), Phase.CANCEL);
         st.combos.clearPlayer(id);
         stopSustain(st, id, player, null, SustainTracker.StopReason.DISCONNECTED, now);
         clearControlLock(st, player);
@@ -833,6 +843,9 @@ final class CastCoordinator {
 
     static void onCatalogReloaded(MinecraftServer server, EngineServerState st, long now) {
         st.bufferedPresses.clear();
+        for (var windup : st.pendingWindups.values()) {
+            GroundSlamPose.signal(resolvePlayer(server, st, windup.casterUuid()), windup.spec(), Phase.CANCEL);
+        }
         st.pendingWindups.clear();
         st.combos.clearMissingSkills(id -> SkillCatalog.get(id) != null);
         if (!st.sustains.activeTargetIds().isEmpty()) {

@@ -338,9 +338,10 @@ public final class VfxPayloads {
 
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("10");
+        PayloadRegistrar registrar = event.registrar("11");
         registrar.playToClient(Start.TYPE, Start.STREAM_CODEC, ClientPacketHandler::handleStart);
         registrar.playToClient(Control.TYPE, Control.STREAM_CODEC, ClientPacketHandler::handleControl);
         EnginePayloads.register(registrar);
+        SkillPosePayload.register(registrar);
     }
 }

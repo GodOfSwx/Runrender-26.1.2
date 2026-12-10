@@ -32,6 +32,16 @@ sourceSets {
 }
 
 repositories {
+    maven {
+        name = 'ModrinthPAL'
+        url = uri('https://api.modrinth.com/maven')
+        content { includeModule('maven.modrinth', 'player-animation-library') }
+    }
+    maven {
+        name = 'PALTestLibraries'
+        url = uri('https://repo.redlance.org/public')
+        content { includeGroup('org.redlance.mochafloats') }
+    }
 }
 
 base {
@@ -126,14 +136,21 @@ configurations {
 dependencies {
     compileOnly project(':core')
     compileOnly project(':engine')
+    // PAL 1.2.10+26.1, pinned to its published Minecraft 26.1.x NeoForge-compatible jar.
+    implementation 'maven.modrinth:player-animation-library:edC6tpuF'
 
     testImplementation files(coreMain.output, engineMain.output)
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // Plain JUnit does not unpack the MoLang runtime embedded inside the PAL mod jar.
+    testRuntimeOnly 'org.redlance.mochafloats:runtime:6.2.0'
 }
 
 tasks.named('processTestResources') {
+    from('docs/examples/pal-ground-slam') {
+        into 'pal-ground-slam'
+    }
     from('docs/examples/astra-showcase') {
         into 'astra-showcase'
     }

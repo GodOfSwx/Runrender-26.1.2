@@ -1,0 +1,7 @@
+{
+  "pack": {
+    "description": "RunRender: PAL ground slam prototype",
+    "min_format": [101, 1],
+    "max_format": [101, 1]
+  }
+}
