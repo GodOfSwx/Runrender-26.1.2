@@ -20,7 +20,7 @@ Phím cast mặc định là **K**. Không bật pack thì danh sách skill mặ
 - **`stage.spawn_pattern.count`** là số nguyên `1..32` hoặc biểu thức.
   Ví dụ: `"count": "1 + floor(charge_ratio * 3) + min(caster.stacks('runrender:focus'), nearby_targets)"`.
   `nearby_targets` đếm mục tiêu hợp lệ quanh điểm sinh; `nearby_radius` mặc định
-  8 block, tối đa 16. Khi rất đông, server chỉ xét tối đa 64 ứng viên.
+  8 block, tối đa 16. Server dừng đếm khi đã tìm đủ 32 mục tiêu hợp lệ.
   Kết quả được làm tròn rồi giới hạn trong `1..32`.
   `SINGLE` vẫn chỉ sinh một bản; các giới hạn stage vẫn được áp dụng.
 - **`stage.transitions`**: `on_entity_hit`, `on_block_hit` và `on_expire`
