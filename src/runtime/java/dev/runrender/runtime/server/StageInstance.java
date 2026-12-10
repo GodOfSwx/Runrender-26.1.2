@@ -30,6 +30,8 @@ final class StageInstance {
     final long launchTick;
     long vfxInstanceId;
 
+    int emittedClones;
+    long lastCloneAttemptTick = Long.MIN_VALUE;
     StageContext context;
     UUID stepTriggerTargetUuid;
 
@@ -92,6 +94,44 @@ final class StageInstance {
         this.stageStartTick = launchTick;
         this.vfxInstanceId = vfxInstanceId;
         this.context = StageContext.root(UUID.randomUUID(), chargeRatio, launchTick);
+    }
+
+    /** Fork only after movement and interactions settle; never run initStage or replay cast effects. */
+    StageInstance(StageInstance from, long newId, Entity currentOwner) {
+        this.activeId = newId;
+        this.level = from.level;
+        this.initialCasterUuid = from.initialCasterUuid;
+        this.casterUuid = from.casterUuid;
+        this.casterRef = new WeakReference<>(currentOwner);
+        this.spec = from.spec;
+        this.chargeRatio = from.chargeRatio;
+        this.launchTick = from.launchTick;
+        this.stageStartTick = from.stageStartTick;
+        this.endTick = from.endTick;
+        this.vfxInstanceId = -1L;
+        this.context = from.context.forClone();
+        this.stageIndex = from.stageIndex;
+        this.comboStepIndex = from.comboStepIndex;
+        this.resolvedDetectorRadius = from.resolvedDetectorRadius;
+        this.phaseAngleDeg = from.phaseAngleDeg;
+        this.posX = from.posX; this.posY = from.posY; this.posZ = from.posZ;
+        capturePrevPos(); // no collision sweep over the parent's already-travelled segment
+        this.velX = from.velX; this.velY = from.velY; this.velZ = from.velZ;
+        this.dirX = from.dirX; this.dirY = from.dirY; this.dirZ = from.dirZ;
+        this.travelled = from.travelled;
+        this.sustainSessionId = from.sustainSessionId;
+        this.reflectionCount = from.reflectionCount;
+        this.vfxServerWorldDriven = from.vfxServerWorldDriven;
+        this.straightKinematics = from.straightKinematics == null ? null : from.straightKinematics.fork();
+        this.arcOriginX = from.arcOriginX; this.arcOriginY = from.arcOriginY; this.arcOriginZ = from.arcOriginZ;
+        this.arcTargetX = from.arcTargetX; this.arcTargetY = from.arcTargetY; this.arcTargetZ = from.arcTargetZ;
+        this.arcLength = from.arcLength; this.arcProgress = from.arcProgress;
+        this.cadence = from.cadence == null ? null : from.cadence.fork();
+        this.envelope = from.envelope; // immutable
+    }
+
+    double flightDistance() {
+        return straightKinematics == null ? travelled : straightKinematics.travelled();
     }
 
     boolean killedInStep;

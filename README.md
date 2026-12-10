@@ -78,3 +78,6 @@ Linter dùng bộ biên dịch skill của engine (gồm `extends`, biến, reac
 quy tắc đối chiếu skill–VDF với client (asset, tham số, tín hiệu). Kết quả gồm đường dẫn tệp và trường JSON.
 Lỗi trả mã thoát khác 0; cảnh báo không làm hỏng build. Không cần khởi chạy client hoặc server. Chạy bộ kiểm thử
 bằng `.\gradlew.bat :packlint:test`.
+
+Thử bốn cơ chế stage và phân thân bằng [datapack mẫu tùy chọn](docs/stage-expansion.md).
+Kiểm tra pack mẫu trước khi mở game bằng `.\gradlew.bat :packlint:lintStageExpansionExamples`.

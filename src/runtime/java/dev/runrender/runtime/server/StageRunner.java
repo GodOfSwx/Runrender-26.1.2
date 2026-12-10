@@ -97,6 +97,18 @@ final class StageRunner {
                 serverCount++;
             }
         }
+        // A dynamic staggered stage reserves its delayed slots along with live instances.
+        if (!targetStage.spawnPattern().countExpr().isConstant()) {
+            for (int i = 0; i < st.pendingSalvos.size(); i++) {
+                var queued = st.pendingSalvos.get(i);
+                if (queued.spec().id().equals(spec.id())) {
+                    serverCount++;
+                    if (casterUuid != null && casterUuid.equals(queued.casterUuid())) casterCount++;
+                } else if (queued.spec().stages().get(queued.stageIndex()).motion().getClass() == targetStage.motion().getClass()) {
+                    serverCount++;
+                }
+            }
+        }
         if (serverCount + needed > targetStage.maxActivePerServer()) return false;
         return targetStage.maxActivePerCaster() <= 0 || casterCount + needed <= targetStage.maxActivePerCaster();
     }
@@ -131,12 +143,11 @@ final class StageRunner {
         boolean horizontal = entry.motion() instanceof SkillMotionSpec.WallFrame
                 || (entry.motion() instanceof SkillMotionSpec.CasterAttached ca && ca.horizontalOnly());
         Vec3 sweepAim = horizontal ? SkillAimQueries.horizontalAim(aim, Math.toRadians(player.getYRot())) : null;
-        if (applyMobility) {
-            CombatResolver.applyMobility(st, player, spec,
-                    sweepAim != null && spec.mobility().kind() == SkillSpec.MobilityKind.DASH ? sweepAim : aim);
-        }
-        return launch(st, player, spec, stageIndex, chargeRatio, existingVfxId, sustainSessionId,
-                comboStepIndex, now, eyes, aim, sweepAim, target);
+        boolean launched = launch(st, player, spec, stageIndex, chargeRatio, existingVfxId, sustainSessionId,
+                comboStepIndex, now, eyes, aim, sweepAim, target, applyMobility);
+        // Only a committed cast can summon an echo; sustain repeats cannot create or refresh one.
+        if (launched && applyMobility) st.casterEchoes.onCast(player, spec, now);
+        return launched;
     }
 
     static boolean launch(
@@ -161,24 +172,47 @@ final class StageRunner {
             long existingVfxId, long sustainSessionId, int comboStepIndex, long now,
             Vec3 eyes, Vec3 aim, Vec3 sweepAim, LivingEntity lockedTarget
     ) {
+        return launch(st, player, spec, stageIndex, chargeRatio, existingVfxId, sustainSessionId, comboStepIndex,
+                now, eyes, aim, sweepAim, lockedTarget, false);
+    }
+
+    private static boolean launch(
+            EngineServerState st, ServerPlayer player, SkillSpec spec, int stageIndex, double chargeRatio,
+            long existingVfxId, long sustainSessionId, int comboStepIndex, long now,
+            Vec3 eyes, Vec3 aim, Vec3 sweepAim, LivingEntity lockedTarget, boolean applyMobility
+    ) {
         SkillStageSpec entry = spec.stages().get(stageIndex);
+        StageContext rootContext = StageContext.root(UUID.randomUUID(), chargeRatio, now);
+        var pattern = SpawnCountResolver.resolve(st, player.level(), player, player.getUUID(), spec, entry,
+                rootContext, eyes, lockedTarget, comboStepIndex, now);
+        if (!entry.spawnPattern().countExpr().isConstant()
+                && !hasStageCapacity(st, player.getUUID(), spec, entry, pattern.effectiveCount())) {
+            if (existingVfxId > 0L) VfxServerRuntime.stop(existingVfxId);
+            return false;
+        }
+        if (applyMobility) {
+            CombatResolver.applyMobility(st, player, spec,
+                    sweepAim != null && spec.mobility().kind() == SkillSpec.MobilityKind.DASH ? sweepAim : aim);
+        }
         boolean reuseExistingVfx = existingVfxId > 0L
                 && entry.motion() instanceof SkillMotionSpec.Straight s && !s.homing().active()
-                && entry.spawnPattern().effectiveCount() == 1;
+                && pattern.effectiveCount() == 1;
         if (existingVfxId > 0L && !reuseExistingVfx) {
             VfxServerRuntime.stop(existingVfxId);
             existingVfxId = -1L;
         }
 
-        StageContext rootContext = StageContext.root(UUID.randomUUID(), chargeRatio, now);
+        // A dynamic launch can synchronously trigger a second pattern; do not overwrite its parent's slots.
+        List<SpawnPatternCalculator.SpawnSlot> slots = entry.spawnPattern().countExpr().isConstant()
+                ? st.spawnSlotsScratch : new ArrayList<>(pattern.effectiveCount());
         SpawnPatternCalculator.generateInto(
-                entry.spawnPattern(), aim.x, aim.y, aim.z, now ^ st.allocateInstanceId(), st.spawnSlotsScratch);
-        if (st.spawnSlotsScratch.isEmpty()) return false;
+                pattern, aim.x, aim.y, aim.z, now ^ st.allocateInstanceId(), slots);
+        if (slots.isEmpty()) return false;
 
         boolean anyStarted = false;
-        int total = st.spawnSlotsScratch.size();
+        int total = slots.size();
         for (int i = 0; i < total; i++) {
-            SpawnPatternCalculator.SpawnSlot slot = st.spawnSlotsScratch.get(i);
+            SpawnPatternCalculator.SpawnSlot slot = slots.get(i);
             long slotVfxId = (i == 0 && reuseExistingVfx) ? existingVfxId : -1L;
             if (slot.delayTicks() > 0) {
                 st.pendingSalvos.add(new EngineServerState.PendingSalvo(
@@ -350,14 +384,17 @@ final class StageRunner {
                         inst.dirZ = inst.straightKinematics.dirZ();
                     } else if (hit.hit) {
                         Vec3 hitPos = new Vec3(hit.x, hit.y, hit.z);
+                        inst.posX = hit.x; inst.posY = hit.y; inst.posZ = hit.z;
+                        var routes = hit.isBlock ? stage.transitions().blockHitRoutes() : stage.transitions().entityHitRoutes();
+                        LivingEntity struck = !hit.isBlock && level.getEntity(hit.entityId) instanceof LivingEntity e ? e : null;
+                        var next = selectTransition(st, inst, player, routes, struck, now);
                         double backoff = Math.max(0.15, eyes.distanceTo(hitPos) * 0.85);
                         Vec3 muzzle = eyes.add(launchAim.scale(backoff));
                         VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().releaseSignal(), muzzle, launchAim);
                         VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().hitSignal(), hitPos, launchAim);
                         StageDetectorRunner.resolveImpact(st, level, inst.casterUuid, player, spec, stage,
                                 inst.chargeRatio, hitPos, launchAim, hit.isBlock ? -1 : hit.entityId, inst, LOGGER);
-                        if (trySwitchOnKill(st, inst, player, now)) return true;
-                        if (!initialCast) st.activeStages.remove(inst);
+                        finishLaunchContact(st, inst, player, next, struck, now);
                         return true;
                     }
                     VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().releaseSignal(), desiredOrigin, launchAim);
@@ -439,9 +476,10 @@ final class StageRunner {
                                         null, false, params, Math.max(0.8, life));
                             }
                             inst.posX = hitPos.x; inst.posY = hitPos.y; inst.posZ = hitPos.z;
+                            var next = selectTransition(st, inst, player, stage.transitions().blockHitRoutes(), null, now);
                             StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, player, now, true, LOGGER);
                             if (inst.vfxInstanceId > 0L) VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().hitSignal(), hitPos, hAim);
-                            if (!initialCast) st.activeStages.remove(inst);
+                            finishLaunchContact(st, inst, player, next, null, now);
                             return true;
                         }
                         curX = st.terrainSweepScratch.x;
@@ -709,7 +747,7 @@ final class StageRunner {
             }
         }
 
-        if (player != null && inst.spec.recast().enabled()) {
+        if (player != null && !inst.context.cloneDescendant() && inst.spec.recast().enabled()) {
             RecastSpec r = inst.spec.recast();
             boolean eligibleStage = stage.transitions().onRecast().isPresent()
                     || stage.effects().recastDamage() > 0.0 || stage.effects().recastForceStrength() > 0.0
@@ -723,13 +761,22 @@ final class StageRunner {
 
     static void stepAll(MinecraftServer server, EngineServerState st, long now) {
         drainPendingSalvos(st, now);
+        st.dueStageClones.clear();
         for (int i = st.activeStages.size() - 1; i >= 0; i--) {
             StageInstance inst = st.activeStages.get(i);
             try {
                 inst.capturePrevPos();
+                SkillStageSpec beforeStage = inst.stage();
+                double beforeDistance = inst.flightDistance();
                 if (!stepSingle(server, st, inst, i, now)) {
                     st.stageInteractions.clearStage(inst.activeId);
                     st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
+                } else if (beforeStage.cloneSelf().maxClones() > 0 && inst.stage() == beforeStage
+                        && !inst.context.cloneDescendant() && inst.emittedClones < beforeStage.cloneSelf().maxClones()
+                        && inst.lastCloneAttemptTick != now
+                        && beforeStage.cloneSelf().due(now - inst.stageStartTick, beforeDistance, inst.flightDistance())) {
+                    inst.lastCloneAttemptTick = now;
+                    st.dueStageClones.add(inst);
                 }
             } catch (RuntimeException ex) {
                 LOGGER.error("Dropping faulted skill stage {} (activeId={})",
@@ -743,7 +790,12 @@ final class StageRunner {
                 }
             }
         }
-        StageInteractionRunner.resolveStepInteractions(server, st, now, LOGGER);
+        try {
+            StageInteractionRunner.resolveStepInteractions(server, st, now, LOGGER);
+            StageCloneService.emitDue(st, now);
+        } finally {
+            st.dueStageClones.clear();
+        }
     }
 
     private static void drainPendingSalvos(EngineServerState st, long now) {
@@ -964,7 +1016,7 @@ final class StageRunner {
                             return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onKill(), true);
                         }
                     }
-                    return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onExpire(), false);
+                    return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().expireRoutes(), false);
                 }
                 boolean active = inst.envelope == null
                         || (inst.sustainSessionId > 0L && inst.spec.sustain().repeatIntervalTicks() == 0)
@@ -978,7 +1030,7 @@ final class StageRunner {
             }
             case SkillMotionSpec.WallFrame ignored -> {
                 if (now >= inst.endTick) {
-                    return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onExpire(), false);
+                    return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().expireRoutes(), false);
                 }
                 boolean active = inst.envelope == null
                         || (inst.sustainSessionId > 0L && inst.spec.sustain().repeatIntervalTicks() == 0)
@@ -1010,7 +1062,7 @@ final class StageRunner {
                     return false;
                 }
                 if (inst.cadence != null && inst.cadence.isExpired(now)) {
-                    return handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().onExpire(), true);
+                    return handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().expireRoutes(), true);
                 }
                 Vec3 eyes = sp.getEyePosition();
                 LivingEntity target = TargetLockService.resolveLockedTargetForCast(st, sp, inst.spec, eyes);
@@ -1081,7 +1133,7 @@ final class StageRunner {
                     return false;
                 }
                 if (now >= inst.endTick) {
-                    return handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().onExpire(), false);
+                    return handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().expireRoutes(), false);
                 }
                 Vec3 aimToCenter = dist > 1.0e-5 ? tc.subtract(eyes).scale(1.0 / dist) : sp.getLookAngle();
                 CastOriginSpec originSpec = inst.spec.resolvedCastOrigin();
@@ -1111,7 +1163,7 @@ final class StageRunner {
                             return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onKill(), true);
                         }
                     }
-                    return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onExpire(), false);
+                    return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().expireRoutes(), false);
                 }
                 if (!inst.orbitAnchorLost && orbit.anchor() != SkillMotionSpec.Orbit.AnchorMode.FIXED_POINT) {
                     Entity anchor = orbit.anchor() == SkillMotionSpec.Orbit.AnchorMode.CASTER
@@ -1206,12 +1258,15 @@ final class StageRunner {
         }
 
         // 2. Block/Entity/Expire transitions & impacts
-        StageTransitions.Target next = switch (outcome) {
-            case BLOCK_HIT -> tr.onBlockHit();
-            case ENTITY_HIT -> tr.onEntityHit();
-            case EXPIRED -> tr.onExpire();
-            default -> StageTransitions.Target.NONE;
+        LivingEntity hit = outcome == BallisticMotionMath.Outcome.ENTITY_HIT
+                && inst.level.getEntity(targetEntityId) instanceof LivingEntity living ? living : null;
+        StageTransitions.Routes routes = switch (outcome) {
+            case BLOCK_HIT -> tr.blockHitRoutes();
+            case ENTITY_HIT -> tr.entityHitRoutes();
+            case EXPIRED -> tr.expireRoutes();
+            default -> StageTransitions.Routes.NONE;
         };
+        StageTransitions.Target next = selectTransition(st, inst, caster, routes, hit, now);
 
         boolean shouldExplode = outcome == BallisticMotionMath.Outcome.BLOCK_HIT
                 || outcome == BallisticMotionMath.Outcome.ENTITY_HIT
@@ -1230,6 +1285,7 @@ final class StageRunner {
             return handleTransitionOrStop(st, inst, caster, listIndex, now, tr.onKill(), true);
         }
         if (next.isPresent()) {
+            if (hit != null) inst.stepTriggerTargetUuid = hit.getUUID(); // Not an adjacent splash victim.
             return handleTransitionOrStop(st, inst, caster, listIndex, now, next, true);
         }
         if (!shouldExplode && !(stage.motion() instanceof SkillMotionSpec.TerrainFollow)) {
@@ -1239,6 +1295,17 @@ final class StageRunner {
         return false;
     }
 
+    /** A launch-offset collision occurs before initStage registers the instance in activeStages. */
+    private static void finishLaunchContact(EngineServerState st, StageInstance inst, Entity caster,
+                                            StageTransitions.Target next, LivingEntity hit, long now) {
+        var kill = inst.stage().transitions().onKill();
+        if (kill.isPresent() && inst.consumeKillAnchor()) next = kill;
+        else if (hit != null) inst.stepTriggerTargetUuid = hit.getUUID();
+        if (!next.isPresent()) return;
+        if (!st.activeStages.contains(inst)) st.activeStages.add(inst);
+        switchToStage(st, inst, caster, next, now);
+    }
+
     private static boolean trySwitchOnKill(
             EngineServerState st, StageInstance inst, Entity caster, long now
     ) {
@@ -1246,6 +1313,25 @@ final class StageRunner {
         if (!killTarget.isPresent() || !inst.consumeKillAnchor()) return false;
         if (!st.activeStages.contains(inst)) st.activeStages.add(inst);
         return switchToStage(st, inst, caster, killTarget, now);
+    }
+
+    private static StageTransitions.Target selectTransition(EngineServerState st, StageInstance inst, Entity caster,
+                                                            StageTransitions.Routes routes, LivingEntity hit, long now) {
+        if (!routes.conditional()) return routes.fallback(); // Legacy routes require no expression work.
+        StageContext ctx = inst.context;
+        double distance = caster != null && hit != null ? Math.sqrt(caster.distanceToSqr(hit)) : 0.0;
+        EngineExprSupport.populateConditionAndExpr(st, ctx.chargeRatio(), ctx.damageMultiplier(), ctx.speedMultiplier(),
+                ctx.radiusMultiplier(), inst.comboStepIndex, 0.0, caster, hit, distance, now);
+        return routes.select(st.exprScratch, st.status, inst.casterUuid, hit != null ? hit.getUUID() : null,
+                st.envScratch, now);
+    }
+
+    private static boolean handleTransitionOrStop(
+            EngineServerState st, StageInstance inst, Entity caster, int listIndex, long now,
+            StageTransitions.Routes routes, boolean keepVfxIfNone
+    ) {
+        return handleTransitionOrStop(st, inst, caster, listIndex, now,
+                selectTransition(st, inst, caster, routes, null, now), keepVfxIfNone);
     }
 
     static boolean handleTransitionOrStop(
@@ -1286,9 +1372,22 @@ final class StageRunner {
                 st, inst.spec, nextStage, caster, inst.comboStepIndex, nextContext, now);
         Vec3 baseDir = new Vec3(inst.dirX, inst.dirY, inst.dirZ);
         List<SpawnPatternCalculator.SpawnSlot> patternSlots = List.of();
-        if (nextStage.spawnPattern().effectiveCount() > 1) {
+        var pattern = nextStage.spawnPattern();
+        if (!pattern.countExpr().isConstant()) {
+            LivingEntity trigger = nextContext.triggerTargetId() != null
+                    && inst.level.getEntity(nextContext.triggerTargetId()) instanceof LivingEntity le ? le : null;
+            pattern = SpawnCountResolver.resolve(st, inst.level, caster, inst.casterUuid, inst.spec, nextStage,
+                    nextContext, new Vec3(inst.posX, inst.posY, inst.posZ), trigger, inst.comboStepIndex, now);
+            int additional = pattern.effectiveCount() - (st.activeStages.contains(inst) ? 1 : 0);
+            if (!hasStageCapacity(st, inst.casterUuid, inst.spec, nextStage, additional)) {
+                st.activeStages.remove(inst);
+                VfxServerRuntime.stop(inst.vfxInstanceId);
+                return false;
+            }
+        }
+        if (pattern.effectiveCount() > 1) {
             patternSlots = SpawnPatternCalculator.generate(
-                    nextStage.spawnPattern(), baseDir.x, baseDir.y, baseDir.z, now ^ inst.activeId);
+                    pattern, baseDir.x, baseDir.y, baseDir.z, now ^ inst.activeId);
             SpawnPatternCalculator.SpawnSlot first = patternSlots.get(0);
             inst.phaseAngleDeg = first.phaseAngleDeg();
             if (!(nextStage.motion() instanceof SkillMotionSpec.Orbit)) {
@@ -1521,6 +1620,10 @@ final class StageRunner {
         int idx = spec.indexOfStage(stageId);
         if (idx < 0) return;
         SkillStageSpec targetStage = spec.stages().get(idx);
+        if (!targetStage.spawnPattern().countExpr().isConstant()) {
+            spawnExternalStage(st, level, caster, casterUuid, spec, idx, context, hitPos, new Vec3(0, 0, 1), null, 0, now);
+            return;
+        }
         if (!hasStageCapacity(st, casterUuid, spec, targetStage, 1)) return;
         StageInstance inst = new StageInstance(
                 st.allocateInstanceId(), level, caster, spec, context.chargeRatio(), now, -1L);
@@ -1563,22 +1666,27 @@ final class StageRunner {
             return false;
         }
         SkillStageSpec targetStage = spec.stages().get(stageIndex);
-        int needed = targetStage.spawnPattern().effectiveCount();
+        Vec3 safeOrigin = origin != null ? origin : (caster != null ? caster.getEyePosition() : Vec3.ZERO);
+        var pattern = SpawnCountResolver.resolve(st, level, caster, casterUuid, spec, targetStage,
+                context, safeOrigin, target, comboStepIndex, now);
+        int needed = pattern.effectiveCount();
         if (!hasStageCapacity(st, casterUuid, spec, targetStage, needed)) {
             return false;
         }
-        Vec3 safeOrigin = origin != null ? origin : (caster != null ? caster.getEyePosition() : Vec3.ZERO);
         Vec3 safeAim = (aim != null && aim.lengthSqr() > 1.0e-8) ? aim.normalize() : new Vec3(0.0, 0.0, 1.0);
         Vec3 sweepAim = SkillAimQueries.horizontalAim(safeAim, 0.0);
+        // A dynamic launch can synchronously trigger a second pattern; do not overwrite its parent's slots.
+        List<SpawnPatternCalculator.SpawnSlot> slots = targetStage.spawnPattern().countExpr().isConstant()
+                ? st.spawnSlotsScratch : new ArrayList<>(pattern.effectiveCount());
         SpawnPatternCalculator.generateInto(
-                targetStage.spawnPattern(), safeAim.x, safeAim.y, safeAim.z,
-                now ^ st.allocateInstanceId(), st.spawnSlotsScratch);
-        if (st.spawnSlotsScratch.isEmpty()) return false;
+                pattern, safeAim.x, safeAim.y, safeAim.z,
+                now ^ st.allocateInstanceId(), slots);
+        if (slots.isEmpty()) return false;
 
         boolean anyStarted = false;
-        int total = st.spawnSlotsScratch.size();
+        int total = slots.size();
         for (int i = 0; i < total; i++) {
-            SpawnPatternCalculator.SpawnSlot slot = st.spawnSlotsScratch.get(i);
+            SpawnPatternCalculator.SpawnSlot slot = slots.get(i);
             if (slot.delayTicks() > 0) {
                 st.pendingSalvos.add(new EngineServerState.PendingSalvo(
                         level, casterUuid,

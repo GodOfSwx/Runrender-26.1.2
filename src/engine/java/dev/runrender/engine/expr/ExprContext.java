@@ -20,7 +20,8 @@ public final class ExprContext {
     public static final int SLOT_TARGET_MISSING_HP = 11;
     public static final int SLOT_TARGET_DISTANCE = 12;
     public static final int SLOT_OVERKILL_AMOUNT = 13;
-    public static final int VAR_COUNT = 14;
+    public static final int SLOT_NEARBY_TARGETS = 14;
+    public static final int VAR_COUNT = 15;
 
     public static final int MAX_STACK_QUERIES = 32;
     static final int MAX_EVAL_STACK = 64;
@@ -57,6 +58,12 @@ public final class ExprContext {
         vars[SLOT_SPEED_MULT] = finiteOrZero(speedMult);
         vars[SLOT_RADIUS_MULT] = finiteOrZero(radiusMult);
         vars[SLOT_COMBO_STEP] = Math.max(0, comboStep);
+        vars[SLOT_NEARBY_TARGETS] = 0;
+    }
+
+    /** Spawn-only variable: never leaks into the next context. */
+    public void setNearbyTargets(int count) {
+        vars[SLOT_NEARBY_TARGETS] = Math.max(0, count);
     }
 
     public void setCaster(double hp, double maxHp, double energy) {

@@ -40,7 +40,18 @@ public final class ExprEngine {
         if (expression == null || expression.isBlank()) {
             throw new IllegalArgumentException("Expression must not be blank");
         }
-        Parser parser = new Parser(expression);
+        return compile(expression, false);
+    }
+
+    static Compiled compileSpawnCount(String expression) {
+        if (expression == null || expression.isBlank() || expression.length() > 128) {
+            throw new IllegalArgumentException("Spawn count expression must be 1..128 characters");
+        }
+        return compile(expression, true);
+    }
+
+    private static Compiled compile(String expression, boolean spawnCount) {
+        Parser parser = new Parser(expression, spawnCount);
         parser.parseExpression();
         if (parser.pos < parser.len) {
             throw new IllegalArgumentException("Unexpected token at position " + parser.pos + " in '" + expression + "'");
@@ -60,6 +71,7 @@ public final class ExprEngine {
         private final String[] stackAltIds;
         private final boolean[] stackIsCaster;
         private final boolean usesTarget;
+        private final boolean usesNearbyTargets;
         private final boolean usesDamageMult;
         private final boolean usesRadiusMult;
         private final boolean usesOverkillAmount;
@@ -85,6 +97,11 @@ public final class ExprEngine {
             this.stackAltIds = stackAltIds;
             this.stackIsCaster = stackIsCaster;
             this.usesTarget = usesTarget;
+            boolean nearby = false;
+            for (int i = 0; i < ops.length; i++) {
+                if (ops[i] == OP_VAR && indices[i] == ExprContext.SLOT_NEARBY_TARGETS) nearby = true;
+            }
+            this.usesNearbyTargets = nearby;
             this.usesDamageMult = usesDamageMult;
             this.usesRadiusMult = usesRadiusMult;
             this.usesOverkillAmount = usesOverkillAmount;
@@ -92,6 +109,10 @@ public final class ExprEngine {
 
         public String source() {
             return source;
+        }
+
+        public boolean usesNearbyTargets() {
+            return usesNearbyTargets;
         }
 
         public boolean usesTarget() {
@@ -277,7 +298,10 @@ public final class ExprEngine {
         int maxStackDepth = 0;
         int curStackDepth = 0;
 
-        Parser(String src) {
+        final boolean spawnCount;
+
+        Parser(String src, boolean spawnCount) {
+            this.spawnCount = spawnCount;
             this.src = src.trim();
             this.len = this.src.length();
         }
@@ -428,6 +452,10 @@ public final class ExprEngine {
                 return;
             }
             int slot = switch (ident) {
+                case "nearby_targets" -> {
+                    if (!spawnCount) throw new IllegalArgumentException("'nearby_targets' requires spawn_pattern.count");
+                    yield ExprContext.SLOT_NEARBY_TARGETS;
+                }
                 case "charge_ratio" -> ExprContext.SLOT_CHARGE_RATIO;
                 case "damage_mult" -> {
                     usesDamageMult = true;

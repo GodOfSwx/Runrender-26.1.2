@@ -39,6 +39,12 @@ public final class SkillVdfContracts {
             }
         }
 
+        private void signals(String path, StageTransitions.Routes routes, Set<String> signals) {
+            for (int i = 0; i < routes.branches().size(); i++) {
+                signal(routes.path(path, i) + ".signal", routes.branches().get(i).target().vfxSignal(), signals);
+            }
+        }
+
         private void param(String path, String name, SkillDefinition def) {
             if (!name.isBlank() && !def.params().containsKey(name)) {
                 error(path, "Parameter '" + name + "' is not declared in VDF '" + skill.vfx().asset() + "'");
@@ -76,12 +82,13 @@ public final class SkillVdfContracts {
                     signal(p + ".on_enter_vfx_signal", stage.onEnterVfxSignal(), signals);
                     var tr = stage.transitions();
                     signal(p + ".transitions.on_ground_hover.signal", tr.onGroundHover().vfxSignal(), signals);
-                    signal(p + ".transitions.on_block_hit.signal", tr.onBlockHit().vfxSignal(), signals);
-                    signal(p + ".transitions.on_entity_hit.signal", tr.onEntityHit().vfxSignal(), signals);
-                    signal(p + ".transitions.on_expire.signal", tr.onExpire().vfxSignal(), signals);
+                    signals(p + ".transitions.on_block_hit", tr.blockHitRoutes(), signals);
+                    signals(p + ".transitions.on_entity_hit", tr.entityHitRoutes(), signals);
+                    signals(p + ".transitions.on_expire", tr.expireRoutes(), signals);
                     signal(p + ".transitions.on_recast.signal", tr.onRecast().vfxSignal(), signals);
                     signal(p + ".transitions.on_kill.signal", tr.onKill().vfxSignal(), signals);
                 }
+                asset(p + ".clone_self.split_vfx_asset", stage.cloneSelf().splitVfxAsset());
                 asset(p + ".effects.pulse_vfx_asset", fx.pulseVfxAsset());
                 asset(p + ".effects.recast_vfx_asset", fx.recastVfxAsset());
                 asset(p + ".effects.secondary_vfx_asset", fx.secondaryVfxAsset());

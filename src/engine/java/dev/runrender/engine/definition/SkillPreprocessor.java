@@ -100,6 +100,7 @@ public final class SkillPreprocessor {
                     entry.state = VisitState.FAILED;
                     continue;
                 }
+                checkJsonNesting(el, 0);
                 JsonObject obj = el.getAsJsonObject();
                 if (obj.has("id") && obj.get("id").isJsonPrimitive() && obj.get("id").getAsJsonPrimitive().isString()) {
                     String declared = obj.get("id").getAsString().trim();
@@ -228,10 +229,22 @@ public final class SkillPreprocessor {
         return false;
     }
 
+    // Gson deepCopy and variable substitution recurse before semantic condition validation.
+    // Never hand them a deeply nested raw document, even when it came from an abstract parent.
+    private static void checkJsonNesting(JsonElement el, int depth) {
+        if (depth > 64) throw new IllegalArgumentException("Skill JSON nesting exceeds 64 levels");
+        if (el.isJsonObject()) {
+            for (var child : el.getAsJsonObject().entrySet()) checkJsonNesting(child.getValue(), depth + 1);
+        } else if (el.isJsonArray()) {
+            for (var child : el.getAsJsonArray()) checkJsonNesting(child, depth + 1);
+        }
+    }
+
     /**
      * Resolves standalone {@code variables} substitution on a single JSON object (rejects unresolved {@code extends}).
      */
     static JsonObject preprocessSingle(JsonObject root, String skillId) {
+        checkJsonNesting(root, 0);
         if (root.has("extends")) {
             throw new IllegalArgumentException(
                     "Skill '" + skillId + "' uses 'extends' which requires catalog loading via SkillCatalog / SkillPreprocessor");

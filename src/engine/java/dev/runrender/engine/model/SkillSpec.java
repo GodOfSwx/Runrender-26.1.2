@@ -37,8 +37,22 @@ public record SkillSpec(
         CastPhaseSpec castPhase,
         ExprValue cooldownExpr,
         ExprValue energyCostExpr,
-        List<String> passiveIds
+        List<String> passiveIds,
+        CasterEchoSpec casterEcho
 ) {
+    /** Source-compatible constructor for skills without a caster echo. */
+    public SkillSpec(String id, String displayName, int cooldownTicks, double energyCost, double interruptDamage,
+                    int maxCharges, ChargeSpec charge, List<SkillStageSpec> stages, MobilitySpec mobility,
+                    VfxBinding vfx, boolean allowLockOn, DamageImmunity damageImmunity, TargetFilter targetFilter,
+                    StatusSpec.SkillStatuses statuses, RecastSpec recast, List<HitTriggerSpec> hitTriggers,
+                    CastOriginSpec castOrigin, List<DisplacementSpec> displacements, ComboChainSpec comboChain,
+                    SustainSpec sustain, CastPhaseSpec castPhase, ExprValue cooldownExpr, ExprValue energyCostExpr,
+                    List<String> passiveIds) {
+        this(id, displayName, cooldownTicks, energyCost, interruptDamage, maxCharges, charge, stages, mobility,
+                vfx, allowLockOn, damageImmunity, targetFilter, statuses, recast, hitTriggers, castOrigin,
+                displacements, comboChain, sustain, castPhase, cooldownExpr, energyCostExpr, passiveIds, null);
+    }
+
     public SkillSpec(
             String id,
             String displayName,
@@ -350,14 +364,14 @@ public record SkillSpec(
                 throw new IllegalArgumentException("Duplicate stage id: " + stage.id());
             }
         }
-        for (SkillStageSpec stage : stages) {
-            StageTransitions tr = stage.transitions();
-            checkTargetExists(byId, tr.onGroundHover(), "on_ground_hover");
-            checkTargetExists(byId, tr.onBlockHit(), "on_block_hit");
-            checkTargetExists(byId, tr.onEntityHit(), "on_entity_hit");
-            checkTargetExists(byId, tr.onExpire(), "on_expire");
-            checkTargetExists(byId, tr.onRecast(), "on_recast");
-            checkTargetExists(byId, tr.onKill(), "on_kill");
+        for (int i = 0; i < stages.size(); i++) {
+            StageTransitions tr = stages.get(i).transitions();
+            checkTargetExists(byId, i, tr.onGroundHover(), "on_ground_hover");
+            checkTargetExists(byId, i, tr.blockHitRoutes(), "on_block_hit");
+            checkTargetExists(byId, i, tr.entityHitRoutes(), "on_entity_hit");
+            checkTargetExists(byId, i, tr.expireRoutes(), "on_expire");
+            checkTargetExists(byId, i, tr.onRecast(), "on_recast");
+            checkTargetExists(byId, i, tr.onKill(), "on_kill");
         }
         // Detect zero-tick instantaneous cycles across automatic transitions.
         Map<String, Integer> visitState = new HashMap<>(stages.size());
@@ -367,10 +381,36 @@ public record SkillSpec(
     }
 
     private static void checkTargetExists(
-            Map<String, SkillStageSpec> byId, StageTransitions.Target target, String edgeName
+            Map<String, SkillStageSpec> byId, int stageIndex, StageTransitions.Routes routes, String edgeName
+    ) {
+        for (int i = 0; i < routes.branches().size(); i++) {
+            String edge = routes.path(edgeName, i) + (routes.indexed() || routes.conditional() ? ".to" : "");
+            checkTargetExists(byId, stageIndex, routes.branches().get(i).target(), edge);
+        }
+    }
+
+    private static void checkTargetExists(
+            Map<String, SkillStageSpec> byId, int stageIndex, StageTransitions.Target target, String edgeName
     ) {
         if (target.isPresent() && !byId.containsKey(target.nextStageId())) {
-            throw new IllegalArgumentException("Transition " + edgeName + " references unknown stage '" + target.nextStageId() + "'");
+            throw new UnknownTransitionStage(stageIndex, edgeName, target.nextStageId());
+        }
+    }
+
+    /** A graph error carries the source edge so reload and packlint can locate the failing branch. */
+    public static final class UnknownTransitionStage extends IllegalArgumentException {
+        @java.io.Serial private static final long serialVersionUID = 1L;
+        private final int stageIndex;
+        private final String edge;
+
+        private UnknownTransitionStage(int stageIndex, String edge, String destination) {
+            super("Transition " + edge + " references unknown stage '" + destination + "'");
+            this.stageIndex = stageIndex;
+            this.edge = edge;
+        }
+
+        public String jsonPath(boolean singleStageSyntax) {
+            return (singleStageSyntax ? "$.stage" : "$.stages[" + stageIndex + "]") + ".transitions." + edge;
         }
     }
 
@@ -389,7 +429,9 @@ public record SkillSpec(
         visitState.put(stage.id(), 1);
         StageTransitions tr = stage.transitions();
         if (stage.cadence().totalTicks() == 0) {
-            followZeroTickEdge(tr.onExpire(), byId, visitState);
+            for (var branch : tr.expireRoutes().branches()) {
+                followZeroTickEdge(branch.target(), byId, visitState);
+            }
             followZeroTickEdge(tr.onKill(), byId, visitState);
         }
         if (stage.motion() instanceof SkillMotionSpec.GravityBallistic g && g.ground().stopAtHover() && g.ground().hoverHeight() == 0.0) {

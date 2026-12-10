@@ -23,6 +23,17 @@ public final class SkillArchetypeMath {
             this.nextDueTick = startTick;
         }
 
+        private PulseCadence(PulseCadence source) {
+            this.startTick = source.startTick;
+            this.endTickExclusive = source.endTickExclusive;
+            this.intervalTicks = source.intervalTicks;
+            this.nextDueTick = source.nextDueTick;
+        }
+
+        public PulseCadence fork() {
+            return new PulseCadence(this);
+        }
+
         public boolean isExpired(long nowTick) {
             return nowTick >= endTickExclusive;
         }

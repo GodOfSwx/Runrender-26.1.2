@@ -30,6 +30,10 @@ public final class ExprValue {
         return new ExprValue(0.0, ExprEngine.compile(expression));
     }
 
+    public static ExprValue parseSpawnCount(String expression) {
+        return new ExprValue(0.0, ExprEngine.compileSpawnCount(expression));
+    }
+
     public boolean isConstant() {
         return compiled == null;
     }
