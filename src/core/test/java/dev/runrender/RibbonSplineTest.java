@@ -90,7 +90,54 @@ final class RibbonSplineTest {
         assertThrows(VdfException.class, () -> parse("\"style\":\"SLASH\",\"facing\":\"SURFACE\",\"maxPoints\":129"));
         assertThrows(VdfException.class, () -> parse("\"subdivisions\":0"));
         assertThrows(VdfException.class, () -> parse("\"edgeSoftness\":1.1"));
-        assertThrows(VdfException.class, () -> parse("\"style\":\"FLOW\""));
+        assertThrows(VdfException.class, () -> parse("\"style\":\"UNKNOWN\""));
+    }
+
+    @Test
+    void parsesEnhancedAliasesAndKeepsPlainAutoUnboundedByTheNewCap() {
+        var wind = parse("\"facing\":\"cross\",\"style\":\"wind\",\"twistRate\":80,\"uvScroll\":-2");
+        assertEquals(VisualSpec.Ribbon.Facing.CROSS, wind.facing());
+        assertEquals(VisualSpec.Ribbon.Style.WIND, wind.style());
+        assertEquals(80.0, wind.twistRate());
+        assertEquals(-2.0, wind.uvScroll());
+        assertTrue(wind.usesEnhancedRender());
+        assertEquals(VisualSpec.Ribbon.Style.FLOW, parse("\"facing\":\"TUBE\",\"style\":\"FLOW\"").style());
+        assertEquals(VisualSpec.Ribbon.Style.BEAM, parse("\"facing\":\"SURFACE\",\"style\":\"BEAM\"").style());
+        assertFalse(parse("\"facing\":\"TUBE\",\"subdivisions\":3,\"maxPoints\":129").usesEnhancedRender());
+        assertThrows(VdfException.class, () -> parse("\"style\":\"WIND\""));
+        assertThrows(VdfException.class, () -> parse("\"facing\":\"CROSS\",\"maxPoints\":129"));
+        assertThrows(VdfException.class, () -> parse("\"twistRate\":10"));
+        assertThrows(VdfException.class, () -> parse("\"facing\":\"TUBE\",\"uvScroll\":65"));
+        assertThrows(VdfException.class, () -> parse("\"facing\":\"TUBE\",\"twistRate\":1441"));
+    }
+
+    @Test
+    void styledMetadataSurvivesExportCopyAndSubtickInterpolation() {
+        var spec = parse("\"facing\":\"CROSS\",\"style\":\"WIND\",\"twistRate\":80,\"uvScroll\":-2,\"subdivisions\":3");
+        var simulator = new dev.runrender.simulation.RibbonSimulator(1, 64);
+        simulator.pushSample(6, 4, spec, VisualSpec.MaterialSpec.WHITE, 0, 0, 0, 1, 1, 1, 1);
+        simulator.advanceAges(0.5);
+        simulator.pushSample(6, 4, spec, VisualSpec.MaterialSpec.WHITE, 1, 1, 0, 1, 1, 1, 1);
+        var cur = RenderSnapshot.createDefault();
+        var copied = RenderSnapshot.createDefault();
+        var out = RenderSnapshot.createDefault();
+        simulator.exportTo(cur.ribbons());
+        copied.ribbons().copyFrom(cur.ribbons());
+        new FrameInterpolator().interpolate(copied, cur, 0.5, out);
+        var rb = out.ribbons();
+        assertEquals(1, rb.stripCount());
+        assertEquals(RibbonBuffer.FACING_CROSS, rb.facingMode(0));
+        assertEquals(VisualSpec.Ribbon.Style.WIND, rb.style(0));
+        assertEquals(3, rb.subdivisions(0));
+        assertEquals(-2f, rb.uvScroll(0));
+        assertEquals(80f, rb.twistRate(0));
+        assertEquals(0.5f, rb.ageFraction(0));
+        rb.clear();
+        int reused = rb.beginStrip(9, 2, false, null);
+        assertEquals(VisualSpec.Ribbon.Style.AUTO, rb.style(reused));
+        assertEquals(0, rb.subdivisions(reused));
+        assertEquals(0f, rb.uvScroll(reused));
+        assertEquals(0f, rb.twistRate(reused));
     }
 
     private static VisualSpec.Ribbon parse(String fields) {

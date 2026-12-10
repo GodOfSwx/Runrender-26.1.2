@@ -5,6 +5,7 @@ import dev.runrender.engine.rules.ThreeBeatEnvelope;
 import dev.runrender.model.CoordSpace;
 import dev.runrender.model.Orientation;
 import dev.runrender.model.SkillDefinition;
+import dev.runrender.model.VisualSpec.Ribbon.Style;
 import dev.runrender.playback.SignalPayload;
 import dev.runrender.playback.SkillSession;
 import dev.runrender.presentation.*;
@@ -38,7 +39,7 @@ public final class VfxPlayback {
     private final SkillDefinition definition;
     private final SkillSession session;
     private final VfxGeometry geometry;
-    private RibbonSpline slashSpline;
+    private RibbonSpline ribbonSpline;
     private final DynamicSpace space;
     private final WorkbenchAnchor editingAnchor;
     private final RenderSnapshot interp = RenderSnapshot.createDefault();
@@ -571,7 +572,7 @@ public final class VfxPlayback {
                 space.applySubTickEntityPose(interp, alpha, fraction);
             }
             submitElements(interp.elements(), useGpuMeshes);
-            submitRibbons(interp.ribbons());
+            submitRibbons(interp.ribbons(), interp.elements().effectTime());
             submitArcs(interp.arcs());
             submitParticles(interp.particles(), useGpuMeshes);
             submitTrails(interp.trails());
@@ -589,8 +590,10 @@ public final class VfxPlayback {
         for (int i = 0; i < n; i++) {
             if (!fb.active(i)) continue;
             byte kind = fb.visualKind(i);
+            float dissolve = fb.meshDissolve(i);
+            if (dissolve >= 1.0f) continue;
             if (kind != FrameBuffer.KIND_DISTORTION && kind != FrameBuffer.KIND_ARC) {
-                double a = fb.a(i);
+                double a = fb.a(i) * (1.0 - dissolve);
                 double lum = (fb.r(i) * 0.30 + fb.g(i) * 0.59 + fb.b(i) * 0.11) * a;
                 double score = lum * (fb.additive(i) ? 1.35 : 0.85);
                 if (score > bestLightScore && score > 0.18) {
@@ -626,11 +629,16 @@ public final class VfxPlayback {
                 double ageSec = fb.age(i);
                 float scrollU = (float) (fb.meshScrollU(i) * ageSec);
                 float scrollV = (float) (fb.meshScrollV(i) * ageSec);
+                var dissolveSpec = fb.meshDissolveSpec(i);
                 if (useGpuMeshes && objMesh.triangleCount() > 0) {
                     geometry.gpuMesh(objMesh, texture, fb.x(i), fb.y(i), fb.z(i),
                             fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i),
                             fb.rawBasis(), i * 9, argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i),
-                            scrollU, scrollV, 1f, 1f);
+                            scrollU, scrollV, 1f, 1f, dissolve, dissolveSpec);
+                } else if (dissolveSpec != null) {
+                    geometry.meshDissolveFallback(objMesh, texture, fb.x(i), fb.y(i), fb.z(i),
+                            fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i), fb.rawBasis(), i * 9,
+                            argb, fb.geomWidth(i), fb.geomHeight(i), scrollU, scrollV, dissolve);
                 } else {
                     boolean translucent = !fb.additive(i) && net.minecraft.util.ARGB.alpha(argb) < GpuMeshCache.TRANSLUCENT_ALPHA_THRESHOLD;
                     var batch = geometry.meshBatch(texture, fb.additive(i), translucent);
@@ -685,15 +693,26 @@ public final class VfxPlayback {
         }
     }
 
-    private void submitRibbons(RibbonBuffer rb) {
+    private void submitRibbons(RibbonBuffer rb, double time) {
         int strips = rb.stripCount();
         for (int s = 0; s < strips; s++) {
             int len = rb.stripLength(s);
             if (len < 2) continue;
-            if (rb.slashSubdivisions(s) > 0) {
-                if (slashSpline == null) slashSpline = new RibbonSpline();
-                var batch = geometry.batch(RibbonTextures.ensureRegistered() ? RibbonTextures.SLASH : null, false);
-                geometry.ribbonQuads += submitSlash(geometry, batch, slashSpline.smooth(rb, s));
+            if (rb.subdivisions(s) > 0) {
+                if (ribbonSpline == null) ribbonSpline = new RibbonSpline();
+                var style = rb.style(s);
+                float scroll = rb.uvScroll(s), twist = rb.twistRate(s);
+                boolean boundSlashUv = rb.slashSubdivisions(s) > 0 && scroll == 0;
+                var smoothed = ribbonSpline.smooth(rb, s);
+                var tex = style == Style.AUTO
+                        ? texId(rb.texture(s)) : RibbonTextures.texture(style);
+                if (boundSlashUv && twist == 0) {
+                    geometry.ribbonQuads += submitSlash(geometry, geometry.batch(tex, false), smoothed);
+                } else {
+                    var batch = boundSlashUv ? geometry.batch(tex, false) : geometry.repeatingRibbonBatch(tex);
+                    geometry.ribbonQuads += submitEnhancedRibbon(geometry, batch, smoothed, rb.facingMode(s),
+                            rb.tubeSides(s), rb.tileLength(s), scroll, twist, time, boundSlashUv);
+                }
                 continue;
             }
             int start = rb.stripStart(s);
@@ -719,6 +738,22 @@ public final class VfxPlayback {
                         : geometry.finishStrip(batch);
             }
         }
+    }
+
+    static int submitEnhancedRibbon(VfxGeometry geometry, VfxGeometry.QuadBatch batch, RibbonBuffer smoothed,
+                                    byte facing, int sides, float tileLength, float scroll, float twist,
+                                    double time, boolean boundedSlashUv) {
+        geometry.beginAnimatedRibbon(tileLength, twist, scroll, time, boundedSlashUv);
+        for (int p = 0; p < smoothed.pointCount(); p++) {
+            geometry.stripPoint(smoothed.x(p), smoothed.y(p), smoothed.z(p), smoothed.width(p),
+                    color(smoothed.a(p), smoothed.r(p), smoothed.g(p), smoothed.b(p)),
+                    smoothed.nx(p), smoothed.ny(p), smoothed.nz(p), smoothed.dist(p));
+        }
+        return switch (facing) {
+            case RibbonBuffer.FACING_CROSS -> geometry.finishCrossStrip(batch);
+            case RibbonBuffer.FACING_TUBE -> geometry.finishTubeStrip(batch, sides);
+            default -> geometry.finishSurfaceStrip(batch);
+        };
     }
 
     static int submitSlash(VfxGeometry geometry, VfxGeometry.QuadBatch batch, RibbonBuffer smoothed) {

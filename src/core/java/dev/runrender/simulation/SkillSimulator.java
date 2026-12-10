@@ -249,6 +249,7 @@ public final class SkillSimulator {
             float gw = 0f, gh = 0f;
             double spin = 0.0;
             String meshResource = null;
+            VisualSpec.Mesh dissolveMesh = null;
             float scrollU = 0f, scrollV = 0f;
 
             if (el.visual() instanceof VisualSpec.Billboard b) {
@@ -295,12 +296,16 @@ public final class SkillSimulator {
                 meshResource = mesh.resource();
                 scrollU = (float) mesh.uvScrollU();
                 scrollV = (float) mesh.uvScrollV();
+                if (mesh.hasDissolve()) dissolveMesh = mesh;
             }
 
             fb.writeElement(i, i, el.id(), true, kind, axialBeam, additive, mat.texture(), meshResource,
                     scrollU, scrollV,
                     tmpPos[0], tmpPos[1], tmpPos[2], tmpScale[0], tmpScale[1], tmpScale[2],
                     tmpBasis, spin, rr, gg, bb, aa, gw, gh, clampedAge, el.duration());
+            if (dissolveMesh != null) {
+                fb.setMeshDissolve(i, dissolveMesh, (float) dissolveMesh.dissolveOverLife().sample(progress));
+            }
 
             if (el.emitter() != null) {
                 EmitterSpec.Spec em = el.emitter();

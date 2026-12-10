@@ -1,0 +1,31 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:ribbon_test/flame_stream",
+  "initial_phase": "flow",
+  "paths": {
+    "furl": {
+      "kind": "BEZIER", "space": "LOCAL",
+      "segments": [
+        { "p0": [-0.25, 0.45, 0.18], "p1": [1.52, 0.55, 0.76], "p2": [0.78, 1.28, 2.40], "p3": [-0.24, 1.44, 3.15] },
+        { "p0": [-0.24, 1.44, 3.15], "p1": [-1.26, 1.60, 3.90], "p2": [-0.82, 2.46, 4.65], "p3": [0.34, 2.70, 5.20] }
+      ]
+    }
+  },
+  "phases": {
+    "flow": {
+      "duration": 1.76,
+      "elements": [
+        {
+          "id": "burning_stream", "duration": 1.14, "path": "furl",
+          "material": { "color": [1, 0.92, 0.83, 0.89], "blend": "ALPHA" },
+          "ribbon": {
+            "facing": "TUBE", "style": "FLOW", "tubeSides": 8, "maxPoints": 50, "spacing": 0.09, "lifetime": 0.54,
+            "subdivisions": 3, "twistRate": 54, "tileLength": 1.35, "uvScroll": 2.65, "edgeSoftness": 0.54,
+            "widthOverLife": [[0, 0.34], [0.15, 0.67], [0.53, 0.46], [1, 0.08]],
+            "colorOverLife": [[0, [1, 0.96, 0.72, 0.98]], [0.42, [1, 0.46, 0.16, 0.81]], [0.78, [0.87, 0.24, 0.08, 0.48]], [1, [0.48, 0.10, 0.03, 0]]]
+          }
+        }
+      ]
+    }
+  }
+}

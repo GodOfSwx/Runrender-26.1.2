@@ -8,10 +8,16 @@ import com.mojang.blaze3d.platform.CompareOp;
 import com.mojang.blaze3d.platform.DestFactor;
 import com.mojang.blaze3d.platform.SourceFactor;
 import com.mojang.blaze3d.shaders.UniformType;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.systems.SamplerCache;
+import com.mojang.blaze3d.textures.AddressMode;
+import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.blaze3d.textures.GpuSampler;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import dev.runrender.presentation.RibbonSpline;
 import dev.runrender.runtime.RunRenderMod;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.SubmitNodeCollector;
@@ -135,9 +141,12 @@ public final class VfxGeometry {
     private final QuadBatch untexturedAdditive = new QuadBatch(this, ADDITIVE_COLOR);
     private final QuadBatch untexturedAdditiveCapsule = new QuadBatch(this, ADDITIVE_CAPSULE);
     private final Map<Identifier, QuadBatch> batches = new LinkedHashMap<>();
+    private final Map<Identifier, QuadBatch> repeatingRibbonBatches = new LinkedHashMap<>();
     private QuadBatch[] drawOrder;
     private final Vector3f right = new Vector3f(), up = new Vector3f();
     private final Vector3d tangent = new Vector3d(), side = new Vector3d(), previousSide = new Vector3d(), tubeBinormal = new Vector3d();
+    private final Vector3d crossPreviousTangent = new Vector3d(), crossAxis = new Vector3d(), crossBend = new Vector3d();
+    private final Vector3d crossPreviousA = new Vector3d(), crossPreviousB = new Vector3d();
     private static final int MAX_TUBE_SIDES = 24;
     private static final double TUBE_LIGHT_X = 0.36, TUBE_LIGHT_Y = 0.86, TUBE_LIGHT_Z = 0.36;
     private int cachedTubeSides = -1;
@@ -162,6 +171,9 @@ public final class VfxGeometry {
     private int[] stripColors = new int[16];
     private float[] stripHeat = new float[16];
     private float stripTileLength;
+    private double stripTwistRadians;
+    private float stripUvOffset;
+    private boolean stripBoundedSlashUv;
     private int stripSize;
     private int totalVertices;
     private int batchVertices;
@@ -226,6 +238,28 @@ public final class VfxGeometry {
         return created;
     }
 
+    QuadBatch repeatingRibbonBatch(Identifier texture) {
+        if (texture == null) return untexturedAlpha;
+        QuadBatch existing = repeatingRibbonBatches.get(texture);
+        if (existing != null) return existing;
+        // Vanilla translucent/emissive path. Only the sampler binding differs; loading another
+        // custom pipeline would forfeit the shared Iris path for this deliberately optional style.
+        RenderSetup setup = RenderSetup.builder(RenderPipelines.ENTITY_TRANSLUCENT_EMISSIVE)
+                .withTexture("Sampler0", texture,
+                        () -> ribbonRepeatSampler(RenderSystem.getSamplerCache()))
+                .useOverlay()
+                .sortOnUpload()
+                .createRenderSetup();
+        QuadBatch batch = new QuadBatch(this, RenderType.create("runrender_ribbon_repeat", setup), true);
+        repeatingRibbonBatches.put(texture, batch);
+        return batch;
+    }
+
+    static GpuSampler ribbonRepeatSampler(SamplerCache samplers) {
+        return samplers.getSampler(AddressMode.CLAMP_TO_EDGE, AddressMode.REPEAT,
+                FilterMode.LINEAR, FilterMode.LINEAR, false);
+    }
+
     QuadBatch capsuleBatch(boolean additive) {
         return additive ? untexturedAdditiveCapsule : untexturedAlphaCapsule;
     }
@@ -281,7 +315,8 @@ public final class VfxGeometry {
 
     private QuadBatch[] drawBatches() {
         // Texture maps are append-only for the lifetime of a playback. Keep the blend order on cache growth.
-        int size = 5 + meshTexturedSolidBatches.size() + batches.size() + meshTexturedAdditiveBatches.size();
+        int size = 5 + meshTexturedSolidBatches.size() + batches.size() + meshTexturedAdditiveBatches.size()
+                + repeatingRibbonBatches.size();
         if (drawOrder == null || drawOrder.length != size) {
             var order = new ArrayList<QuadBatch>(size);
             order.add(untexturedMeshSolid);
@@ -289,6 +324,7 @@ public final class VfxGeometry {
             order.add(untexturedAlpha);
             order.add(untexturedAlphaCapsule);
             order.addAll(batches.values());
+            order.addAll(repeatingRibbonBatches.values());
             order.addAll(meshTexturedAdditiveBatches.values());
             order.add(untexturedAdditive);
             order.add(untexturedAdditiveCapsule);
@@ -699,6 +735,19 @@ public final class VfxGeometry {
     void beginStrip(float tileLength) {
         stripSize = 0;
         stripTileLength = Math.max(0.0f, tileLength);
+        stripTwistRadians = 0;
+        stripUvOffset = 0;
+        stripBoundedSlashUv = false;
+    }
+
+    void beginAnimatedRibbon(float tileLength, float twistDegreesPerBlock,
+                             float scrollPerSecond, double time, boolean boundedSlashUv) {
+        // New ribbons are indexed by arc length, so tail drops cannot slide the texture.
+        beginStrip(tileLength > 1e-4f ? tileLength : 1.0f);
+        stripTwistRadians = Math.toRadians(twistDegreesPerBlock);
+        double displacement = -scrollPerSecond * time;
+        stripUvOffset = (float) (displacement - Math.floor(displacement));
+        stripBoundedSlashUv = boundedSlashUv;
     }
 
     void stripPoint(double x, double y, double z, double width, int color) {
@@ -767,6 +816,74 @@ public final class VfxGeometry {
             quads++;
         }
         return quads;
+    }
+
+    /** Two perpendicular, camera-independent planes following a minimal-rotation tangent frame. */
+    int finishCrossStrip(QuadBatch batch) {
+        if (stripSize < 2) return 0;
+        int steps = Math.min(stripSize - 1, RibbonSpline.MAX_OUTPUT_POINTS - 1);
+        int prevRow = 0;
+        int quads = 0;
+        for (int k = 0; k <= steps; k++) {
+            int row = (int) ((long) k * (stripSize - 1) / steps);
+            int i = row * 7;
+            if (!computeStripTangent(row)) {
+                if (k == 0) tangent.set(0, 0, 1);
+                else tangent.set(crossPreviousTangent);
+            }
+            if (k == 0) {
+                int ni = row * 3;
+                tangent.cross(stripNormals[ni], stripNormals[ni + 1], stripNormals[ni + 2], side);
+            } else {
+                side.set(previousSide);
+                // Rodrigues, in its dot/cross form: shortest rotation from old tangent to new.
+                double dot = crossPreviousTangent.dot(tangent);
+                if (dot > -0.999999) {
+                    crossPreviousTangent.cross(tangent, crossAxis);
+                    crossAxis.cross(previousSide, crossBend);
+                    side.add(crossBend);
+                    crossAxis.cross(crossBend, crossBend).mul(1 / (1 + dot));
+                    side.add(crossBend);
+                }
+                double projected = side.dot(tangent);
+                side.sub(tangent.x * projected, tangent.y * projected, tangent.z * projected);
+            }
+            if (side.lengthSquared() < 1e-10) {
+                if (Math.abs(tangent.y) < 0.95) tangent.cross(0, 1, 0, side);
+                else tangent.cross(1, 0, 0, side);
+            }
+            side.normalize();
+            previousSide.set(side);
+            crossPreviousTangent.set(tangent);
+            twistStripSide(row);
+            tangent.cross(side, tubeBinormal);
+            double half = Math.max(0, 0.5 * strip[i + 3]);
+            side.mul(half);
+            tubeBinormal.mul(half);
+
+            if (k > 0 && (ARGB.alpha(stripColors[prevRow]) != 0 || ARGB.alpha(stripColors[row]) != 0)) {
+                if (batchVertices + 8 <= MAX_VERTICES_PER_EFFECT) {
+                    crossQuad(batch, prevRow, row, crossPreviousA, side);
+                    crossQuad(batch, prevRow, row, crossPreviousB, tubeBinormal);
+                    quads += 2;
+                } else {
+                    droppedVertices += 8;
+                }
+            }
+            crossPreviousA.set(side);
+            crossPreviousB.set(tubeBinormal);
+            prevRow = row;
+        }
+        return quads;
+    }
+
+    private void crossQuad(QuadBatch batch, int prev, int next, Vector3d a, Vector3d b) {
+        int p = prev * 7, q = next * 7;
+        float v0 = stripV(prev), v1 = stripV(next);
+        batch.vertex(strip[p] - a.x, strip[p + 1] - a.y, strip[p + 2] - a.z, stripColors[prev], 0, v0);
+        batch.vertex(strip[p] + a.x, strip[p + 1] + a.y, strip[p + 2] + a.z, stripColors[prev], 1, v0);
+        batch.vertex(strip[q] + b.x, strip[q + 1] + b.y, strip[q + 2] + b.z, stripColors[next], 1, v1);
+        batch.vertex(strip[q] - b.x, strip[q + 1] - b.y, strip[q + 2] - b.z, stripColors[next], 0, v1);
     }
 
     int finishGlowStrip(QuadBatch batch, double coreRatio) {
@@ -973,8 +1090,9 @@ public final class VfxGeometry {
                 }
             }
             side.normalize();
+            previousSide.set(side); // Save the untwisted frame so twist is not accumulated per row.
+            twistStripSide(row);
             tangent.cross(side, tubeBinormal).normalize();
-            previousSide.set(side);
 
             double cx = strip[i], cy = strip[i + 1], cz = strip[i + 2];
             double radius = Math.max(0.0, strip[i + 3] * 0.5);
@@ -995,9 +1113,7 @@ public final class VfxGeometry {
             cZ[n] = cZ[0];
             cCol[n] = cCol[0];
 
-            float v = stripTileLength > 1e-4f
-                    ? (float) (stripDist[row] / stripTileLength)
-                    : (float) row / (stripSize - 1);
+            float v = stripV(row);
 
             if (row > 0 && (ARGB.alpha(stripColors[row - 1]) > 0 || ARGB.alpha(baseColor) > 0)) {
                 float uStep = 1.0f / n;
@@ -1118,6 +1234,7 @@ public final class VfxGeometry {
             side.normalize();
             if (row > 0 && side.dot(previousSide) < 0) side.negate();
             previousSide.set(side);
+            twistStripSide(row);
             double half = strip[i + 3] * .5;
             strip[i + 4] = side.x * half;
             strip[i + 5] = side.y * half;
@@ -1126,11 +1243,27 @@ public final class VfxGeometry {
         return true;
     }
 
-    private void edge(QuadBatch batch, int row, int sign) {
-        int i = row * 7;
-        float v = stripTileLength > 1e-4f
+    private void twistStripSide(int row) {
+        if (stripTwistRadians == 0) return;
+        double radians = stripDist[row] * stripTwistRadians;
+        double c = Math.cos(radians), s = Math.sin(radians);
+        tangent.cross(side, tubeBinormal);
+        side.set(side.x * c + tubeBinormal.x * s, side.y * c + tubeBinormal.y * s,
+                side.z * c + tubeBinormal.z * s);
+    }
+
+    private float stripV(int row) {
+        if (stripBoundedSlashUv) return (float) (stripDist[row] / (stripDist[row] + 3.0));
+        float base = stripTileLength > 1e-4f
                 ? (float) (stripDist[row] / stripTileLength)
                 : (float) row / (stripSize - 1);
+        // Do not wrap each vertex: interpolation across an integer boundary must flow forward.
+        return stripUvOffset == 0 ? base : base + stripUvOffset;
+    }
+
+    private void edge(QuadBatch batch, int row, int sign) {
+        int i = row * 7;
+        float v = stripV(row);
         batch.vertex(strip[i] + sign * strip[i + 4], strip[i + 1] + sign * strip[i + 5],
                 strip[i + 2] + sign * strip[i + 6], stripColors[row], sign < 0 ? 0 : 1, v);
     }
@@ -1380,6 +1513,23 @@ public final class VfxGeometry {
                 baseB * lit + spec + rimBoost * (0.5f + 0.5f * baseB));
     }
 
+    /** Vanilla translucent path for dissolve. Scale local Y around the baked OBJ foot, not its origin. */
+    void meshDissolveFallback(ObjMesh mesh, Identifier texture, double x, double y, double z,
+                              double sx, double sy, double sz, double[] basis, int offset, int tintArgb,
+                              double shading, double rimStrength, float uvOffsetU, float uvOffsetV, float dissolve) {
+        double visible = 1.0 - Math.clamp(dissolve, 0.0f, 1.0f);
+        int alpha = (int) Math.round(ARGB.alpha(tintArgb) * visible);
+        if (alpha == 0) return;
+        // With no meaningful vertical extent the GPU only fades; match that on the fallback.
+        double nextSy = mesh.inverseHeight() > 0 ? sy * visible : sy;
+        double localShift = (sy - nextSy) * mesh.minY();
+        mesh(batch(texture, false), mesh,
+                x + basis[offset + 3] * localShift, y + basis[offset + 4] * localShift,
+                z + basis[offset + 5] * localShift,
+                sx, nextSy, sz, basis, offset, (tintArgb & 0x00ffffff) | (alpha << 24),
+                shading, rimStrength, false, uvOffsetU, uvOffsetV);
+    }
+
     void gpuMesh(
             ObjMesh mesh, Identifier texture,
             double x, double y, double z,
@@ -1388,9 +1538,21 @@ public final class VfxGeometry {
             int tintArgb, double shading, double rimStrength, boolean additive,
             float uvOffsetU, float uvOffsetV, float uvScaleU, float uvScaleV
     ) {
+        gpuMesh(mesh, texture, x, y, z, sx, sy, sz, basis, offset, tintArgb, shading, rimStrength, additive,
+                uvOffsetU, uvOffsetV, uvScaleU, uvScaleV, 0.0f, null);
+    }
+
+    void gpuMesh(
+            ObjMesh mesh, Identifier texture,
+            double x, double y, double z, double sx, double sy, double sz, double[] basis, int offset,
+            int tintArgb, double shading, double rimStrength, boolean additive,
+            float uvOffsetU, float uvOffsetV, float uvScaleU, float uvScaleV,
+            float dissolve, dev.runrender.model.VisualSpec.Mesh dissolveSpec
+    ) {
         int quads = mesh != null ? mesh.quadCount() : 0;
         int alphaByte = ARGB.alpha(tintArgb);
-        if (quads == 0 || alphaByte == 0 || Math.abs(sx) < 1e-6 || Math.abs(sy) < 1e-6 || Math.abs(sz) < 1e-6) {
+        if (quads == 0 || alphaByte == 0 || dissolve >= 1.0f
+                || Math.abs(sx) < 1e-6 || Math.abs(sy) < 1e-6 || Math.abs(sz) < 1e-6) {
             return;
         }
         if (gpuMeshDrawCount >= MAX_GPU_MESH_DRAWS_PER_EFFECT) {
@@ -1424,6 +1586,8 @@ public final class VfxGeometry {
         draw.uvOffsetV = uvOffsetV;
         draw.uvScaleU = uvScaleU;
         draw.uvScaleV = uvScaleV;
+        draw.dissolve = dissolveSpec == null ? 0.0f : Math.max(0.0f, dissolve);
+        draw.dissolveSpec = dissolveSpec;
         meshQuads += quads;
         gpuMeshQuads += quads;
         totalVertices += quads * 4;
@@ -1452,6 +1616,8 @@ public final class VfxGeometry {
         boolean additive;
         float uvOffsetU, uvOffsetV;
         float uvScaleU, uvScaleV;
+        float dissolve;
+        dev.runrender.model.VisualSpec.Mesh dissolveSpec;
     }
 
     void distortion(

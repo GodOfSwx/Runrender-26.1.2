@@ -1,6 +1,6 @@
 package dev.runrender.presentation;
 
-/** Bounded, reusable, post-interpolation geometry for one SLASH strip. Never mutates snapshots. */
+/** Bounded, reusable, post-interpolation geometry for one enhanced ribbon strip. Never mutates snapshots. */
 public final class RibbonSpline {
     public static final int MAX_OUTPUT_POINTS = 256;
     private static final double MIN_SEGMENT_SQ = 1e-12;
@@ -12,14 +12,14 @@ public final class RibbonSpline {
                 Math.max(1, (MAX_OUTPUT_POINTS - 1) / Math.max(1, sourceLimit - 1)));
     }
 
-    /** The result is reused on the next call. A validated SLASH never exceeds the source limit. */
+    /** The result is reused on the next call. A validated enhanced ribbon never exceeds the source limit. */
     public RibbonBuffer smooth(RibbonBuffer source, int strip) {
         scratch.clear();
         int n = source.stripLength(strip);
         if (n < 2 || n > MAX_OUTPUT_POINTS) return scratch;
         int start = source.stripStart(strip);
         int end = start + n - 1;
-        int steps = subdivisionsFor(n, source.slashSubdivisions(strip));
+        int steps = subdivisionsFor(n, source.subdivisions(strip));
         int out = scratch.beginStrip(source.elementSlot(strip), source.phaseVisit(strip), source.stripSeq(strip),
                 false, null, RibbonBuffer.FACING_SURFACE, source.tubeSides(strip), 0);
         float softness = source.edgeSoftness(strip);

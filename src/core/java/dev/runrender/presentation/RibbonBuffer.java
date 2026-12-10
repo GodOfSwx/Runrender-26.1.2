@@ -1,5 +1,7 @@
 package dev.runrender.presentation;
 
+import dev.runrender.model.VisualSpec.Ribbon.Style;
+
 import java.util.Arrays;
 
 /** Reusable SoA buffer holding phase-isolated ribbon strips built from element trajectories. */
@@ -7,6 +9,7 @@ public final class RibbonBuffer {
     public static final byte FACING_CAMERA = 0;
     public static final byte FACING_SURFACE = 1;
     public static final byte FACING_TUBE = 2;
+    public static final byte FACING_CROSS = 3;
 
     private int stripCap;
     private int stripCount;
@@ -17,9 +20,10 @@ public final class RibbonBuffer {
     private int[] tubeSides;
     private boolean[] additive;
     private float[] tileLength;
-    // Zero means legacy AUTO. A positive value is SLASH with that subdivision limit.
-    private byte[] slashSubdivisions;
-    private float[] edgeSoftness;
+    // Zero subdivisions means the untouched legacy branch.
+    private byte[] subdivisions;
+    private Style[] style;
+    private float[] edgeSoftness, uvScroll, twistRate;
     private String[] texture;
     private int[] stripStart;
     private int[] stripLength;
@@ -45,8 +49,11 @@ public final class RibbonBuffer {
         this.tubeSides = new int[stripCap];
         this.additive = new boolean[stripCap];
         this.tileLength = new float[stripCap];
-        this.slashSubdivisions = new byte[stripCap];
+        this.subdivisions = new byte[stripCap];
+        this.style = new Style[stripCap];
         this.edgeSoftness = new float[stripCap];
+        this.uvScroll = new float[stripCap];
+        this.twistRate = new float[stripCap];
         this.texture = new String[stripCap];
         this.stripStart = new int[stripCap];
         this.stripLength = new int[stripCap];
@@ -127,8 +134,11 @@ public final class RibbonBuffer {
         tubeSides = Arrays.copyOf(tubeSides, n);
         additive = Arrays.copyOf(additive, n);
         tileLength = Arrays.copyOf(tileLength, n);
-        slashSubdivisions = Arrays.copyOf(slashSubdivisions, n);
+        subdivisions = Arrays.copyOf(subdivisions, n);
+        style = Arrays.copyOf(style, n);
         edgeSoftness = Arrays.copyOf(edgeSoftness, n);
+        uvScroll = Arrays.copyOf(uvScroll, n);
+        twistRate = Arrays.copyOf(twistRate, n);
         texture = Arrays.copyOf(texture, n);
         stripStart = Arrays.copyOf(stripStart, n);
         stripLength = Arrays.copyOf(stripLength, n);
@@ -185,8 +195,11 @@ public final class RibbonBuffer {
         tubeSides[s] = sides;
         additive[s] = isAdditive;
         tileLength[s] = stripTileLength;
-        slashSubdivisions[s] = 0;
+        subdivisions[s] = 0;
+        style[s] = Style.AUTO;
         edgeSoftness[s] = 0;
+        uvScroll[s] = 0;
+        twistRate[s] = 0;
         texture[s] = tex;
         stripStart[s] = pointCount;
         stripLength[s] = 0;
@@ -240,8 +253,15 @@ public final class RibbonBuffer {
     }
 
     public void configureSlash(int strip, int subdivisions, float softness) {
-        slashSubdivisions[strip] = (byte) subdivisions;
+        configureStyle(strip, Style.SLASH, subdivisions, softness, 0, 0);
+    }
+
+    public void configureStyle(int strip, Style appearance, int divisions, float softness, float scroll, float twist) {
+        subdivisions[strip] = (byte) divisions;
+        style[strip] = appearance;
         edgeSoftness[strip] = softness;
+        uvScroll[strip] = scroll;
+        twistRate[strip] = twist;
     }
 
     /** Age travels with the real sample so expiration never retapers surviving points. */
@@ -275,8 +295,11 @@ public final class RibbonBuffer {
         System.arraycopy(src.tubeSides, 0, tubeSides, 0, stripCount);
         System.arraycopy(src.additive, 0, additive, 0, stripCount);
         System.arraycopy(src.tileLength, 0, tileLength, 0, stripCount);
-        System.arraycopy(src.slashSubdivisions, 0, slashSubdivisions, 0, stripCount);
+        System.arraycopy(src.subdivisions, 0, subdivisions, 0, stripCount);
+        System.arraycopy(src.style, 0, style, 0, stripCount);
         System.arraycopy(src.edgeSoftness, 0, edgeSoftness, 0, stripCount);
+        System.arraycopy(src.uvScroll, 0, uvScroll, 0, stripCount);
+        System.arraycopy(src.twistRate, 0, twistRate, 0, stripCount);
         System.arraycopy(src.texture, 0, texture, 0, stripCount);
         System.arraycopy(src.stripStart, 0, stripStart, 0, stripCount);
         System.arraycopy(src.stripLength, 0, stripLength, 0, stripCount);
@@ -333,8 +356,12 @@ public final class RibbonBuffer {
     public boolean additive(int s) { return additive[s]; }
     public float tileLength(int s) { return tileLength[s]; }
     public String texture(int s) { return texture[s]; }
-    public int slashSubdivisions(int s) { return slashSubdivisions[s]; }
+    public int slashSubdivisions(int s) { return style[s] == Style.SLASH ? subdivisions[s] : 0; }
+    public int subdivisions(int s) { return subdivisions[s]; }
+    public Style style(int s) { return style[s]; }
     public float edgeSoftness(int s) { return edgeSoftness[s]; }
+    public float uvScroll(int s) { return uvScroll[s]; }
+    public float twistRate(int s) { return twistRate[s]; }
     public int stripStart(int s) { return stripStart[s]; }
     public int stripLength(int s) { return stripLength[s]; }
 

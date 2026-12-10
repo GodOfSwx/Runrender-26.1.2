@@ -209,7 +209,7 @@ final class Batch3RuntimeTest {
         draw.rimStrength = 0.5f;
         draw.additive = true;
 
-        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocateDirect(144).order(java.nio.ByteOrder.nativeOrder());
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocateDirect(GpuMeshCache.MESH_PARAMS_UBO_SIZE).order(java.nio.ByteOrder.nativeOrder());
         GpuMeshCache.packMeshParamsForTest(draw, buf);
         assertEquals(144, buf.position());
         // Column 3 of worldMat (translation) is at bytes 48..63

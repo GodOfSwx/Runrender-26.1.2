@@ -271,19 +271,34 @@
             "lifetime": { "type": "number", "exclusiveMinimum": 0 },
             "widthOverLife": { "$ref": "#/$defs/curve" },
             "colorOverLife": { "$ref": "#/$defs/colorCurve" },
-            "facing": { "type": "string", "enum": ["CAMERA", "SURFACE", "TUBE"] },
+            "facing": { "type": "string", "enum": ["CAMERA", "SURFACE", "TUBE", "CROSS"] },
             "tileLength": { "type": "number", "minimum": 0 },
             "uvTileLength": { "type": "number", "minimum": 0 },
             "tubeSides": { "type": "integer", "minimum": 3, "maximum": 24 },
             "sides": { "type": "integer", "minimum": 3, "maximum": 24 },
-            "style": { "type": "string", "enum": ["AUTO", "SLASH"], "default": "AUTO" },
+            "style": { "type": "string", "enum": ["AUTO", "SLASH", "FLOW", "WIND", "BEAM"], "default": "AUTO" },
             "subdivisions": { "type": "integer", "minimum": 1, "maximum": 4, "default": 1 },
-            "edgeSoftness": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.35 }
+            "edgeSoftness": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.35 },
+            "uvScroll": { "type": "number", "minimum": -64, "maximum": 64, "default": 0 },
+            "twistRate": { "type": "number", "minimum": -1440, "maximum": 1440, "default": 0 }
           },
-          "if": { "required": ["style"], "properties": { "style": { "const": "SLASH" } } },
-          "then": { "required": ["facing"], "properties": {
-            "facing": { "const": "SURFACE" }, "maxPoints": { "maximum": 128 }
-          } }
+          "allOf": [
+            {
+              "if": { "required": ["style"], "properties": { "style": { "const": "SLASH" } } },
+              "then": { "required": ["facing"], "properties": { "facing": { "const": "SURFACE" } } }
+            },
+            {
+              "if": { "anyOf": [
+                { "required": ["style"], "properties": { "style": { "not": { "const": "AUTO" } } } },
+                { "required": ["facing"], "properties": { "facing": { "const": "CROSS" } } },
+                { "required": ["uvScroll"], "properties": { "uvScroll": { "not": { "const": 0 } } } },
+                { "required": ["twistRate"], "properties": { "twistRate": { "not": { "const": 0 } } } }
+              ] },
+              "then": { "required": ["facing"], "properties": {
+                "facing": { "enum": ["SURFACE", "TUBE", "CROSS"] }, "maxPoints": { "maximum": 128 }
+              } }
+            }
+          ]
         },
         "volume": {
           "type": "object",
@@ -369,7 +384,22 @@
             "flipV": { "type": "boolean" },
             "uvScrollU": { "type": "number", "minimum": -50, "maximum": 50 },
             "uvScrollV": { "type": "number", "minimum": -50, "maximum": 50 },
-            "uvScroll": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+            "uvScroll": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } },
+            "dissolveOverLife": {
+              "default": 0,
+              "oneOf": [
+                { "type": "number", "minimum": 0, "maximum": 1 },
+                { "type": "array", "minItems": 1, "items": {
+                  "type": "array", "minItems": 2, "maxItems": 2,
+                  "items": { "type": "number", "minimum": 0, "maximum": 1 }
+                } }
+              ]
+            },
+            "dissolveEdgeWidth": { "type": "number", "minimum": 0, "maximum": 0.35, "default": 0.08 },
+            "dissolveEdgeColor": { "type": "array", "minItems": 3, "maxItems": 3, "items": {
+              "type": "number", "minimum": 0, "maximum": 1
+            }, "default": [1, 0.62, 0.24] },
+            "dissolveScale": { "type": "number", "minimum": 0.05, "maximum": 64, "default": 3 }
           }
         },
         "emit": {

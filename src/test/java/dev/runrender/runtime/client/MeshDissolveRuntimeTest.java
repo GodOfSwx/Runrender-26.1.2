@@ -1,0 +1,220 @@
+package dev.runrender.runtime.client;
+
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.runrender.definition.VdfJsonReader;
+import dev.runrender.model.VisualSpec;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.ARGB;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionf;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class MeshDissolveRuntimeTest {
+    private static final double[] IDENTITY = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    private static final String CRYSTAL = "models/vfx/mesh_test/rift_crystal.obj";
+    private static final Identifier CRYSTAL_ID = Identifier.parse("runrender:" + CRYSTAL);
+
+    @AfterEach
+    void clearCache() {
+        ObjMeshCache.clear();
+    }
+
+    @Test
+    void vanillaFallbackScalesAboutOffsetFootAlongRotatedLocalY() {
+        ObjMesh mesh = ObjMesh.parse("""
+                v 0 2 0
+                v 1 2 0
+                v 1 4 0
+                v 0 4 0
+                v 0 -100 0
+                f 1 2 3 4
+                """, null, false);
+        assertEquals(2.0f, mesh.minY()); // the unattached vertex cannot move the foot
+        assertEquals(0.5f, mesh.inverseHeight());
+        VfxGeometry geometry = new VfxGeometry(123);
+        geometry.begin(camera());
+        double[] localYToWorldX = {0, -1, 0, 1, 0, 0, 0, 0, 1};
+        geometry.meshDissolveFallback(mesh, null, 20, 0, 0, 1, 2, 1, localYToWorldX, 0,
+                0xffffffff, 0.75, 0.4, 0, 0, 0.75f);
+        var batch = geometry.batch(null, false);
+        assertSame(RenderTypes.debugQuads(), batch.renderType());
+        Bounds capture = capture(batch);
+        assertEquals(4, capture.count);
+        assertEquals(24.0f, capture.minX, 1e-6f);
+        assertEquals(25.0f, capture.maxX, 1e-6f);
+        assertEquals(64, capture.minAlpha);
+
+        geometry.begin(camera());
+        geometry.meshDissolveFallback(mesh, null, 20, 0, 0, 1, 2, 1, localYToWorldX, 0,
+                0xffffffff, 0.75, 0.4, 0, 0, 1f);
+        assertEquals(0, geometry.meshQuads);
+    }
+
+    @Test
+    void flatFallbackFadesWithoutMovingOrScalingFoot() {
+        ObjMesh flat = ObjMesh.parse("""
+                v 0 -2 0
+                v 1 -2 0
+                v 1 -2 1
+                v 0 -2 1
+                f 1 2 3 4
+                """, null, false);
+        assertEquals(0.0f, flat.inverseHeight());
+        VfxGeometry geometry = new VfxGeometry(123);
+        geometry.begin(camera());
+        geometry.meshDissolveFallback(flat, null, 0, 7, 0, 1, 2, 1, IDENTITY, 0,
+                0xffffffff, 0.75, 0.4, 0, 0, 0.5f);
+        Bounds captured = capture(geometry.batch(null, false));
+        assertEquals(4, captured.count);
+        assertEquals(3.0f, captured.minY, 1e-6f);
+        assertEquals(128, captured.minAlpha);
+    }
+
+    @Test
+    void sameBakedCrystalUsesDifferentUniformsAndClearsOldDrawSlots() throws IOException {
+        ObjMesh crystal = ObjMesh.parse(readAsset(CRYSTAL), null, false);
+        ObjMeshCache.putForTest(CRYSTAL_ID, false, crystal);
+        VfxPlayback rise = playback("crystal_rise");
+        assertEquals(0, rise.extract(camera(), 1, true).gpuMeshDrawCount());
+        for (int i = 0; i < 18; i++) assertTrue(rise.tick(null));
+
+        VfxGeometry geometry = rise.extract(camera(), 1, true);
+        assertEquals(3, geometry.gpuMeshDrawCount());
+        var main = geometry.gpuMeshDraw(0);
+        var side = geometry.gpuMeshDraw(1);
+        assertSame(crystal, main.mesh);
+        assertSame(main.mesh, side.mesh);
+        assertTrue(main.dissolve > 0 && main.dissolve < 1);
+        assertNotEquals(main.dissolveSpec.dissolveScale(), side.dissolveSpec.dissolveScale());
+        assertEquals(0.24f, crystal.minY(), 1e-6f);
+        assertEquals(1.0f / (2.26f - 0.24f), crystal.inverseHeight(), 1e-6f);
+        assertEquals(176, GpuMeshCache.MESH_PARAMS_UBO_SIZE);
+
+        ByteBuffer storage = ByteBuffer.allocateDirect(8 + GpuMeshCache.MESH_PARAMS_UBO_SIZE)
+                .order(ByteOrder.nativeOrder());
+        int base = 8;
+        storage.position(base);
+        GpuMeshCache.packMeshParamsForTest(main, storage);
+        assertEquals(storage.capacity(), storage.position());
+        assertEquals(main.dissolve, storage.getFloat(base + 144));
+        assertEquals(crystal.minY(), storage.getFloat(base + 148));
+        assertEquals(crystal.inverseHeight(), storage.getFloat(base + 152));
+        assertEquals(0.075f, storage.getFloat(base + 156));
+        assertEquals(0.70f, storage.getFloat(base + 160));
+        assertEquals(0.97f, storage.getFloat(base + 164));
+        assertEquals(1.0f, storage.getFloat(base + 168));
+        assertEquals(4.6f, storage.getFloat(base + 172));
+
+        var erode = playback("crystal_erosion");
+        geometry = erode.extract(camera(), 1, true);
+        assertEquals(3, geometry.gpuMeshDrawCount());
+        assertEquals(0.0f, geometry.gpuMeshDraw(0).dissolve);
+        for (int i = 0; i < 47; i++) assertTrue(erode.tick(null));
+        assertEquals(0, erode.extract(camera(), 1, true).gpuMeshDrawCount());
+
+        VfxGeometry recycled = rise.extract(camera(), 1, true);
+        var slot = recycled.gpuMeshDraw(0);
+        recycled.begin(camera());
+        recycled.gpuMesh(crystal, null, 0, 0, 0, 1, 1, 1, IDENTITY, 0,
+                0xffffffff, 0.7, 0.5, false, 0, 0, 1, 1);
+        assertSame(slot, recycled.gpuMeshDraw(0));
+        assertNull(slot.dissolveSpec);
+        storage.position(base);
+        GpuMeshCache.packMeshParamsForTest(slot, storage);
+        for (int i = 144; i < 176; i += 4) assertEquals(0.0f, storage.getFloat(base + i));
+    }
+
+    @Test
+    void proceduralMeshUsesBothRoutes() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:procedural_dissolve","phases":{"main":{"duration":1,
+                  "elements":[{"id":"cube","duration":1,"mesh":{"shape":"CUBE","dissolveOverLife":0.5}}]
+                }}}
+                """);
+        var mesh = (VisualSpec.Mesh) def.phases().get("main").elements().getFirst().visual();
+        assertTrue(mesh.resource().startsWith("runrender:procedural/cube"));
+        VfxPlayback playback = playback("procedural_dissolve", def);
+        VfxGeometry gpu = playback.extract(camera(), 1, true);
+        assertEquals(1, gpu.gpuMeshDrawCount());
+        assertEquals(0.5f, gpu.gpuMeshDraw(0).dissolve);
+        assertEquals(-0.5f, gpu.gpuMeshDraw(0).mesh.minY());
+
+        VfxGeometry vanilla = playback.extract(camera(), 1, false);
+        assertEquals(0, vanilla.gpuMeshDrawCount());
+        assertEquals(6, vanilla.meshQuads);
+        var captured = capture(vanilla.batch(null, false));
+        assertEquals(-0.5f, captured.minY, 1e-6f);
+        assertEquals(0.0f, captured.maxY, 1e-6f);
+        assertEquals(128, captured.minAlpha);
+    }
+
+    private static VfxPlayback playback(String name) throws IOException {
+        return playback(name, VdfJsonReader.load(readAsset("vdf/mesh_test/" + name + ".vdf.json")));
+    }
+
+    private static VfxPlayback playback(String name, dev.runrender.model.SkillDefinition def) {
+        return new VfxPlayback(501L, Identifier.parse("test:" + name), def, null, false, -1, false,
+                Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+    }
+
+    private static String readAsset(String path) throws IOException {
+        try (var in = MeshDissolveRuntimeTest.class.getResourceAsStream("/assets/runrender/" + path)) {
+            assertNotNull(in);
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static CameraRenderState camera() {
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        return camera;
+    }
+
+    private static Bounds capture(VfxGeometry.QuadBatch batch) {
+        var capture = new Bounds();
+        batch.render(new PoseStack().last(), capture);
+        return capture;
+    }
+
+    private static final class Bounds implements VertexConsumer {
+        int count;
+        int minAlpha = 255;
+        float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
+        float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
+
+        @Override public VertexConsumer addVertex(float x, float y, float z) {
+            count++;
+            minX = Math.min(minX, x);
+            maxX = Math.max(maxX, x);
+            minY = Math.min(minY, y);
+            maxY = Math.max(maxY, y);
+            return this;
+        }
+        @Override public VertexConsumer setColor(int r, int g, int b, int a) {
+            minAlpha = Math.min(minAlpha, a);
+            return this;
+        }
+        @Override public VertexConsumer setColor(int argb) {
+            minAlpha = Math.min(minAlpha, ARGB.alpha(argb));
+            return this;
+        }
+        @Override public VertexConsumer setUv(float u, float v) { return this; }
+        @Override public VertexConsumer setUv1(int u, int v) { return this; }
+        @Override public VertexConsumer setUv2(int u, int v) { return this; }
+        @Override public VertexConsumer setNormal(float x, float y, float z) { return this; }
+        @Override public VertexConsumer setLineWidth(float width) { return this; }
+    }
+}

@@ -41,7 +41,8 @@ public final class VdfJsonReader {
             "shape", "resource", "facets", "radius", "tubeRadius", "segments", "tubeSegments",
             "width", "thickness", "arcAngleDeg", "arcAngle", "taperStart", "taperEnd",
             "profileSegments", "closedBottom", "shading", "rimStrength", "flipV",
-            "uvScrollU", "uvScrollV", "uvScroll");
+            "uvScrollU", "uvScrollV", "uvScroll",
+            "dissolveOverLife", "dissolveEdgeWidth", "dissolveEdgeColor", "dissolveScale");
     private static final Set<String> ARC_KEYS = Set.of(
             "distribution", "arcCount", "segments", "minRadius", "maxRadius", "width", "glowWidth",
             "coreRatio", "jitter", "forkChance", "pulseFrequency", "seed",
@@ -51,7 +52,7 @@ public final class VdfJsonReader {
             "minRadius", "maxRadius", "thicknessRatio", "strength", "facets", "facing");
     private static final Set<String> RIBBON_KEYS = Set.of(
             "maxPoints", "spacing", "lifetime", "widthOverLife", "colorOverLife",
-            "facing", "tileLength", "uvTileLength", "tubeSides", "sides", "style", "subdivisions", "edgeSoftness");
+            "facing", "tileLength", "uvTileLength", "tubeSides", "sides", "style", "subdivisions", "edgeSoftness", "uvScroll", "twistRate");
     private static final Set<String> BEAM_BILLBOARD_KEYS = Set.of("width", "length", "height", "spin", "beam");
     private static final Set<String> EMIT_KEYS = Set.of("burst", "rate", "motion", "particle");
     private static final Set<String> MOTION_KEYS = Set.of(
@@ -588,7 +589,14 @@ public final class VdfJsonReader {
                     scrollU = num(scrollArr.get(0), mp + ".uvScroll[0]");
                     scrollV = num(scrollArr.get(1), mp + ".uvScroll[1]");
                 }
-                yield new VisualSpec.Mesh(resource, shading, rimStrength, flipV, scrollU, scrollV);
+                Curve dissolve = VdfExprParser.parseCurve(mo.get("dissolveOverLife"), Curve.ZERO, mp + ".dissolveOverLife");
+                double edgeWidth = optNum(mo, "dissolveEdgeWidth", VisualSpec.Mesh.DEFAULT_DISSOLVE_EDGE_WIDTH,
+                        mp + ".dissolveEdgeWidth");
+                Vec3 edgeColor = optVec3(mo, "dissolveEdgeColor", VisualSpec.Mesh.DEFAULT_DISSOLVE_EDGE_COLOR,
+                        mp + ".dissolveEdgeColor");
+                double noiseScale = optNum(mo, "dissolveScale", VisualSpec.Mesh.DEFAULT_DISSOLVE_SCALE, mp + ".dissolveScale");
+                yield new VisualSpec.Mesh(resource, shading, rimStrength, flipV, scrollU, scrollV,
+                        dissolve, edgeWidth, edgeColor, noiseScale);
             }
             case "ARC" -> {
                 JsonObject ao = o.has("arc") ? obj(o, "arc", path + ".arc") : o;
@@ -658,7 +666,8 @@ public final class VdfJsonReader {
                     case "CAMERA" -> VisualSpec.Ribbon.Facing.CAMERA;
                     case "SURFACE" -> VisualSpec.Ribbon.Facing.SURFACE;
                     case "TUBE" -> VisualSpec.Ribbon.Facing.TUBE;
-                    default -> throw new VdfException("DEF_RIBBON", rp + ".facing", "Expected CAMERA, SURFACE, or TUBE");
+                    case "CROSS" -> VisualSpec.Ribbon.Facing.CROSS;
+                    default -> throw new VdfException("DEF_RIBBON", rp + ".facing", "Expected CAMERA, SURFACE, TUBE, or CROSS");
                 };
                 double tileLength = optNum(ro, "tileLength", optNum(ro, "uvTileLength", 0.0, rp + ".uvTileLength"), rp + ".tileLength");
                 int tubeSides = optInt(ro, "tubeSides", optInt(ro, "sides", 8, rp + ".sides"), rp + ".tubeSides");
@@ -666,12 +675,17 @@ public final class VdfJsonReader {
                 VisualSpec.Ribbon.Style style = switch (styleName) {
                     case "AUTO" -> VisualSpec.Ribbon.Style.AUTO;
                     case "SLASH" -> VisualSpec.Ribbon.Style.SLASH;
-                    default -> throw new VdfException("DEF_RIBBON", rp + ".style", "Expected AUTO or SLASH");
+                    case "FLOW" -> VisualSpec.Ribbon.Style.FLOW;
+                    case "WIND" -> VisualSpec.Ribbon.Style.WIND;
+                    case "BEAM" -> VisualSpec.Ribbon.Style.BEAM;
+                    default -> throw new VdfException("DEF_RIBBON", rp + ".style", "Expected AUTO, SLASH, FLOW, WIND, or BEAM");
                 };
                 int subdivisions = optInt(ro, "subdivisions", 1, rp + ".subdivisions");
                 double softness = optNum(ro, "edgeSoftness", VisualSpec.Ribbon.DEFAULT_EDGE_SOFTNESS, rp + ".edgeSoftness");
                 yield new VisualSpec.Ribbon(maxPts, spacing, life, wOverLife, cOverLife, facing, tileLength, tubeSides,
-                        style, subdivisions, softness);
+                        style, subdivisions, softness,
+                        optNum(ro, "uvScroll", 0.0, rp + ".uvScroll"),
+                        optNum(ro, "twistRate", 0.0, rp + ".twistRate"));
             }
             case "BEAM", "BILLBOARD", "PARTICLE" -> {
                 JsonObject bo = o.has("beam") ? obj(o, "beam", path + ".beam")
