@@ -30,6 +30,8 @@ public final class ObjMesh {
     private final int[] triIndices;
 
     private final String defaultTextureMap;
+    private final float minY;
+    private final float inverseHeight;
 
     private ObjMesh(
             int quadCount, float[] positions, float[] normals, float[] uvs, float[] colors,
@@ -50,6 +52,16 @@ public final class ObjMesh {
         this.triColors = triColors;
         this.triIndices = triIndices;
         this.defaultTextureMap = defaultTextureMap;
+        // Only baked face vertices count; unused OBJ vertex declarations must not move the pivot.
+        float low = Float.POSITIVE_INFINITY;
+        float high = Float.NEGATIVE_INFINITY;
+        for (int i = 1; i < positions.length; i += 3) {
+            low = Math.min(low, positions[i]);
+            high = Math.max(high, positions[i]);
+        }
+        this.minY = Float.isFinite(low) ? low : 0.0f;
+        double span = (double) high - low;
+        this.inverseHeight = Double.isFinite(span) && span > 1e-6 ? (float) (1.0 / span) : 0.0f;
     }
 
     public int quadCount() { return quadCount; }
@@ -67,6 +79,8 @@ public final class ObjMesh {
     public int[] triIndices() { return triIndices; }
 
     public String defaultTextureMap() { return defaultTextureMap; }
+    public float minY() { return minY; }
+    public float inverseHeight() { return inverseHeight; }
 
     public static ObjMesh parse(String objSource, String mtlSource, boolean flipV) {
         if (objSource == null || objSource.isBlank()) {

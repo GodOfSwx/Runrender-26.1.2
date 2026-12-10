@@ -76,6 +76,8 @@ final class GpuMeshCache {
             .putMat4f()
             .putMat4f()
             .putVec4()
+            .putVec4()
+            .putVec4()
             .get();
 
     private static final Identifier WHITE_TEXTURE_ID = Identifier.fromNamespaceAndPath(RunRenderMod.ID, "dynamic/gpu_mesh_white");
@@ -211,7 +213,8 @@ final class GpuMeshCache {
                     resolvedSamplers[idx] = sampler;
 
                     boolean negDet = (draw.sx * draw.sy * draw.sz) < 0.0;
-                    boolean translucent = !draw.additive && ARGB.alpha(draw.argb) < TRANSLUCENT_ALPHA_THRESHOLD;
+                    boolean translucent = !draw.additive && (ARGB.alpha(draw.argb) < TRANSLUCENT_ALPHA_THRESHOLD
+                            || (draw.dissolve > 0.0f && draw.mesh.inverseHeight() == 0.0f));
                     RenderPipeline pipeline = selectPipeline(draw.additive, translucent, !negDet);
                     resolvedPipelines[idx] = pipeline;
 
@@ -548,6 +551,8 @@ final class GpuMeshCache {
         float shading;
         float rimStrength;
         float additive;
+        float dissolve, minY, inverseHeight, edgeWidth;
+        float edgeRed, edgeGreen, edgeBlue, noiseScale;
 
         void setFromDraw(VfxGeometry.GpuMeshDraw draw) {
             float[] b = draw.basis;
@@ -571,6 +576,21 @@ final class GpuMeshCache {
             this.shading = draw.shading;
             this.rimStrength = draw.rimStrength;
             this.additive = draw.additive ? 1.0f : 0.0f;
+            var spec = draw.dissolveSpec;
+            if (spec != null && draw.dissolve > 0.0f) {
+                this.dissolve = draw.dissolve;
+                this.minY = draw.mesh.minY();
+                this.inverseHeight = draw.mesh.inverseHeight();
+                this.edgeWidth = (float) spec.dissolveEdgeWidth();
+                var edge = spec.dissolveEdgeColor();
+                this.edgeRed = (float) edge.x();
+                this.edgeGreen = (float) edge.y();
+                this.edgeBlue = (float) edge.z();
+                this.noiseScale = (float) spec.dissolveScale();
+            } else {
+                this.dissolve = this.minY = this.inverseHeight = this.edgeWidth = 0.0f;
+                this.edgeRed = this.edgeGreen = this.edgeBlue = this.noiseScale = 0.0f;
+            }
         }
 
         @Override
@@ -582,6 +602,14 @@ final class GpuMeshCache {
             buffer.putFloat(base + 132, rimStrength);
             buffer.putFloat(base + 136, additive);
             buffer.putFloat(base + 140, 0.0f);
+            buffer.putFloat(base + 144, dissolve);
+            buffer.putFloat(base + 148, minY);
+            buffer.putFloat(base + 152, inverseHeight);
+            buffer.putFloat(base + 156, edgeWidth);
+            buffer.putFloat(base + 160, edgeRed);
+            buffer.putFloat(base + 164, edgeGreen);
+            buffer.putFloat(base + 168, edgeBlue);
+            buffer.putFloat(base + 172, noiseScale);
             buffer.position(base + MESH_PARAMS_UBO_SIZE);
         }
 
@@ -592,6 +620,10 @@ final class GpuMeshCache {
             return shading == other.shading
                     && rimStrength == other.rimStrength
                     && additive == other.additive
+                    && dissolve == other.dissolve && minY == other.minY
+                    && inverseHeight == other.inverseHeight && edgeWidth == other.edgeWidth
+                    && edgeRed == other.edgeRed && edgeGreen == other.edgeGreen
+                    && edgeBlue == other.edgeBlue && noiseScale == other.noiseScale
                     && worldMat.equals(other.worldMat)
                     && normalMat.equals(other.normalMat);
         }
@@ -602,7 +634,15 @@ final class GpuMeshCache {
             h = 31 * h + normalMat.hashCode();
             h = 31 * h + Float.floatToIntBits(shading);
             h = 31 * h + Float.floatToIntBits(rimStrength);
-            return 31 * h + Float.floatToIntBits(additive);
+            h = 31 * h + Float.floatToIntBits(additive);
+            h = 31 * h + Float.hashCode(dissolve);
+            h = 31 * h + Float.hashCode(minY);
+            h = 31 * h + Float.hashCode(inverseHeight);
+            h = 31 * h + Float.hashCode(edgeWidth);
+            h = 31 * h + Float.hashCode(edgeRed);
+            h = 31 * h + Float.hashCode(edgeGreen);
+            h = 31 * h + Float.hashCode(edgeBlue);
+            return 31 * h + Float.hashCode(noiseScale);
         }
     }
 }

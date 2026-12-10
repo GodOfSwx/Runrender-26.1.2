@@ -1,0 +1,69 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:mesh_test/crystal_erosion",
+  "initial_phase": "erode",
+  "phases": {
+    "erode": {
+      "duration": 2.62,
+      "elements": [
+        {
+          "id": "dark_spire",
+          "delay": 0,
+          "duration": 2.5,
+          "offset": [0, -0.24, 0],
+          "ground": {"offsetY": -0.24, "alignNormal": false},
+          "baseRotationDeg": [0, 36, 0],
+          "scale": [1, 1, 1],
+          "material": {"color": [0.42, 0.3, 0.34, 1.0], "blend": "ALPHA"},
+          "mesh": {
+            "resource": "runrender:models/vfx/mesh_test/rift_crystal.obj",
+            "shading": 0.86,
+            "rimStrength": 0.62,
+            "dissolveOverLife": [[0, 0], [0.23, 0], [0.36, 0.14], [0.65, 0.76], [0.88, 1], [1, 1]],
+            "dissolveEdgeWidth": 0.1,
+            "dissolveEdgeColor": [1, 0.55, 0.17],
+            "dissolveScale": 5.8
+          }
+        },
+        {
+          "id": "left_shard",
+          "delay": 0,
+          "duration": 2.5,
+          "offset": [-0.55, -0.144, 0.12],
+          "ground": {"offsetY": -0.144, "alignNormal": false},
+          "baseRotationDeg": [0, 77, 0],
+          "scale": [0.53, 0.6, 0.53],
+          "material": {"color": [0.5, 0.33, 0.26, 1.0], "blend": "ALPHA"},
+          "mesh": {
+            "resource": "runrender:models/vfx/mesh_test/rift_crystal.obj",
+            "shading": 0.86,
+            "rimStrength": 0.62,
+            "dissolveOverLife": [[0, 0], [0.17, 0], [0.34, 0.22], [0.62, 0.84], [0.84, 1], [1, 1]],
+            "dissolveEdgeWidth": 0.075,
+            "dissolveEdgeColor": [1, 0.74, 0.31],
+            "dissolveScale": 6.7
+          }
+        },
+        {
+          "id": "right_shard",
+          "delay": 0,
+          "duration": 2.5,
+          "offset": [0.56, -0.1752, -0.13],
+          "ground": {"offsetY": -0.1752, "alignNormal": false},
+          "baseRotationDeg": [0, -28, 0],
+          "scale": [0.6, 0.73, 0.6],
+          "material": {"color": [0.43, 0.29, 0.34, 1.0], "blend": "ALPHA"},
+          "mesh": {
+            "resource": "runrender:models/vfx/mesh_test/rift_crystal.obj",
+            "shading": 0.86,
+            "rimStrength": 0.62,
+            "dissolveOverLife": [[0, 0], [0.17, 0], [0.34, 0.22], [0.62, 0.84], [0.84, 1], [1, 1]],
+            "dissolveEdgeWidth": 0.12,
+            "dissolveEdgeColor": [1, 0.39, 0.11],
+            "dissolveScale": 5.2
+          }
+        }
+      ]
+    }
+  }
+}

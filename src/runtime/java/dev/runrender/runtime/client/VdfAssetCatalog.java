@@ -66,6 +66,7 @@ public final class VdfAssetCatalog {
     static synchronized CatalogSnapshot applyPrepared(Map<Identifier, Entry> prepared) {
         ObjMeshCache.clear();
         DistortionPipeline.clear();
+        RibbonTextures.release();
         Map<Identifier, Entry> copy = Collections.unmodifiableMap(new LinkedHashMap<>(prepared));
         List<Entry> list = List.copyOf(copy.values());
         CatalogSnapshot next = new CatalogSnapshot(copy, list, snapshot.generation() + 1L);

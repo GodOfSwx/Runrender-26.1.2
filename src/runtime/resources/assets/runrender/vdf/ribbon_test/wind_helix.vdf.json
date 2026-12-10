@@ -1,0 +1,24 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:ribbon_test/wind_helix",
+  "initial_phase": "wind",
+  "phases": {
+    "wind": {
+      "duration": 1.92,
+      "elements": [
+        {
+          "id": "ascending_gust", "duration": 1.22,
+          "path": { "kind": "HELIX", "space": "LOCAL", "center": [0, 0.18, 0], "axis": "Y",
+            "startRadius": 1.52, "endRadius": 0.76, "turns": 1.46, "height": 2.7 },
+          "material": { "color": [0.72, 0.94, 1.0, 0.95], "blend": "ALPHA" },
+          "ribbon": {
+            "facing": "CROSS", "style": "WIND", "maxPoints": 56, "spacing": 0.095, "lifetime": 0.61,
+            "subdivisions": 2, "twistRate": 51, "tileLength": 1.65, "uvScroll": 1.7, "edgeSoftness": 0.5,
+            "widthOverLife": [[0, 0.24], [0.16, 0.48], [0.57, 0.30], [1, 0.06]],
+            "colorOverLife": [[0, [0.90, 1, 1, 0.95]], [0.52, [0.51, 0.86, 1, 0.68]], [1, [0.46, 0.68, 0.86, 0]]]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,6 +1,7 @@
 package dev.runrender.presentation;
 
 import dev.runrender.model.Orientation;
+import dev.runrender.model.VisualSpec;
 
 import java.util.Arrays;
 
@@ -42,6 +43,8 @@ public final class FrameBuffer {
     // Radial elements store outer/inner diameters; meshes store shading and rimStrength here.
     private float[] geomWidth, geomHeight;
     private float[] meshScrollU, meshScrollV;
+    private VisualSpec.Mesh[] meshDissolveSpecs;
+    private float[] meshDissolve;
     private double[] age, duration;
 
     public FrameBuffer(int initialCapacity) {
@@ -74,6 +77,8 @@ public final class FrameBuffer {
         this.geomHeight = new float[cap];
         this.meshScrollU = new float[cap];
         this.meshScrollV = new float[cap];
+        this.meshDissolveSpecs = new VisualSpec.Mesh[cap];
+        this.meshDissolve = new float[cap];
         this.age = new double[cap];
         this.duration = new double[cap];
     }
@@ -105,6 +110,8 @@ public final class FrameBuffer {
         geomHeight = Arrays.copyOf(geomHeight, newCap);
         meshScrollU = Arrays.copyOf(meshScrollU, newCap);
         meshScrollV = Arrays.copyOf(meshScrollV, newCap);
+        meshDissolveSpecs = Arrays.copyOf(meshDissolveSpecs, newCap);
+        meshDissolve = Arrays.copyOf(meshDissolve, newCap);
         age = Arrays.copyOf(age, newCap);
         duration = Arrays.copyOf(duration, newCap);
         capacity = newCap;
@@ -161,6 +168,8 @@ public final class FrameBuffer {
         meshResources[index] = meshResource;
         meshScrollU[index] = scrollU;
         meshScrollV[index] = scrollV;
+        meshDissolveSpecs[index] = null;
+        meshDissolve[index] = 0.0f;
         x[index] = px;
         y[index] = py;
         z[index] = pz;
@@ -181,6 +190,11 @@ public final class FrameBuffer {
         geomHeight[index] = gh;
         age[index] = elAge;
         duration[index] = elDuration;
+    }
+
+    public void setMeshDissolve(int index, VisualSpec.Mesh spec, float progress) {
+        meshDissolveSpecs[index] = spec;
+        meshDissolve[index] = progress;
     }
 
     public void copyFrom(FrameBuffer src) {
@@ -219,6 +233,8 @@ public final class FrameBuffer {
         System.arraycopy(src.geomHeight, 0, geomHeight, 0, n);
         System.arraycopy(src.meshScrollU, 0, meshScrollU, 0, n);
         System.arraycopy(src.meshScrollV, 0, meshScrollV, 0, n);
+        System.arraycopy(src.meshDissolveSpecs, 0, meshDissolveSpecs, 0, n);
+        System.arraycopy(src.meshDissolve, 0, meshDissolve, 0, n);
         System.arraycopy(src.age, 0, age, 0, n);
         System.arraycopy(src.duration, 0, duration, 0, n);
         if (n < capacity) {
@@ -242,6 +258,8 @@ public final class FrameBuffer {
     public String meshResource(int i) { return meshResources[i]; }
     public float meshScrollU(int i) { return meshScrollU[i]; }
     public float meshScrollV(int i) { return meshScrollV[i]; }
+    public VisualSpec.Mesh meshDissolveSpec(int i) { return meshDissolveSpecs[i]; }
+    public float meshDissolve(int i) { return meshDissolve[i]; }
     public double x(int i) { return x[i]; }
     public double y(int i) { return y[i]; }
     public double z(int i) { return z[i]; }

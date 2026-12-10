@@ -47,6 +47,9 @@ public final class FrameInterpolator {
                         curr.r(i), curr.g(i), curr.b(i), curr.a(i),
                         curr.geomWidth(i), curr.geomHeight(i),
                         curr.age(i), curr.duration(i));
+                if (curr.meshDissolveSpec(i) != null) {
+                    out.setMeshDissolve(i, curr.meshDissolveSpec(i), curr.meshDissolve(i));
+                }
                 continue;
             }
             interpolateBasis(prev.rawBasis(), i * 9, curr.rawBasis(), i * 9, t, tmpBasis);
@@ -71,6 +74,12 @@ public final class FrameInterpolator {
                     lerp(prev.age(i), curr.age(i), t),
                     curr.duration(i)
             );
+            var mesh = curr.meshDissolveSpec(i);
+            if (mesh != null) {
+                float dissolve = prev.meshDissolveSpec(i) == mesh
+                        ? lerpF(prev.meshDissolve(i), curr.meshDissolve(i), t) : curr.meshDissolve(i);
+                out.setMeshDissolve(i, mesh, dissolve);
+            }
         }
     }
 
@@ -169,6 +178,11 @@ public final class FrameInterpolator {
 
             int outStrip = out.beginStrip(slot, visit, seq, curr.additive(s), curr.texture(s),
                     facingMode, tubeSides, curr.tileLength(s));
+            int subdivisions = curr.subdivisions(s);
+            if (subdivisions > 0) {
+                out.configureStyle(outStrip, curr.style(s), subdivisions, curr.edgeSoftness(s),
+                        curr.uvScroll(s), curr.twistRate(s));
+            }
             int start = curr.stripStart(s);
             int prevStrip = prev.findMatchingStrip(slot, visit, seq);
             boolean hasPrev = prevStrip >= 0 && prev.stripLength(prevStrip) >= 1;
@@ -219,6 +233,10 @@ public final class FrameInterpolator {
                             curr.width(cp), curr.r(cp), curr.g(cp), curr.b(cp), curr.a(cp),
                             curr.nx(cp), curr.ny(cp), curr.nz(cp),
                             curr.dist(cp), cSampleSeq);
+                }
+                if (subdivisions > 0) {
+                    out.setLastPointAge(matchPrevIdx >= 0
+                            ? lerpF(prev.ageFraction(matchPrevIdx), curr.ageFraction(cp), t) : curr.ageFraction(cp));
                 }
             }
         }

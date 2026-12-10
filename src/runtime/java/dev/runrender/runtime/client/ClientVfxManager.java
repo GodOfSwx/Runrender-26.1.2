@@ -708,6 +708,7 @@ public final class ClientVfxManager {
     public static void onClientTick(ClientTickEvent.Post event) {
         SYNCED_BUDGET.nextTick();
         var game = Minecraft.getInstance();
+        RibbonTextures.releaseOutside(game.level);
         while (WORKBENCH_KEY.consumeClick()) {
             openWorkbench();
         }
@@ -775,6 +776,7 @@ public final class ClientVfxManager {
         ClientTerrainEffects.clear();
         ClientEntityAttachedVfx.clear();
         ArcGlowTextures.release();
+        RibbonTextures.release();
         ObjMeshCache.clear();
         VfxPerfMonitor.releaseGpuResources();
         markerWorld = null;

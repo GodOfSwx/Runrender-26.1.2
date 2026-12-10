@@ -7,7 +7,9 @@
 layout(std140) uniform MeshParams {
     mat4 WorldMat;
     mat4 NormalMat;
-    vec4 ShadingParams; // x = shading, y = rimStrength, z = additive (0 or 1), w = unused
+    vec4 ShadingParams;  // x = shading, y = rimStrength, z = additive flag
+    vec4 DissolveParams; // x = progress, y = local minY, z = inverse local height, w = edge width
+    vec4 DissolveEdge;   // rgb = emissive RGB, a = local-space noise frequency
 };
 
 in vec3 Position;
@@ -24,6 +26,9 @@ out vec3 vWorldNormal;
 out vec4 vBaseColor;
 out vec2 texCoord0;
 flat out vec3 vShadingParams;
+out vec3 vLocalPos;
+flat out vec4 vDissolveParams;
+flat out vec4 vDissolveEdge;
 
 void main() {
     vec4 worldPos = WorldMat * vec4(Position, 1.0);
@@ -36,4 +41,7 @@ void main() {
     cylindricalVertexDistance = fog_cylindrical_distance(worldPos.xyz);
     texCoord0 = (TextureMat * vec4(UV0, 0.0, 1.0)).xy;
     vShadingParams = ShadingParams.xyz;
+    vLocalPos = Position;
+    vDissolveParams = DissolveParams;
+    vDissolveEdge = DissolveEdge;
 }

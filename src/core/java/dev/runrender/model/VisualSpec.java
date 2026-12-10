@@ -42,8 +42,18 @@ public final class VisualSpec {
 
     public record Ribbon(int maxPoints, double pointSpacing, double lifetime,
                          Curve widthOverLife, Curve.ColorCurve colorOverLife,
-                         Facing facing, double tileLength, int tubeSides) implements ElementVisual {
-        public enum Facing { CAMERA, SURFACE, TUBE }
+                         Facing facing, double tileLength, int tubeSides,
+                         Style style, int subdivisions, double edgeSoftness, double uvScroll, double twistRate) implements ElementVisual {
+        public enum Facing { CAMERA, SURFACE, TUBE, CROSS }
+        public enum Style { AUTO, SLASH, FLOW, WIND, BEAM }
+        public static final int MAX_STYLED_SOURCE_POINTS = 128;
+        public static final double DEFAULT_EDGE_SOFTNESS = 0.35;
+
+        public Ribbon(int maxPoints, double pointSpacing, double lifetime,
+                      Curve widthOverLife, Curve.ColorCurve colorOverLife, Facing facing, double tileLength, int tubeSides) {
+            this(maxPoints, pointSpacing, lifetime, widthOverLife, colorOverLife, facing, tileLength, tubeSides,
+                    Style.AUTO, 1, DEFAULT_EDGE_SOFTNESS, 0.0, 0.0);
+        }
 
         public Ribbon(int maxPoints, double pointSpacing, double lifetime,
                       Curve widthOverLife, Curve.ColorCurve colorOverLife) {
@@ -60,12 +70,39 @@ public final class VisualSpec {
             this(maxPoints, pointSpacing, lifetime, widthOverLife, colorOverLife, facing, tileLength, 8);
         }
 
+        public Ribbon(int maxPoints, double pointSpacing, double lifetime, Curve widthOverLife,
+                      Curve.ColorCurve colorOverLife, Facing facing, double tileLength, int tubeSides,
+                      Style style, int subdivisions, double edgeSoftness) {
+            this(maxPoints, pointSpacing, lifetime, widthOverLife, colorOverLife, facing, tileLength, tubeSides,
+                    style, subdivisions, edgeSoftness, 0.0, 0.0);
+        }
+
+        public boolean usesEnhancedRender() {
+            return style != Style.AUTO || facing == Facing.CROSS || uvScroll != 0.0 || twistRate != 0.0;
+        }
+
         public Ribbon {
             if (maxPoints < 2 || !Double.isFinite(pointSpacing) || pointSpacing <= 0
                     || !Double.isFinite(lifetime) || lifetime <= 0 || facing == null
                     || !Double.isFinite(tileLength) || tileLength < 0.0
                     || tubeSides < 3 || tubeSides > 24) {
                 throw new VdfException("MODEL_VISUAL", "ribbon", "Ribbon requires maxPoints >= 2, spacing > 0, lifetime > 0, tubeSides in [3,24]");
+            }
+            if (style == null || subdivisions < 1 || subdivisions > 4
+                    || !Double.isFinite(edgeSoftness) || edgeSoftness < 0.0 || edgeSoftness > 1.0) {
+                throw new VdfException("MODEL_VISUAL", "ribbon", "Expected style, subdivisions in [1,4], edgeSoftness in [0,1]");
+            }
+            if (!Double.isFinite(uvScroll) || Math.abs(uvScroll) > 64.0
+                    || !Double.isFinite(twistRate) || Math.abs(twistRate) > 1440.0) {
+                throw new VdfException("MODEL_VISUAL", "ribbon", "Expected uvScroll in [-64,64] and twistRate in [-1440,1440]");
+            }
+            boolean enhanced = style != Style.AUTO || facing == Facing.CROSS || uvScroll != 0.0 || twistRate != 0.0;
+            if (enhanced && (facing == Facing.CAMERA || maxPoints > MAX_STYLED_SOURCE_POINTS)) {
+                throw new VdfException("MODEL_VISUAL", "ribbon", "Enhanced ribbon requires SURFACE, CROSS or TUBE and maxPoints <= "
+                        + MAX_STYLED_SOURCE_POINTS);
+            }
+            if (style == Style.SLASH && facing != Facing.SURFACE) {
+                throw new VdfException("MODEL_VISUAL", "ribbon", "SLASH requires SURFACE");
             }
         }
     }
@@ -193,10 +230,23 @@ public final class VisualSpec {
             double rimStrength,
             boolean flipV,
             double uvScrollU,
-            double uvScrollV
+            double uvScrollV,
+            Curve dissolveOverLife,
+            double dissolveEdgeWidth,
+            Vec3 dissolveEdgeColor,
+            double dissolveScale
     ) implements ElementVisual {
+        public static final double DEFAULT_DISSOLVE_EDGE_WIDTH = 0.08;
+        public static final Vec3 DEFAULT_DISSOLVE_EDGE_COLOR = new Vec3(1.0, 0.62, 0.24);
+        public static final double DEFAULT_DISSOLVE_SCALE = 3.0;
+
         public Mesh(String resource, double shading, double rimStrength, boolean flipV) {
             this(resource, shading, rimStrength, flipV, 0.0, 0.0);
+        }
+
+        public Mesh(String resource, double shading, double rimStrength, boolean flipV, double uvScrollU, double uvScrollV) {
+            this(resource, shading, rimStrength, flipV, uvScrollU, uvScrollV, Curve.ZERO,
+                    DEFAULT_DISSOLVE_EDGE_WIDTH, DEFAULT_DISSOLVE_EDGE_COLOR, DEFAULT_DISSOLVE_SCALE);
         }
 
         public Mesh {
@@ -207,6 +257,27 @@ public final class VisualSpec {
                     || !Double.isFinite(uvScrollV) || Math.abs(uvScrollV) > 50.0) {
                 throw new VdfException("MODEL_VISUAL", "mesh", "Invalid mesh parameters");
             }
+            if (dissolveOverLife == null || !dissolveOverLife.valuesInRange(0.0, 1.0)) {
+                throw new VdfException("MODEL_VISUAL", "mesh.dissolveOverLife", "Dissolve progress must lie in [0, 1]");
+            }
+            if (!inRange(dissolveEdgeWidth, 0.0, 0.35)) {
+                throw new VdfException("MODEL_VISUAL", "mesh.dissolveEdgeWidth", "Dissolve edge width must lie in [0, 0.35]");
+            }
+            if (dissolveEdgeColor == null || !inRange(dissolveEdgeColor.x(), 0.0, 1.0)
+                    || !inRange(dissolveEdgeColor.y(), 0.0, 1.0) || !inRange(dissolveEdgeColor.z(), 0.0, 1.0)) {
+                throw new VdfException("MODEL_VISUAL", "mesh.dissolveEdgeColor", "Dissolve edge RGB must lie in [0, 1]");
+            }
+            if (!inRange(dissolveScale, 0.05, 64.0)) {
+                throw new VdfException("MODEL_VISUAL", "mesh.dissolveScale", "Dissolve noise scale must lie in [0.05, 64]");
+            }
+        }
+
+        public boolean hasDissolve() {
+            return !dissolveOverLife.isConstant() || dissolveOverLife.sample(0.0) > 0.0;
+        }
+
+        private static boolean inRange(double value, double min, double max) {
+            return Double.isFinite(value) && value >= min && value <= max;
         }
     }
 

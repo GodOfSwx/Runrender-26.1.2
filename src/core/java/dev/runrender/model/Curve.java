@@ -54,6 +54,14 @@ public final class Curve {
     public boolean isConstant() { return times.length == 1; }
     public int pointCount() { return times.length; }
 
+    /** Checks every authored keyframe, even one narrower than a baked LUT interval. */
+    boolean valuesInRange(double min, double max) {
+        for (double value : values) {
+            if (value < min || value > max) return false;
+        }
+        return true;
+    }
+
     public double sample(double t) {
         if (lut == null || Double.isNaN(t)) return values[0];
         if (t <= 0.0) return lut[0];
