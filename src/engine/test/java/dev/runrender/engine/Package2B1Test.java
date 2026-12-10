@@ -223,4 +223,41 @@ final class Package2B1Test {
         tracker.consumeById(target, "test:soaked", tieMatch.reaction().consumeExistingStacks());
         assertEquals(1, tracker.markStacks(target, "test:soaked", 110L));
     }
+
+    @Test
+    void unorderedReactionMatchesReverseOrderWhenExistingRequiresMultipleStacks() {
+        StatusReactionSpec shatter = new StatusReactionSpec(
+                "test:shatter", true, 10, false, 0,
+                new StatusReactionSpec.Matcher(Set.of("frost"), "", 3),
+                new StatusReactionSpec.Matcher(Set.of("burn"), "", 1),
+                StatusReactionSpec.ConsumeMode.BOTH, 3,
+                StatusReactionSpec.ReactionEffects.NONE);
+
+        UUID target = UUID.randomUUID();
+        UUID caster = UUID.randomUUID();
+        StatusTracker tracker = new StatusTracker();
+
+        StatusSpec.Entry burn = new StatusSpec.Entry(
+                "test:burn", StatusSpec.EffectKind.DOT, 60, 20, 1.0, 5,
+                StatusSpec.StackRule.STACK_INTENSITY, "", HitOutcome.Condition.ON_TOUCH, 0, Set.of("burn"));
+        StatusSpec.Entry frost = new StatusSpec.Entry(
+                "test:frost", StatusSpec.EffectKind.SLOW, 60, 20, 0.2, 5,
+                StatusSpec.StackRule.STACK_INTENSITY, "", HitOutcome.Condition.ON_TOUCH, 0, Set.of("frost"));
+
+        // Reverse order: "burn" is already active on target, "frost" is incoming.
+        // At 2 stacks of burn, existing.minStacks = 3 is not met yet.
+        tracker.apply(target, caster, burn, 10L);
+        tracker.apply(target, caster, burn, 10L);
+        List<StatusTracker.StatusSnapshot> active = new ArrayList<>();
+        tracker.collectActive(target, 10L, active);
+        assertNull(StatusReactionResolver.selectBestMatch(List.of(shatter), active, frost, null));
+
+        // At 3 stacks of burn, unordered reverse reaction must match incoming frost.
+        tracker.apply(target, caster, burn, 11L);
+        tracker.collectActive(target, 11L, active);
+        var match = StatusReactionResolver.selectBestMatch(List.of(shatter), active, frost, null);
+        assertNotNull(match);
+        assertEquals("test:shatter", match.reaction().id());
+        assertEquals("test:burn", match.existingStatusId());
+    }
 }

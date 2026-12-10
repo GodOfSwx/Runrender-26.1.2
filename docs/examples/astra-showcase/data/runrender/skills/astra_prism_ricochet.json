@@ -1,0 +1,67 @@
+{
+  "schema_version": 2,
+  "id": "runrender:astra_prism_ricochet",
+  "display_name": "Hổ Phách Hồi Âm",
+  "target_filter": {
+    "mode": "NON_ALLY",
+    "exclude_tamed": true,
+    "exclude_allies": true,
+    "exclude_villagers": true,
+    "exclude_armor_stands": true,
+    "respect_pvp_rule": true
+  },
+  "cooldown_ticks": 80,
+  "energy_cost": 24,
+  "interrupt_damage": 5,
+  "charge": {
+    "min_ticks": 10,
+    "max_ticks": 40,
+    "auto_release_at_max": true
+  },
+  "cast_origin": {
+    "base": "HAND",
+    "right_offset": 0.34,
+    "up_offset": -0.26,
+    "forward_offset": 0.72,
+    "mirror_main_arm": true
+  },
+  "stage": {
+    "max_active_per_server": 16,
+    "motion": {
+      "mode": "STRAIGHT",
+      "speed_per_tick": 0.65,
+      "max_range": 20.8,
+      "hit_radius": 0.24,
+      "launch_forward_offset": 1.45,
+      "pierce_entities": true,
+      "rehit_on_reentry": false,
+      "max_bounces": 1
+    },
+    "detector": {
+      "shape": "POINT_SPHERE",
+      "radius": 2.5,
+      "radial_falloff": true,
+      "selector": { "require_los": false, "priority": "NEAREST" }
+    },
+    "cadence": { "mode": "INSTANT_CONTACT" },
+    "effects": {
+      "min_damage": 4,
+      "max_damage": 8,
+      "direct_hit_bonus": 2,
+      "knockback_strength": 0.85,
+      "knockback_lift": 0.28,
+      "explode_on_expire": true,
+      "break_blocks": false
+    }
+  },
+  "vfx": {
+    "asset": "runrender:astra_prism_ricochet",
+    "release_signal": "release",
+    "hit_signal": "hit",
+    "charge_param": "power",
+    "min_param_scale": 0.8,
+    "max_param_scale": 1.35,
+    "tail_seconds": 1.1
+  },
+  "detonate_marks": []
+}

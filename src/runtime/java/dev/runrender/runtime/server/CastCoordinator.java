@@ -184,9 +184,12 @@ final class CastCoordinator {
         if (spec.sustain().isChannel() && st.sustains.isSustaining(id, spec.id())) {
             return PressOutcome.HARD_REJECTED;
         }
+        if (st.sustains.isChanneling(id) && !st.sustains.isSustaining(id, spec.id())) {
+            return PressOutcome.HARD_REJECTED;
+        }
 
         if (spec.recast().enabled()) {
-            var recast = st.recasts.tryConsume(id, spec.id(), now);
+            var recast = st.recasts.peek(id, spec.id(), now);
             if (recast.status() == RecastTracker.Status.TOO_EARLY) {
                 long rem = st.recasts.minDelayRemainingTicks(id, spec.id(), now);
                 if (allowBuffer && rem > 0L && rem <= bufferWindowTicks()) {
@@ -229,7 +232,10 @@ final class CastCoordinator {
         }
 
         st.bufferedPresses.remove(id);
-        st.selectedSkills.put(id, spec.id());
+        String prevSelected = st.selectedSkills.put(id, spec.id());
+        if (!spec.allowLockOn() && !spec.id().equals(prevSelected)) {
+            TargetLockService.clearLock(st, player);
+        }
 
         if (spec.sustain().enabled()) {
             return startSustainNow(st, player, spec, now, false)
@@ -310,7 +316,10 @@ final class CastCoordinator {
         }
 
         st.bufferedPresses.remove(id);
-        st.selectedSkills.put(id, spec.id());
+        String prevSelected = st.selectedSkills.put(id, spec.id());
+        if (!spec.allowLockOn() && !spec.id().equals(prevSelected)) {
+            TargetLockService.clearLock(st, player);
+        }
         if (stepRes.startsNewChain()) {
             settleAbandonedCombo(st, player, st.combos.abandonIfOtherSkill(id, spec.id()), now);
         }
@@ -402,6 +411,7 @@ final class CastCoordinator {
             if (sustainSessionId > 0L) {
                 st.sustains.stop(player.getUUID(), SustainTracker.StopReason.CANCEL);
             }
+            clearControlLock(st, player);
             EngineHudSync.syncHud(st, player, "");
             return false;
         }
@@ -531,6 +541,7 @@ final class CastCoordinator {
         if (!StageRunner.launch(st, player, spec, chargeRatio, vfxId, now)) {
             VfxServerRuntime.stop(vfxId);
             st.energy.refund(player.getUUID(), cost, now);
+            clearControlLock(st, player);
             EngineHudSync.syncHud(st, player, "");
             return;
         }
@@ -588,7 +599,13 @@ final class CastCoordinator {
             EngineHudSync.notifyRejection(st, player, "skill.runrender.feedback.no_energy", 0L);
             return;
         }
+        var consumed = st.recasts.tryConsume(player.getUUID(), spec.id(), now);
+        if (consumed.status() != RecastTracker.Status.READY) {
+            if (recastCost > 0.0) st.energy.refund(player.getUUID(), recastCost, now);
+            return;
+        }
         if (!StageRunner.executeRecast(st, player, spec, activeId, rSpec, now)) {
+            if (recastCost > 0.0) st.energy.refund(player.getUUID(), recastCost, now);
             st.recasts.disarmIfId(player.getUUID(), spec.id(), activeId);
         }
         EngineHudSync.syncHud(st, player, "");
@@ -685,7 +702,7 @@ final class CastCoordinator {
             ServerPlayer player = resolvePlayer(server, st, rep.casterUuid());
             SkillSpec spec = SkillCatalog.get(rep.skillId());
             if (player == null || spec == null || !EngineHudSync.canCast(player)) {
-                stopSustain(st, player, spec, SustainTracker.StopReason.DISCONNECTED, now);
+                stopSustain(st, rep.casterUuid(), player, spec, SustainTracker.StopReason.DISCONNECTED, now);
                 continue;
             }
             StageRunner.launchStage(st, player, spec, 0, 1.0, -1L, rep.sessionId(), false, now);
@@ -788,6 +805,9 @@ final class CastCoordinator {
         if (w != null && w.cancelable()) {
             st.pendingWindups.remove(player.getUUID());
             st.energy.refund(player.getUUID(), w.energySpent(), player.level().getGameTime());
+            if (w.sustainSessionId() > 0L) {
+                st.sustains.stop(player.getUUID(), SustainTracker.StopReason.CANCEL);
+            }
             clearControlLock(st, player);
         }
     }

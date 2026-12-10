@@ -67,7 +67,10 @@ final class GpuMeshCache {
 
     static final RenderPipeline SOLID_CULL = buildPipeline("gpu_mesh_solid_cull", BlendFunction.TRANSLUCENT, true, true);
     static final RenderPipeline SOLID_NOCULL = buildPipeline("gpu_mesh_solid_nocull", BlendFunction.TRANSLUCENT, false, true);
+    static final RenderPipeline TRANSLUCENT_CULL = buildPipeline("gpu_mesh_translucent_cull", BlendFunction.TRANSLUCENT, true, false);
+    static final RenderPipeline TRANSLUCENT_NOCULL = buildPipeline("gpu_mesh_translucent_nocull", BlendFunction.TRANSLUCENT, false, false);
     static final RenderPipeline ADDITIVE = buildPipeline("gpu_mesh_additive", ADDITIVE_BLEND, false, false);
+    static final int TRANSLUCENT_ALPHA_THRESHOLD = 250;
 
     static final int MESH_PARAMS_UBO_SIZE = new Std140SizeCalculator()
             .putMat4f()
@@ -92,7 +95,11 @@ final class GpuMeshCache {
     private static RenderPipeline[] resolvedPipelines = new RenderPipeline[16];
     private static GpuTextureView[] resolvedViews = new GpuTextureView[16];
     private static GpuSampler[] resolvedSamplers = new GpuSampler[16];
+    private static int[] drawOrder = new int[16];
+    private static long[] drawSortKeys = new long[16];
     private static MeshParamsUniform[] paramSlots = new MeshParamsUniform[16];
+    private static int nextMeshId = 1;
+    private static final int[] SHELL_GAPS = {701, 301, 132, 57, 23, 10, 4, 1};
 
     static {
         for (int i = 0; i < paramSlots.length; i++) {
@@ -105,11 +112,13 @@ final class GpuMeshCache {
     static void registerPipelines(RegisterRenderPipelinesEvent event) {
         event.registerPipeline(SOLID_CULL);
         event.registerPipeline(SOLID_NOCULL);
+        event.registerPipeline(TRANSLUCENT_CULL);
+        event.registerPipeline(TRANSLUCENT_NOCULL);
         event.registerPipeline(ADDITIVE);
     }
 
     static boolean isGpuAvailable() {
-        return RenderSystem.tryGetDevice() != null;
+        return ShaderPackCompat.useCustomGpuPipelines() && RenderSystem.tryGetDevice() != null;
     }
 
     static void clear() {
@@ -149,7 +158,7 @@ final class GpuMeshCache {
     }
 
     static void renderAll(List<VfxGeometry> geometries, Matrix4fc cameraModelView) {
-        if (geometries == null || geometries.isEmpty()) return;
+        if (!ShaderPackCompat.useCustomGpuPipelines() || geometries == null || geometries.isEmpty()) return;
         GpuDevice device = RenderSystem.tryGetDevice();
         if (device == null) return;
 
@@ -176,84 +185,142 @@ final class GpuMeshCache {
 
         var dynamicUniforms = RenderSystem.getDynamicUniforms();
         int idx = 0;
-        for (int g = 0; g < geometries.size(); g++) {
-            VfxGeometry geom = geometries.get(g);
-            int count = geom.gpuMeshDrawCount();
-            for (int i = 0; i < count; i++) {
-                VfxGeometry.GpuMeshDraw draw = geom.gpuMeshDraw(i);
-                GpuMesh gpuMesh = getOrUpload(device, draw.mesh);
-                if (gpuMesh == null) {
-                    resolvedMeshes[idx++] = null;
-                    continue;
+        int validCount = 0;
+        boolean wroteUniforms = false;
+        try {
+            for (int g = 0; g < geometries.size(); g++) {
+                VfxGeometry geom = geometries.get(g);
+                int count = geom.gpuMeshDrawCount();
+                for (int i = 0; i < count; i++) {
+                    VfxGeometry.GpuMeshDraw draw = geom.gpuMeshDraw(i);
+                    GpuMesh gpuMesh = getOrUpload(device, draw.mesh);
+                    if (gpuMesh == null) {
+                        resolvedMeshes[idx++] = null;
+                        continue;
+                    }
+                    Identifier texId = draw.texture != null ? draw.texture : WHITE_TEXTURE_ID;
+                    AbstractTexture absTex = texMgr.getTexture(texId);
+                    GpuTextureView view = absTex.getTextureView();
+                    GpuSampler sampler = absTex.getSampler();
+                    if (view == null || sampler == null) {
+                        resolvedMeshes[idx++] = null;
+                        continue;
+                    }
+                    resolvedMeshes[idx] = gpuMesh;
+                    resolvedViews[idx] = view;
+                    resolvedSamplers[idx] = sampler;
+
+                    boolean negDet = (draw.sx * draw.sy * draw.sz) < 0.0;
+                    boolean translucent = !draw.additive && ARGB.alpha(draw.argb) < TRANSLUCENT_ALPHA_THRESHOLD;
+                    RenderPipeline pipeline = selectPipeline(draw.additive, translucent, !negDet);
+                    resolvedPipelines[idx] = pipeline;
+
+                    MeshParamsUniform mp = paramSlots[idx];
+                    mp.setFromDraw(draw);
+                    meshParamSlices[idx] = meshParamsStorage.writeUniform(mp);
+                    wroteUniforms = true;
+
+                    SCRATCH_MODEL_VIEW.set(cameraModelView).mul(mp.worldMat);
+
+                    float r = ARGB.red(draw.argb) / 255.0f;
+                    float green = ARGB.green(draw.argb) / 255.0f;
+                    float blue = ARGB.blue(draw.argb) / 255.0f;
+                    float alpha = ARGB.alpha(draw.argb) / 255.0f;
+                    SCRATCH_COLOR.set(r, green, blue, alpha);
+                    SCRATCH_TEXTURE.translation(draw.uvOffsetU, draw.uvOffsetV, 0f)
+                            .scale(draw.uvScaleU, draw.uvScaleV, 1f);
+                    transformSlices[idx] = dynamicUniforms.writeTransform(
+                            SCRATCH_MODEL_VIEW, SCRATCH_COLOR, SCRATCH_ZERO, SCRATCH_TEXTURE);
+
+                    drawOrder[validCount] = idx;
+                    if (translucent) {
+                        double distSq = (double) draw.relX * draw.relX
+                                + (double) draw.relY * draw.relY
+                                + (double) draw.relZ * draw.relZ;
+                        drawSortKeys[validCount] = buildTranslucentSortKey(distSq, !negDet, gpuMesh.id);
+                    } else {
+                        drawSortKeys[validCount] = buildSortKey(
+                                pipelineRank(draw.additive, false, !negDet),
+                                gpuMesh.id,
+                                System.identityHashCode(view),
+                                System.identityHashCode(sampler));
+                    }
+                    validCount++;
+                    idx++;
                 }
-                Identifier texId = draw.texture != null ? draw.texture : WHITE_TEXTURE_ID;
-                AbstractTexture absTex = texMgr.getTexture(texId);
-                GpuTextureView view = absTex.getTextureView();
-                GpuSampler sampler = absTex.getSampler();
-                if (view == null || sampler == null) {
-                    resolvedMeshes[idx++] = null;
-                    continue;
+            }
+            if (validCount == 0) {
+                return;
+            }
+            if (validCount > 1) {
+                sortDrawOrder(drawOrder, drawSortKeys, validCount);
+            }
+
+            RenderTarget mainTarget = mc.getMainRenderTarget();
+            GpuTextureView colorTarget = RenderSystem.outputColorTextureOverride != null
+                    ? RenderSystem.outputColorTextureOverride
+                    : mainTarget.getColorTextureView();
+            GpuTextureView depthTarget = mainTarget.useDepth
+                    ? (RenderSystem.outputDepthTextureOverride != null ? RenderSystem.outputDepthTextureOverride : mainTarget.getDepthTextureView())
+                    : null;
+            if (colorTarget == null) {
+                return;
+            }
+            if (depthTarget != null && colorTarget.texture() != null && depthTarget.texture() != null) {
+                if (colorTarget.texture().getWidth(0) != depthTarget.texture().getWidth(0)
+                        || colorTarget.texture().getHeight(0) != depthTarget.texture().getHeight(0)) {
+                    depthTarget = null;
                 }
-                resolvedMeshes[idx] = gpuMesh;
-                resolvedViews[idx] = view;
-                resolvedSamplers[idx] = sampler;
-
-                boolean negDet = (draw.sx * draw.sy * draw.sz) < 0.0;
-                resolvedPipelines[idx] = selectPipeline(draw.additive, !negDet);
-
-                MeshParamsUniform mp = paramSlots[idx];
-                mp.setFromDraw(draw);
-                meshParamSlices[idx] = meshParamsStorage.writeUniform(mp);
-
-                SCRATCH_MODEL_VIEW.set(cameraModelView).mul(mp.worldMat);
-
-                float r = ARGB.red(draw.argb) / 255.0f;
-                float green = ARGB.green(draw.argb) / 255.0f;
-                float blue = ARGB.blue(draw.argb) / 255.0f;
-                float alpha = ARGB.alpha(draw.argb) / 255.0f;
-                SCRATCH_COLOR.set(r, green, blue, alpha);
-                SCRATCH_TEXTURE.translation(draw.uvOffsetU, draw.uvOffsetV, 0f)
-                        .scale(draw.uvScaleU, draw.uvScaleV, 1f);
-                transformSlices[idx] = dynamicUniforms.writeTransform(
-                        SCRATCH_MODEL_VIEW, SCRATCH_COLOR, SCRATCH_ZERO, SCRATCH_TEXTURE);
-                idx++;
             }
-        }
 
-        RenderTarget mainTarget = mc.getMainRenderTarget();
-        GpuTextureView colorTarget = RenderSystem.outputColorTextureOverride != null
-                ? RenderSystem.outputColorTextureOverride
-                : mainTarget.getColorTextureView();
-        GpuTextureView depthTarget = mainTarget.useDepth
-                ? (RenderSystem.outputDepthTextureOverride != null ? RenderSystem.outputDepthTextureOverride : mainTarget.getDepthTextureView())
-                : null;
-        if (colorTarget == null) return;
+            int gpuToken = VfxPerfMonitor.beginGpuPass(VfxPerfMonitor.GPU_PASS_MESH);
+            try (RenderPass pass = device.createCommandEncoder().createRenderPass(
+                    () -> "RunRender Static GPU Meshes",
+                    colorTarget, OptionalInt.empty(),
+                    depthTarget, OptionalDouble.empty())) {
+                ScissorState scissorState = RenderSystem.getScissorStateForRenderTypeDraws();
+                if (scissorState.enabled()) {
+                    pass.enableScissor(scissorState.x(), scissorState.y(), scissorState.width(), scissorState.height());
+                }
+                RenderSystem.bindDefaultUniforms(pass);
 
-        int gpuToken = VfxPerfMonitor.beginGpuPass(VfxPerfMonitor.GPU_PASS_MESH);
-        try (RenderPass pass = device.createCommandEncoder().createRenderPass(
-                () -> "RunRender Static GPU Meshes",
-                colorTarget, OptionalInt.empty(),
-                depthTarget, OptionalDouble.empty())) {
-            ScissorState scissorState = RenderSystem.getScissorStateForRenderTypeDraws();
-            if (scissorState.enabled()) {
-                pass.enableScissor(scissorState.x(), scissorState.y(), scissorState.width(), scissorState.height());
-            }
-            RenderSystem.bindDefaultUniforms(pass);
+                RenderPipeline lastPipeline = null;
+                GpuTextureView lastView = null;
+                GpuSampler lastSampler = null;
+                GpuMesh lastMesh = null;
 
-            for (int drawIdx = 0; drawIdx < idx; drawIdx++) {
-                GpuMesh gpuMesh = resolvedMeshes[drawIdx];
-                if (gpuMesh == null) continue;
-                pass.setPipeline(resolvedPipelines[drawIdx]);
-                pass.setUniform("DynamicTransforms", transformSlices[drawIdx]);
-                pass.setUniform("MeshParams", meshParamSlices[drawIdx]);
-                pass.bindTexture("Sampler0", resolvedViews[drawIdx], resolvedSamplers[drawIdx]);
-                pass.setVertexBuffer(0, gpuMesh.vertexBuffer);
-                pass.setIndexBuffer(gpuMesh.indexBuffer, gpuMesh.indexType);
-                pass.drawIndexed(0, 0, gpuMesh.indexCount, 1);
+                for (int i = 0; i < validCount; i++) {
+                    int drawIdx = drawOrder[i];
+                    GpuMesh gpuMesh = resolvedMeshes[drawIdx];
+                    RenderPipeline pipeline = resolvedPipelines[drawIdx];
+                    if (pipeline != lastPipeline) {
+                        pass.setPipeline(pipeline);
+                        lastPipeline = pipeline;
+                        lastView = null;
+                        lastSampler = null;
+                        lastMesh = null;
+                    }
+                    pass.setUniform("DynamicTransforms", transformSlices[drawIdx]);
+                    pass.setUniform("MeshParams", meshParamSlices[drawIdx]);
+                    GpuTextureView view = resolvedViews[drawIdx];
+                    GpuSampler sampler = resolvedSamplers[drawIdx];
+                    if (view != lastView || sampler != lastSampler) {
+                        pass.bindTexture("Sampler0", view, sampler);
+                        lastView = view;
+                        lastSampler = sampler;
+                    }
+                    if (gpuMesh != lastMesh) {
+                        pass.setVertexBuffer(0, gpuMesh.vertexBuffer);
+                        pass.setIndexBuffer(gpuMesh.indexBuffer, gpuMesh.indexType);
+                        lastMesh = gpuMesh;
+                    }
+                    pass.drawIndexed(0, 0, gpuMesh.indexCount, 1);
+                }
+            } finally {
+                VfxPerfMonitor.endGpuPass(gpuToken);
             }
         } finally {
-            VfxPerfMonitor.endGpuPass(gpuToken);
-            if (meshParamsStorage != null) {
+            if (wroteUniforms && meshParamsStorage != null) {
                 meshParamsStorage.endFrame();
             }
         }
@@ -347,9 +414,15 @@ final class GpuMeshCache {
 
             GpuBuffer vbo = device.createBuffer(() -> "runrender_static_mesh_vbo",
                     GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, vBuf);
-            GpuBuffer ibo = device.createBuffer(() -> "runrender_static_mesh_ibo",
-                    GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST, iBuf);
-            return new GpuMesh(vbo, ibo, indexType, indexCount);
+            GpuBuffer ibo;
+            try {
+                ibo = device.createBuffer(() -> "runrender_static_mesh_ibo",
+                        GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST, iBuf);
+            } catch (RuntimeException ex) {
+                vbo.close();
+                throw ex;
+            }
+            return new GpuMesh(nextMeshId++, vbo, ibo, indexType, indexCount);
         } finally {
             MemoryUtil.memFree(vBuf);
             MemoryUtil.memFree(iBuf);
@@ -360,9 +433,62 @@ final class GpuMeshCache {
         return (byte) Math.clamp(Math.round(n * 127.0f), -128, 127);
     }
 
-    private static RenderPipeline selectPipeline(boolean additive, boolean cull) {
+    static int pipelineRank(boolean additive, boolean cull) {
+        return pipelineRank(additive, false, cull);
+    }
+
+    static int pipelineRank(boolean additive, boolean translucent, boolean cull) {
+        if (additive) return 3;
+        if (translucent) return 2;
+        return cull ? 0 : 1;
+    }
+
+    static long buildSortKey(int pipelineRank, int meshId, int viewHash, int samplerHash) {
+        return (((long) (pipelineRank & 0x3)) << 61)
+                | (((long) (meshId & 0x1FFFFF)) << 40)
+                | (((long) (viewHash & 0xFFFFF)) << 20)
+                | (samplerHash & 0xFFFFFL);
+    }
+
+    /**
+     * Builds a far-to-near sort key (rank 2) for semi-transparent meshes so nested crystal/glass shells
+     * always composite back-to-front without depth-buffer occlusion artifacts.
+     */
+    static long buildTranslucentSortKey(double distSq, boolean cull, int meshId) {
+        long distBucket = Math.clamp(Math.round(Math.sqrt(Math.max(0.0, distSq)) * 256.0), 0L, 0xFFFFFFL);
+        long invDist = 0xFFFFFFL - distBucket;
+        return (2L << 61)
+                | (invDist << 37)
+                | ((cull ? 0L : 1L) << 36)
+                | (meshId & 0xFFFFFFFFFL);
+    }
+
+    /** Zero-allocation Shell sort grouping draws by (pipelineRank, meshId, textureView, sampler). */
+    static void sortDrawOrder(int[] order, long[] keys, int count) {
+        for (int g = 0; g < SHELL_GAPS.length; g++) {
+            int gap = SHELL_GAPS[g];
+            if (gap >= count) continue;
+            for (int i = gap; i < count; i++) {
+                int ord = order[i];
+                long key = keys[i];
+                int j = i;
+                while (j >= gap && keys[j - gap] > key) {
+                    order[j] = order[j - gap];
+                    keys[j] = keys[j - gap];
+                    j -= gap;
+                }
+                order[j] = ord;
+                keys[j] = key;
+            }
+        }
+    }
+
+    private static RenderPipeline selectPipeline(boolean additive, boolean translucent, boolean cull) {
         if (additive) {
             return ADDITIVE;
+        }
+        if (translucent) {
+            return cull ? TRANSLUCENT_CULL : TRANSLUCENT_NOCULL;
         }
         return cull ? SOLID_CULL : SOLID_NOCULL;
     }
@@ -385,6 +511,8 @@ final class GpuMeshCache {
         resolvedPipelines = new RenderPipeline[n];
         resolvedViews = new GpuTextureView[n];
         resolvedSamplers = new GpuSampler[n];
+        drawOrder = new int[n];
+        drawSortKeys = new long[n];
         int oldLen = paramSlots.length;
         paramSlots = Arrays.copyOf(paramSlots, n);
         for (int i = oldLen; i < n; i++) {
@@ -393,12 +521,14 @@ final class GpuMeshCache {
     }
 
     private static final class GpuMesh implements AutoCloseable {
+        final int id;
         final GpuBuffer vertexBuffer;
         final GpuBuffer indexBuffer;
         final VertexFormat.IndexType indexType;
         final int indexCount;
 
-        GpuMesh(GpuBuffer vertexBuffer, GpuBuffer indexBuffer, VertexFormat.IndexType indexType, int indexCount) {
+        GpuMesh(int id, GpuBuffer vertexBuffer, GpuBuffer indexBuffer, VertexFormat.IndexType indexType, int indexCount) {
+            this.id = id;
             this.vertexBuffer = vertexBuffer;
             this.indexBuffer = indexBuffer;
             this.indexType = indexType;
@@ -445,10 +575,14 @@ final class GpuMeshCache {
 
         @Override
         public void write(ByteBuffer buffer) {
-            Std140Builder.intoBuffer(buffer)
-                    .putMat4f(worldMat)
-                    .putMat4f(normalMat)
-                    .putVec4(shading, rimStrength, additive, 0.0f);
+            int base = buffer.position();
+            worldMat.get(base, buffer);
+            normalMat.get(base + 64, buffer);
+            buffer.putFloat(base + 128, shading);
+            buffer.putFloat(base + 132, rimStrength);
+            buffer.putFloat(base + 136, additive);
+            buffer.putFloat(base + 140, 0.0f);
+            buffer.position(base + MESH_PARAMS_UBO_SIZE);
         }
 
         @Override

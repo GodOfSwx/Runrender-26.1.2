@@ -45,7 +45,8 @@ public final class VdfJsonReader {
     private static final Set<String> ARC_KEYS = Set.of(
             "distribution", "arcCount", "segments", "minRadius", "maxRadius", "width", "glowWidth",
             "coreRatio", "jitter", "forkChance", "pulseFrequency", "seed",
-            "surfaceFollow", "surfaceSpan", "surfaceColor");
+            "surfaceFollow", "surfaceSpan", "surfaceColor",
+            "branchDepth", "roughness", "leaderFraction", "restrikeCount", "taper");
     private static final Set<String> DISTORTION_KEYS = Set.of(
             "minRadius", "maxRadius", "thicknessRatio", "strength", "facets", "facing");
     private static final Set<String> RIBBON_KEYS = Set.of(
@@ -126,10 +127,8 @@ public final class VdfJsonReader {
                 }
             }
             for (TransitionSpec tr : phase.transitions()) {
-                if (tr.targetPhase() != null) {
-                    require(phases.containsKey(tr.targetPhase()),
-                            pp, "Transition references unknown phase: " + tr.targetPhase());
-                }
+                require(phases.containsKey(tr.targetPhase()),
+                        pp, "Transition references unknown phase: " + tr.targetPhase());
                 if (tr.anchorElement() != null) {
                     require(elementIds.contains(tr.anchorElement()),
                             pp, "Transition references unknown anchor element: " + tr.anchorElement());
@@ -259,7 +258,7 @@ public final class VdfJsonReader {
         };
         double at = trigger == TransitionTrigger.TIME ? num(o, "at", path + ".at") : 0.0;
         String sig = trigger == TransitionTrigger.SIGNAL ? str(o, "signal", path + ".signal") : null;
-        String to = optStr(o, "to", null, path + ".to");
+        String to = str(o, "to", path + ".to");
         String anchor = optStr(o, "anchor", null, path + ".anchor");
         return new TransitionSpec(trigger, at, sig, to, anchor);
     }
@@ -540,6 +539,10 @@ public final class VdfJsonReader {
                     case "BOX" -> VisualSpec.VolumeSmoke.Shape.BOX;
                     case "PLUME" -> VisualSpec.VolumeSmoke.Shape.PLUME;
                     case "FUNNEL" -> VisualSpec.VolumeSmoke.Shape.FUNNEL;
+                    case "TORUS" -> VisualSpec.VolumeSmoke.Shape.TORUS;
+                    case "GALAXY" -> VisualSpec.VolumeSmoke.Shape.GALAXY;
+                    case "SHOCK_SHELL" -> VisualSpec.VolumeSmoke.Shape.SHOCK_SHELL;
+                    case "AURA" -> VisualSpec.VolumeSmoke.Shape.AURA;
                     default -> throw new VdfException("DEF_VOLUME", vp + ".shape", "Unknown volume shape: " + shStr);
                 };
                 double radius = optNum(vo, "radius", 1.1, vp + ".radius");
@@ -557,7 +560,15 @@ public final class VdfJsonReader {
                 Curve sOverLife = VdfExprParser.parseCurve(vo.get("scaleOverLife"), vp + ".scaleOverLife");
                 Vec3 coreCol = optVec3(vo, "coreColor", new Vec3(0.95, 0.88, 0.80), vp + ".coreColor");
                 Vec3 smokeCol = optVec3(vo, "smokeColor", new Vec3(0.45, 0.48, 0.54), vp + ".smokeColor");
-                double swirl = optNum(vo, "swirl", shape == VisualSpec.VolumeSmoke.Shape.FUNNEL ? 4.5 : 0.0, vp + ".swirl");
+                double defaultSwirl = switch (shape) {
+                    case FUNNEL -> 4.5;
+                    case TORUS -> 3.6;
+                    case GALAXY -> 1.8;
+                    case SHOCK_SHELL -> 1.2;
+                    case AURA -> 1.6;
+                    default -> 0.0;
+                };
+                double swirl = optNum(vo, "swirl", defaultSwirl, vp + ".swirl");
                 yield new VisualSpec.VolumeSmoke(shape, radius, height, noiseScale, density, absorption, emission,
                         slices, grid, drift, turb, dOverLife, sOverLife, coreCol, smokeCol, swirl);
             }
@@ -590,6 +601,7 @@ public final class VdfJsonReader {
                     case "CONE" -> VisualSpec.Arc.Distribution.CONE;
                     case "AXIAL" -> VisualSpec.Arc.Distribution.AXIAL;
                     case "RADIAL" -> VisualSpec.Arc.Distribution.RADIAL;
+                    case "GROUND" -> VisualSpec.Arc.Distribution.GROUND;
                     default -> throw new VdfException("DEF_ARC", ap + ".distribution", "Unknown arc distribution: " + distStr);
                 };
                 int arcCount = optInt(ao, "arcCount", 14, ap + ".arcCount");
@@ -606,8 +618,14 @@ public final class VdfJsonReader {
                 boolean surfaceFollow = optBool(ao, "surfaceFollow", false, ap + ".surfaceFollow");
                 double surfaceSpan = optNum(ao, "surfaceSpan", 1.35, ap + ".surfaceSpan");
                 Vec3 surfaceColor = optVec3(ao, "surfaceColor", null, ap + ".surfaceColor");
+                int branchDepth = optInt(ao, "branchDepth", VisualSpec.Arc.DEFAULT_BRANCH_DEPTH, ap + ".branchDepth");
+                double roughness = optNum(ao, "roughness", VisualSpec.Arc.DEFAULT_ROUGHNESS, ap + ".roughness");
+                double leaderFraction = optNum(ao, "leaderFraction", VisualSpec.Arc.DEFAULT_LEADER_FRACTION, ap + ".leaderFraction");
+                int restrikeCount = optInt(ao, "restrikeCount", VisualSpec.Arc.DEFAULT_RESTRIKE_COUNT, ap + ".restrikeCount");
+                double taper = optNum(ao, "taper", VisualSpec.Arc.DEFAULT_TAPER, ap + ".taper");
                 yield new VisualSpec.Arc(distribution, arcCount, segments, minRadius, maxRadius,
-                        width, glowWidth, coreRatio, jitter, forkChance, pulseFreq, seed, surfaceFollow, surfaceSpan, surfaceColor);
+                        width, glowWidth, coreRatio, jitter, forkChance, pulseFreq, seed, surfaceFollow, surfaceSpan,
+                        surfaceColor, branchDepth, roughness, leaderFraction, restrikeCount, taper);
             }
             case "DISTORTION" -> {
                 JsonObject doObj = o.has("distortion") ? obj(o, "distortion", path + ".distortion") : o;

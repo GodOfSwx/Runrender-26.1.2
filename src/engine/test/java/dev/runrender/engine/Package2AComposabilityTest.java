@@ -124,14 +124,21 @@ final class Package2AComposabilityTest {
     }
 
     @Test
-    void bastionWallRetainsSchemaV2CompatibilityAndMapsBlockProjectilesToCancelInteraction() throws IOException {
-        Path bastionPath = Path.of("src/runtime/resources/data/runrender/skills/bastion_wall.json");
-        if (!Files.exists(bastionPath)) {
-            bastionPath = Path.of("../src/runtime/resources/data/runrender/skills/bastion_wall.json");
-        }
-        assertTrue(Files.exists(bastionPath), "Expected bastion_wall.json fixture at " + bastionPath.toAbsolutePath());
-
-        SkillSpec bastion = SkillJsonReader.parseSkill(Files.readString(bastionPath));
+    void bastionWallRetainsSchemaV2CompatibilityAndMapsBlockProjectilesToCancelInteraction() {
+        SkillSpec bastion = SkillJsonReader.parseSkill("""
+                {
+                  "schema_version": 2,
+                  "id": "test:barrier_wall",
+                  "cooldown_ticks": 60,
+                  "stage": {
+                    "motion": { "mode": "STATIONARY", "cast_range": 4.0 },
+                    "detector": { "shape": "POINT_SPHERE", "radius": 2.5 },
+                    "cadence": { "mode": "PERIODIC", "duration_ticks": 80, "interval_ticks": 10 },
+                    "effects": { "block_projectiles": true }
+                  },
+                  "vfx": { "asset": "test:barrier" }
+                }
+                """);
         SkillStageSpec wallStage = bastion.entryStage();
         assertTrue(wallStage.effects().blockProjectiles());
         List<StageInteractionSpec> rules = wallStage.effectiveInteractions();

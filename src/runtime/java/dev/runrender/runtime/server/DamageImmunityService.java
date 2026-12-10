@@ -56,9 +56,9 @@ final class DamageImmunityService {
             }
         }
 
-        var shieldRes = st.status.consumeShield(living.getUUID(), event.getAmount(), now, st.statusExpiredScratch);
-        if (!st.statusExpiredScratch.isEmpty()) {
-            CombatResolver.cleanupBrokenShieldVisuals(st, living, st.statusExpiredScratch);
+        var shieldRes = st.status.consumeShield(living.getUUID(), event.getAmount(), now, st.shieldBrokenScratch);
+        if (!st.shieldBrokenScratch.isEmpty()) {
+            CombatResolver.cleanupBrokenShieldVisuals(st, living, st.shieldBrokenScratch);
         }
         if (shieldRes.absorbedDamage() > 0.0) {
             if (shieldRes.remainingDamage() <= 0.0) {
@@ -154,8 +154,9 @@ final class DamageImmunityService {
             String selId = EngineHudSync.getSelectedSkillId(st, player.getUUID());
             SkillSpec selSpec = SkillCatalog.get(selId);
             if (selSpec != null) {
+                int effCd = EngineExprSupport.evalCooldownTicks(st, selSpec, player, 0, now);
                 st.skillCharges.reduceCooldown(player.getUUID(), selId, selSpec.maxCharges(),
-                        selSpec.cooldownTicks(), reaction.cooldownReductionTicks(), now);
+                        effCd, reaction.cooldownReductionTicks(), now);
             }
         }
         if (!isReflected && reaction.reflectDamage() > 0.0

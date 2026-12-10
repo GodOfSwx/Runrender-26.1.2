@@ -120,6 +120,17 @@ public final class VdfAssetCatalog {
         return snapshot.generation();
     }
 
+    public static SkillDefinition getOrLoad(ResourceManager rm, Identifier assetId) throws IOException {
+        Entry cached = entry(assetId);
+        if (cached != null) {
+            if (cached.isValid()) {
+                return cached.definition();
+            }
+            throw new IOException("Cached VDF asset '" + assetId + "' failed to load: " + cached.error());
+        }
+        return loadOrReload(rm, assetId);
+    }
+
     public static SkillDefinition loadOrReload(ResourceManager rm, Identifier assetId) throws IOException {
         Identifier resId = Identifier.fromNamespaceAndPath(assetId.getNamespace(), "vdf/" + assetId.getPath() + ".vdf.json");
         try (var stream = rm.getResourceOrThrow(resId).open()) {

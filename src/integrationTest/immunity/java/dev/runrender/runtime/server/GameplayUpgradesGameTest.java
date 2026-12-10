@@ -271,14 +271,14 @@ public final class GameplayUpgradesGameTest {
         double startHp = cow.getHealth();
         Vec3 cowStartPos = cow.position();
 
-        SkillSpec orbDrop = SkillCatalog.get("runrender:void_orb_drop");
-        test.assertTrue(orbDrop != null, "void_orb_drop loaded");
-        test.assertTrue(EngineServerRuntime.castDirect(player, orbDrop, 0.0), "void_orb_drop cast succeeds");
+        SkillSpec orbDrop = SkillCatalog.get("runrender:void_orb_drop_gt");
+        test.assertTrue(orbDrop != null, "void_orb_drop_gt loaded");
+        test.assertTrue(EngineServerRuntime.castDirect(player, orbDrop, 0.0), "void_orb_drop_gt cast succeeds");
 
         var st = EngineServerRuntime.state(test.getLevel().getServer());
         test.runAfterDelay(8, () -> {
             StageInstance inst = st.activeStages.stream()
-                    .filter(s -> player.getUUID().equals(s.casterUuid) && "runrender:void_orb_drop".equals(s.spec.id()))
+                    .filter(s -> player.getUUID().equals(s.casterUuid) && "runrender:void_orb_drop_gt".equals(s.spec.id()))
                     .findFirst().orElse(null);
             test.assertTrue(inst != null, "void_orb_drop stage active after flight settle");
             test.assertTrue("pull".equals(inst.stage().id()),
@@ -355,9 +355,9 @@ public final class GameplayUpgradesGameTest {
                 var reloadRes = SkillCatalog.reloadFromServer(test.getLevel().getServer());
                 test.assertTrue(reloadRes.errors().isEmpty(), "SkillCatalog.reloadFromServer succeeded without errors");
                 test.assertTrue(reloadRes.skillCount() > 0, "SkillCatalog.reloadFromServer loaded skills");
-                var lines = SkillCommands.formatInspectLines(SkillCatalog.get("runrender:void_orb_drop"));
-                test.assertTrue(lines.size() >= 3 && lines.getFirst().contains("runrender:void_orb_drop"),
-                        "SkillCommands.formatInspectLines formats void_orb_drop");
+                var lines = SkillCommands.formatInspectLines(SkillCatalog.get("runrender:void_orb_drop_gt"));
+                test.assertTrue(lines.size() >= 3 && lines.getFirst().contains("runrender:void_orb_drop_gt"),
+                        "SkillCommands.formatInspectLines formats void_orb_drop_gt");
                 test.succeed();
             });
         });
@@ -1062,8 +1062,8 @@ public final class GameplayUpgradesGameTest {
                 test.assertTrue(st.bufferedPresses.containsKey(comboCaster.getUUID()),
                         "Expected fast combo step 1 press inside 4-tick window to buffer on server");
 
-                test.assertTrue(EngineServerRuntime.selectSkill(toggleCaster, "runrender:prism_javelin"),
-                        "toggleCaster switched [G] to prism_javelin");
+                test.assertTrue(EngineServerRuntime.selectSkill(toggleCaster, "runrender:child_expr_lance_gt"),
+                        "toggleCaster switched [G] to child_expr_lance_gt");
                 test.assertTrue(st.sustains.isSustaining(toggleCaster.getUUID(), toggleSpec.id()),
                         "Expected TOGGLE skill to stay running in background after [G] switch");
 
@@ -1080,7 +1080,7 @@ public final class GameplayUpgradesGameTest {
                             new StatusSpec.Entry("test:gt_stun", StatusSpec.EffectKind.STUN, 10, 20, 0.0, 1, null, ""),
                             level.getGameTime());
 
-                    EngineServerRuntime.selectSkill(chanSwitchCaster, "runrender:prism_javelin");
+                    EngineServerRuntime.selectSkill(chanSwitchCaster, "runrender:child_expr_lance_gt");
                     test.assertTrue(!st.sustains.isSustaining(chanSwitchCaster.getUUID(), channelSpec.id()),
                             "Expected CHANNEL to stop immediately on [G] switch");
 

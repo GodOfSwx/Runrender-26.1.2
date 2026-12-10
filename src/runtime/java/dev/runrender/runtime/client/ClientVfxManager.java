@@ -39,6 +39,10 @@ public final class ClientVfxManager {
             new ContextKey<>(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vfx_marker"));
     public static final ContextKey<VfxGeometry> TELEGRAPH =
             new ContextKey<>(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "skill_telegraph"));
+    public static final ContextKey<VfxGeometry> TERRAIN_FX =
+            new ContextKey<>(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "terrain_vfx"));
+    public static final ContextKey<VfxGeometry> ATTACHED_FX =
+            new ContextKey<>(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "entity_attached_vfx"));
 
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final VfxGeometry WORKBENCH_MARKER = new VfxGeometry(0L);
@@ -63,6 +67,9 @@ public final class ClientVfxManager {
     }
     private static final double PREVIEW_DISTANCE = 8.2;
     private static final int MAX_LOCAL = 16;
+    static final int MAX_SYNCED = 64;
+    static final int MAX_SYNCED_STARTS_PER_TICK = 16;
+    private static int syncedStartsThisTick = 0;
 
     private static final KeyMapping.Category KEY_CATEGORY =
             new KeyMapping.Category(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vfx"));
@@ -111,6 +118,8 @@ public final class ClientVfxManager {
         event.registerPipeline(VfxGeometry.MESH_TEXTURED_SOLID_PIPELINE);
         event.registerPipeline(VfxGeometry.MESH_TEXTURED_ADDITIVE_PIPELINE);
         GpuMeshCache.registerPipelines(event);
+        VolumeRaymarchPipeline.registerPipelines(event);
+        SoftVolumePipeline.registerPipelines(event);
         DistortionPipeline.registerPipelines(event);
     }
 
@@ -146,8 +155,43 @@ public final class ClientVfxManager {
                         context.getSource(), !EngineClientState.alwaysPreview())))
                 .then(Commands.literal("on").executes(context -> previewCommand(context.getSource(), true)))
                 .then(Commands.literal("off").executes(context -> previewCommand(context.getSource(), false)));
+        var shaders = Commands.literal("shaders")
+                .executes(context -> shadersCommand(context.getSource(), null))
+                .then(Commands.literal("auto").executes(context -> shadersCommand(context.getSource(), ShaderPackCompat.Mode.AUTO)))
+                .then(Commands.literal("gpu").executes(context -> shadersCommand(context.getSource(), ShaderPackCompat.Mode.FORCE_GPU)))
+                .then(Commands.literal("vanilla").executes(context -> shadersCommand(context.getSource(), ShaderPackCompat.Mode.FORCE_VANILLA)));
+        var juice = Commands.literal("juice")
+                .executes(context -> juiceCommand(context.getSource(), "toggle"))
+                .then(Commands.literal("on").executes(context -> juiceCommand(context.getSource(), "on")))
+                .then(Commands.literal("off").executes(context -> juiceCommand(context.getSource(), "off")))
+                .then(Commands.literal("toggle").executes(context -> juiceCommand(context.getSource(), "toggle")));
         event.getDispatcher().register(Commands.literal("vdf").then(play).then(phase).then(signal).then(ui)
-                .then(stop).then(perf).then(preview));
+                .then(stop).then(perf).then(preview).then(shaders).then(juice));
+    }
+
+    private static int juiceCommand(CommandSourceStack source, String action) {
+        switch (action) {
+            case "on" -> ClientScreenJuice.setEnabled(true);
+            case "off" -> ClientScreenJuice.setEnabled(false);
+            default -> ClientScreenJuice.toggle();
+        }
+        String status = ClientScreenJuice.isEnabled()
+                ? "Screen Juice (Vignette/Impact Flash): BẬT (dùng /vdf juice off để tắt)."
+                : "Screen Juice (Vignette/Impact Flash): TẮT.";
+        source.sendSuccess(() -> Component.literal(status), false);
+        return 1;
+    }
+
+    private static int shadersCommand(CommandSourceStack source, ShaderPackCompat.Mode next) {
+        if (next != null) {
+            ShaderPackCompat.setMode(next);
+        }
+        String msg = "VFX Shader Mode: " + ShaderPackCompat.mode()
+                + " | iris=" + ShaderPackCompat.isIrisPresent()
+                + " | shaderPackActive=" + ShaderPackCompat.isShaderPackActive()
+                + " | customGpuPipelines=" + ShaderPackCompat.useCustomGpuPipelines();
+        source.sendSuccess(() -> Component.literal(msg), false);
+        return 1;
     }
 
     private static int previewCommand(CommandSourceStack source, boolean always) {
@@ -394,8 +438,24 @@ public final class ClientVfxManager {
         long now = game.level.getGameTime();
         if (now >= msg.expiresAtGameTime()) return;
 
+        boolean isReplacement = existing != null;
+        if (!isReplacement) {
+            if (syncedStartsThisTick >= MAX_SYNCED_STARTS_PER_TICK) {
+                return;
+            }
+            var player = game.player;
+            boolean hasRef = player != null;
+            double refX = hasRef ? player.getX() : 0.0;
+            double refY = hasRef ? player.getY() : 0.0;
+            double refZ = hasRef ? player.getZ() : 0.0;
+            if (!tryReserveSyncedSlot(SYNCED, msg.x(), msg.y(), msg.z(), refX, refY, refZ, hasRef, MAX_SYNCED)) {
+                return;
+            }
+            syncedStartsThisTick++;
+        }
+
         try {
-            SkillDefinition def = VdfAssetCatalog.loadOrReload(game.getResourceManager(), msg.asset());
+            SkillDefinition def = VdfAssetCatalog.getOrLoad(game.getResourceManager(), msg.asset());
             Vec3 origin = new Vec3(msg.x(), msg.y(), msg.z());
             boolean eyes = msg.anchorMode() == VfxPayloads.ANCHOR_ENTITY_EYES;
             var placement = eyes || msg.anchorMode() == VfxPayloads.ANCHOR_WORLD
@@ -407,12 +467,15 @@ public final class ClientVfxManager {
                     msg.instanceId(), msg.asset(), def, phase, msg.loopIsolated(),
                     entityId, eyes, origin, placement, msg.params());
             if (msg.anchorMode() == VfxPayloads.ANCHOR_ENTITY_FIXED_YAW) pb.useFixedEntityYaw(msg.yawDeg());
+            if (msg.anchorMode() == VfxPayloads.ANCHOR_ENTITY_HAND || msg.anchorMode() == VfxPayloads.ANCHOR_ENTITY_OFFHAND) {
+                pb.useHandAnchor(msg.anchorMode() == VfxPayloads.ANCHOR_ENTITY_OFFHAND);
+            }
             if (msg.orbit() != null) pb.configureOrbit(msg.orbit(), origin);
             pb.syncAnchor(game.level, msg.rightOffset(), msg.upOffset(), msg.forwardOffset());
             pb.beginSynced(msg, now);
             SYNCED.put(msg.instanceId(), pb);
             activeWorld = game.level;
-            if (game.player != null) {
+            if (game.player != null && now - msg.startGameTime() <= 4L) {
                 ClientCameraShake.onVfxCue(
                         msg.asset(), msg.x(), msg.y(), msg.z(),
                         game.player.getX(), game.player.getY(), game.player.getZ());
@@ -441,6 +504,9 @@ public final class ClientVfxManager {
                         ClientCameraShake.onVfxImpact(
                                 msg.targetPoint().x, msg.targetPoint().y, msg.targetPoint().z,
                                 player.getX(), player.getY(), player.getZ());
+                        ClientScreenJuice.onCloseImpact(
+                                msg.targetPoint().x, msg.targetPoint().y, msg.targetPoint().z,
+                                player.getX(), player.getY(), player.getZ());
                     }
                 }
             }
@@ -460,6 +526,13 @@ public final class ClientVfxManager {
         var game = Minecraft.getInstance();
         if (game.level == null || game.player == null) return null;
         if (activeWorld != game.level) clearAll();
+        while (LOCAL.size() >= MAX_LOCAL) {
+            var it = LOCAL.entrySet().iterator();
+            if (!it.hasNext()) break;
+            var oldest = it.next();
+            oldest.getValue().stop();
+            it.remove();
+        }
         var placement = VfxPlayback.Placement.horizontal(game.player.getYRot());
         Vec3 center = game.player.getEyePosition().add(placement.forward().scale(PREVIEW_DISTANCE));
         int id = nextLocalId++;
@@ -548,8 +621,52 @@ public final class ClientVfxManager {
         stopAllLocal();
         SYNCED.values().forEach(VfxPlayback::stop);
         SYNCED.clear();
+        syncedStartsThisTick = 0;
         activeWorld = null;
         ClientCameraShake.reset();
+    }
+
+    /**
+     * Enforces an upper bound on concurrent server-synced VFX by evicting the farthest active effect
+     * (or oldest when no reference position exists) when the incoming VFX has higher proximity priority.
+     *
+     * @return {@code true} if the incoming VFX may be admitted; {@code false} if it should be dropped.
+     */
+    static boolean tryReserveSyncedSlot(
+            Map<Long, VfxPlayback> synced,
+            double newX, double newY, double newZ,
+            double refX, double refY, double refZ,
+            boolean hasRef, int maxActive
+    ) {
+        if (maxActive <= 0) return false;
+        if (synced.size() < maxActive) return true;
+        if (!hasRef) {
+            var it = synced.entrySet().iterator();
+            if (it.hasNext()) {
+                it.next().getValue().stop();
+                it.remove();
+            }
+            return true;
+        }
+        double dx = newX - refX, dy = newY - refY, dz = newZ - refZ;
+        double newDistSq = dx * dx + dy * dy + dz * dz;
+        Long farthestKey = null;
+        VfxPlayback farthestPb = null;
+        double farthestDistSq = -1.0;
+        for (var entry : synced.entrySet()) {
+            double dSq = entry.getValue().distanceSqTo(refX, refY, refZ);
+            if (dSq > farthestDistSq) {
+                farthestDistSq = dSq;
+                farthestKey = entry.getKey();
+                farthestPb = entry.getValue();
+            }
+        }
+        if (farthestKey == null || newDistSq >= farthestDistSq) {
+            return false;
+        }
+        farthestPb.stop();
+        synced.remove(farthestKey);
+        return true;
     }
 
     @SubscribeEvent
@@ -565,16 +682,23 @@ public final class ClientVfxManager {
 
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
+        syncedStartsThisTick = 0;
         var game = Minecraft.getInstance();
         while (WORKBENCH_KEY.consumeClick()) {
             openWorkbench();
         }
         EngineTelegraphRenderer.tick(game);
+        if (!game.isPaused()) {
+            ClientTerrainEffects.tick(game.level);
+            ClientEntityAttachedVfx.tick(game.level);
+        }
         if (!game.isPaused() && EngineClientState.current().charging() && EngineClientState.current().maxChargeTicks() > 0) {
             float frac = Math.clamp(
                     (float) EngineClientState.current().chargeHeldTicks() / EngineClientState.current().maxChargeTicks(),
                     0.0F, 1.0F);
             ClientCameraShake.rumble(0.05F + 0.14F * frac, 0.05F);
+        } else if (!game.isPaused() && EngineClientState.current().channeling()) {
+            ClientCameraShake.rumble(0.06F, 0.04F);
         }
         if (LOCAL.isEmpty() && SYNCED.isEmpty()) return;
         if (game.level != activeWorld || game.player == null) {
@@ -620,6 +744,11 @@ public final class ClientVfxManager {
         clearAll();
         workbenchParams.clear();
         DistortionPipeline.clear();
+        VolumeRaymarchPipeline.clear();
+        SoftVolumePipeline.clear();
+        ClientTerrainEffects.clear();
+        ClientEntityAttachedVfx.clear();
+        ArcGlowTextures.release();
         ObjMeshCache.clear();
         VfxPerfMonitor.releaseGpuResources();
         markerWorld = null;
@@ -651,6 +780,9 @@ public final class ClientVfxManager {
                 ? EngineTelegraphRenderer.extract(game, state.cameraRenderState, fraction) : null;
         state.setRenderData(TELEGRAPH, telegraph);
         VfxPerfMonitor.endTelegraphExtract(telegraphStart, telegraph);
+        VfxGeometry attachedFx = event.getLevel() == game.level
+                ? ClientEntityAttachedVfx.extract(game.level, state.cameraRenderState, fraction) : null;
+        state.setRenderData(ATTACHED_FX, attachedFx);
         boolean showMarker = markerEnabled && (game.screen instanceof VdfWorkbenchScreen || game.screen instanceof VdfParameterScreen)
                 && game.player != null && event.getLevel() == game.level;
         if (showMarker) {
@@ -680,18 +812,38 @@ public final class ClientVfxManager {
             state.setRenderData(MARKER, null);
         }
 
-        if (activeWorld != event.getLevel() || (LOCAL.isEmpty() && SYNCED.isEmpty())) {
+        List<VfxGeometry> frameGeometries = null;
+        if (activeWorld == event.getLevel() && (!LOCAL.isEmpty() || !SYNCED.isEmpty())) {
+            long perfStart = VfxPerfMonitor.beginSample();
+            long heapStart = VfxPerfMonitor.beginHeapSample();
+            frameGeometries = acquireFrameGeometryList();
+            int activeCount = extractMap(SYNCED, state.cameraRenderState, fraction, frameGeometries)
+                    + extractMap(LOCAL, state.cameraRenderState, fraction, frameGeometries);
+            sortBackToFront(frameGeometries);
+            state.setRenderData(GEOMETRY, frameGeometries);
+            VfxPerfMonitor.HeapStage.EXTRACT.finish(heapStart);
+            VfxPerfMonitor.endExtract(perfStart, activeCount, frameGeometries);
+        } else {
             state.setRenderData(GEOMETRY, null);
-            return;
         }
-        long perfStart = VfxPerfMonitor.beginSample();
-        long heapStart = VfxPerfMonitor.beginHeapSample();
-        List<VfxGeometry> frameGeometries = acquireFrameGeometryList();
-        int activeCount = extractMap(SYNCED, state.cameraRenderState, fraction, frameGeometries)
-                + extractMap(LOCAL, state.cameraRenderState, fraction, frameGeometries);
-        state.setRenderData(GEOMETRY, frameGeometries);
-        VfxPerfMonitor.HeapStage.EXTRACT.finish(heapStart);
-        VfxPerfMonitor.endExtract(perfStart, activeCount, frameGeometries);
+        VfxGeometry terrainFx = event.getLevel() == game.level
+                ? ClientTerrainEffects.extract(game.level, state.cameraRenderState, fraction, frameGeometries) : null;
+        state.setRenderData(TERRAIN_FX, terrainFx);
+    }
+
+    /** Zero-allocation insertion sort ordering VFX geometries far-to-near for proper vanilla translucent layering. */
+    static void sortBackToFront(List<VfxGeometry> list) {
+        int n = list.size();
+        for (int i = 1; i < n; i++) {
+            VfxGeometry cur = list.get(i);
+            double curDist = cur.cameraSortDistanceSq();
+            int j = i - 1;
+            while (j >= 0 && list.get(j).cameraSortDistanceSq() < curDist) {
+                list.set(j + 1, list.get(j));
+                j--;
+            }
+            list.set(j + 1, cur);
+        }
     }
 
     private static int extractMap(
@@ -721,6 +873,10 @@ public final class ClientVfxManager {
         if (marker != null) marker.submit(event);
         var telegraph = event.getLevelRenderState().getRenderData(TELEGRAPH);
         if (telegraph != null) telegraph.submit(event);
+        var terrainFx = event.getLevelRenderState().getRenderData(TERRAIN_FX);
+        if (terrainFx != null) terrainFx.submit(event);
+        var attachedFx = event.getLevelRenderState().getRenderData(ATTACHED_FX);
+        if (attachedFx != null) attachedFx.submit(event);
         VfxPerfMonitor.HeapStage.SUBMIT.finish(heapStart);
         VfxPerfMonitor.endSubmit(perfStart);
     }
@@ -732,6 +888,8 @@ public final class ClientVfxManager {
             long perfStart = VfxPerfMonitor.beginSample();
             long heapStart = VfxPerfMonitor.beginHeapSample();
             GpuMeshCache.renderAll(batches, event.getModelViewMatrix());
+            VolumeRaymarchPipeline.renderAll(batches, event.getModelViewMatrix());
+            SoftVolumePipeline.renderAll(batches, event.getModelViewMatrix());
             VfxPerfMonitor.HeapStage.DRAW.finish(heapStart);
             VfxPerfMonitor.endGpuMeshPassCpu(perfStart);
         }

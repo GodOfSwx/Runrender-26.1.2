@@ -68,21 +68,39 @@ final class StageInteractionRunner {
     }
 
     static void resolveStepInteractions(MinecraftServer server, EngineServerState st, long now, Logger logger) {
-        int count = st.activeStages.size();
-        if (count < 2) return;
+        int totalCount = st.activeStages.size();
+        if (totalCount < 2) return;
+
+        // Pre-filter active gameplay stages once in O(n) and exit early when no stage declares interaction rules.
+        List<StageInstance> active = st.interactionActiveScratch;
+        active.clear();
+        boolean anyHasRules = false;
+        for (int i = 0; i < totalCount; i++) {
+            StageInstance s = st.activeStages.get(i);
+            if (s.pendingCancel) continue;
+            if (s.envelope != null && !s.envelope.isGameplayActive(now - s.stageStartTick)) continue;
+            active.add(s);
+            if (!anyHasRules && !s.stage().effectiveInteractions().isEmpty()) {
+                anyHasRules = true;
+            }
+        }
+        int count = active.size();
+        if (count < 2 || !anyHasRules) {
+            active.clear();
+            return;
+        }
 
         for (int i = 0; i < count; i++) {
-            StageInstance a = st.activeStages.get(i);
+            StageInstance a = active.get(i);
             if (a.pendingCancel) continue;
-            if (a.envelope != null && !a.envelope.isGameplayActive(now - a.stageStartTick)) continue;
             List<StageInteractionSpec> rulesA = a.stage().effectiveInteractions();
+            boolean hasRulesA = !rulesA.isEmpty();
 
             for (int j = i + 1; j < count; j++) {
-                StageInstance b = st.activeStages.get(j);
+                StageInstance b = active.get(j);
                 if (b.pendingCancel || a.level != b.level) continue;
-                if (b.envelope != null && !b.envelope.isGameplayActive(now - b.stageStartTick)) continue;
                 List<StageInteractionSpec> rulesB = b.stage().effectiveInteractions();
-                if (rulesA.isEmpty() && rulesB.isEmpty()) continue;
+                if (!hasRulesA && rulesB.isEmpty()) continue;
                 if (!st.stageInteractions.canInteract(a.activeId, b.activeId, now)) continue;
                 if (!intersectsStages(a, b, st.vecScratch)) continue;
 
@@ -103,12 +121,17 @@ final class StageInteractionRunner {
                 if (a.pendingCancel) break;
             }
         }
+        active.clear();
 
         // Apply deferred cancellations and interaction-driven stage transitions safely after pair sweep.
         for (int i = st.activeStages.size() - 1; i >= 0; i--) {
+            if (i >= st.activeStages.size()) {
+                i = st.activeStages.size() - 1;
+                if (i < 0) break;
+            }
             StageInstance inst = st.activeStages.get(i);
             if (inst.pendingCancel) {
-                st.activeStages.remove(i);
+                StageRunner.removeSameElement(st.activeStages, i, inst);
                 st.stageInteractions.clearStage(inst.activeId);
                 st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
                 VfxServerRuntime.stop(inst.vfxInstanceId);
@@ -300,10 +323,14 @@ final class StageInteractionRunner {
             target.arcTargetX = target.posX + outX * arc.maxRange();
             target.arcTargetY = target.posY + outY * arc.maxRange();
             target.arcTargetZ = target.posZ + outZ * arc.maxRange();
+            target.arcLength = dev.runrender.engine.rules.BallisticMotionMath.approximateArcLength(
+                    target.arcOriginX, target.arcOriginY, target.arcOriginZ,
+                    target.arcTargetX, target.arcTargetY, target.arcTargetZ, arc.arcHeight());
             target.arcProgress = 0.0;
         }
 
         if (rule.transferOwnership() && partner.casterUuid != null) {
+            st.recasts.disarmIfId(target.casterUuid, target.spec.id(), target.activeId);
             target.casterUuid = partner.casterUuid;
             Entity newCaster = CombatResolver.resolveCasterEntity(partner.level, partner.casterUuid, partner.casterRef);
             target.casterRef = newCaster != null ? new WeakReference<>(newCaster) : partner.casterRef;

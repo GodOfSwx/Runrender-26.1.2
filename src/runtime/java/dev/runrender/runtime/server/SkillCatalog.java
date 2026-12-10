@@ -80,15 +80,23 @@ public final class SkillCatalog {
 
             @Override
             protected void apply(Snapshot snap, ResourceManager rm, ProfilerFiller profiler) {
-                current = snap;
+                Snapshot prev = current;
+                Snapshot chosen = selectSafeSnapshot(prev, snap);
+                boolean keptPrevious = chosen == prev && snap != prev;
+                current = chosen;
                 var server = ServerLifecycleHooks.getCurrentServer();
-                if (server != null && !server.isSameThread()) {
-                    server.execute(() -> EngineServerRuntime.onCatalogReloaded(server, snap.config()));
+                if (!keptPrevious) {
+                    if (server != null && !server.isSameThread()) {
+                        server.execute(() -> EngineServerRuntime.onCatalogReloaded(server, chosen.config()));
+                    } else {
+                        EngineServerRuntime.onCatalogReloaded(server, chosen.config());
+                    }
+                    LOGGER.info("Loaded {} RunRender skills (default={}, maxEnergy={})",
+                            chosen.skills().size(), chosen.config().defaultSkill(), chosen.config().maxEnergy());
                 } else {
-                    EngineServerRuntime.onCatalogReloaded(server, snap.config());
+                    LOGGER.warn("Kept previous active RunRender skill catalog ({} skills) because reloaded datapack had errors",
+                            prev.skills().size());
                 }
-                LOGGER.info("Loaded {} RunRender skills (default={}, maxEnergy={})",
-                        snap.skills().size(), snap.config().defaultSkill(), snap.config().maxEnergy());
                 Runnable hook = postReloadHook;
                 if (hook != null) hook.run();
             }
@@ -140,24 +148,49 @@ public final class SkillCatalog {
                     Diagnostic.Severity.ERROR, "<server>", "$", "Server is unavailable"));
             return new ReloadResult(current.skills().size(), List.of("Server is unavailable"), unavailable);
         }
+        Snapshot prev = current;
         Snapshot snap = loadFromResources(server.getResourceManager(), true);
-        current = snap;
-        if (!server.isSameThread()) {
-            server.execute(() -> EngineServerRuntime.onCatalogReloaded(server, snap.config()));
-        } else {
-            EngineServerRuntime.onCatalogReloaded(server, snap.config());
-        }
         List<String> errorStrings = new ArrayList<>();
         int warningCount = 0;
         for (Diagnostic d : snap.diagnostics()) {
             if (d.isError()) errorStrings.add(d.format());
             else warningCount++;
         }
-        LOGGER.info("Reloaded {} RunRender skills via /skill reload (default={}, errors={}, warnings={})",
-                snap.skills().size(), snap.config().defaultSkill(), errorStrings.size(), warningCount);
+        Snapshot chosen = selectSafeSnapshot(prev, snap);
+        boolean keptPrevious = chosen == prev && snap != prev;
+        if (!keptPrevious) {
+            current = chosen;
+            if (!server.isSameThread()) {
+                server.execute(() -> EngineServerRuntime.onCatalogReloaded(server, chosen.config()));
+            } else {
+                EngineServerRuntime.onCatalogReloaded(server, chosen.config());
+            }
+            LOGGER.info("Reloaded {} RunRender skills via /skill reload (default={}, errors={}, warnings={})",
+                    chosen.skills().size(), chosen.config().defaultSkill(), errorStrings.size(), warningCount);
+        } else {
+            LOGGER.warn("Aborted /skill reload due to {} error(s); preserved active catalog ({} skills)",
+                    errorStrings.size(), prev.skills().size());
+        }
         Runnable hook = postReloadHook;
         if (hook != null) hook.run();
-        return new ReloadResult(snap.skills().size(), Collections.unmodifiableList(errorStrings), snap.diagnostics());
+        return new ReloadResult(chosen.skills().size(), Collections.unmodifiableList(errorStrings), snap.diagnostics());
+    }
+
+    static boolean hasErrors(Snapshot snap) {
+        if (snap == null) return true;
+        for (Diagnostic d : snap.diagnostics()) {
+            if (d.isError()) return true;
+        }
+        return false;
+    }
+
+    /** Preserves an active non-empty catalog when a reload candidate contains validation/parse errors. */
+    static Snapshot selectSafeSnapshot(Snapshot active, Snapshot candidate) {
+        if (candidate == null) return active;
+        if (hasErrors(candidate) && active != null && !active.skills().isEmpty()) {
+            return active;
+        }
+        return candidate;
     }
 
     /**

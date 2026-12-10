@@ -53,6 +53,7 @@ public final class VdfWorkbenchScreen extends Screen {
     private FilterCategory cachedFilter = null;
     private String cachedQuery = null;
     private boolean reloadInFlight = false;
+    private VfxPlayback builtForPlayback = null;
 
     public VdfWorkbenchScreen() {
         super(Component.translatable("screen.runrender.workbench.title"));
@@ -76,6 +77,7 @@ public final class VdfWorkbenchScreen extends Screen {
         signalIds.clear();
         builtForAsset = null;
         builtForPhase = "";
+        builtForPlayback = null;
 
         clearWidgets();
 
@@ -264,8 +266,8 @@ public final class VdfWorkbenchScreen extends Screen {
         Identifier sel = pb != null ? pb.asset() : ClientVfxManager.getSelectedAsset();
         String curPhase = pb != null ? pb.currentPhase() : (ClientVfxManager.getSelectedPhaseFilter() == null ? "" : ClientVfxManager.getSelectedPhaseFilter());
 
-        if (!Objects.equals(builtForAsset, sel) || !Objects.equals(builtForPhase, curPhase)) {
-            rebuildPhaseAndSignalButtons(sel, pb);
+        if (!Objects.equals(builtForAsset, sel) || !Objects.equals(builtForPhase, curPhase) || builtForPlayback != pb) {
+            rebuildPhaseAndSignalButtons(sel, curPhase, pb);
         }
 
         instantBtn.setMessage(Component.literal(ClientVfxManager.isSingleClickPlay() ? "Chạm phát" : "Nhấp đúp"));
@@ -288,13 +290,14 @@ public final class VdfWorkbenchScreen extends Screen {
         }
     }
 
-    private void rebuildPhaseAndSignalButtons(Identifier asset, VfxPlayback pb) {
+    private void rebuildPhaseAndSignalButtons(Identifier asset, String curPhase, VfxPlayback pb) {
         for (WorkbenchButton old : phaseButtons) removeWidget(old);
         phaseButtons.clear();
         phaseIds.clear();
         signalIds.clear();
         builtForAsset = asset;
-        builtForPhase = pb != null ? pb.currentPhase() : "";
+        builtForPhase = curPhase == null ? "" : curPhase;
+        builtForPlayback = pb;
 
         SkillDefinition def = pb != null ? pb.definition() : findDefinition(asset);
         paramsBtn.visible = def != null && !def.params().isEmpty();
@@ -322,7 +325,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 }
                 playSelected();
             }, pid == null ? "Chạy trọn toàn bộ các pha." : "Khóa & chạy pha " + pid + " (phím " + i + ").",
-                    () -> isPhaseActive(pid, pb));
+                    () -> isPhaseActive(pid, selectedOrMatchingPlayback()));
             phaseButtons.add(b);
             phaseIds.add(pid);
             x += w + 2;
@@ -334,7 +337,10 @@ public final class VdfWorkbenchScreen extends Screen {
                 int w = Math.min(this.font.width(lbl) + 12, maxRight - x);
                 if (w < 34) break;
                 WorkbenchButton sb = btn(this.font.plainSubstrByWidth(lbl, w - 4), x, layout.row1Y(), w, 18,
-                        () -> pb.signal(sig), "Gửi tín hiệu '" + sig + "' sang pha tiếp theo.", () -> true);
+                        () -> {
+                            VfxPlayback live = selectedOrMatchingPlayback();
+                            if (live != null) live.signal(sig);
+                        }, "Gửi tín hiệu '" + sig + "' sang pha tiếp theo.", () -> true);
                 phaseButtons.add(sb);
                 signalIds.add(sig);
                 x += w + 2;
@@ -396,13 +402,15 @@ public final class VdfWorkbenchScreen extends Screen {
         var current = selectedOrMatchingPlayback();
         reloadInFlight = true;
         reloadBtn.active = false;
-        VdfAssetCatalog.reloadAsync(minecraft.getResourceManager(), minecraft).whenComplete((snap, error) -> {
+        VdfAssetCatalog.reloadAsync(minecraft.getResourceManager(), minecraft).whenCompleteAsync((snap, error) -> {
             reloadInFlight = false;
             if (error != null) {
                 if (minecraft.player != null) {
                     minecraft.player.sendSystemMessage(Component.literal("Lỗi tải lại VDF: " + error.getMessage()));
                 }
-                syncDynamicState();
+                if (minecraft.screen == this) {
+                    syncDynamicState();
+                }
                 return;
             }
             if (current != null) {
@@ -420,8 +428,11 @@ public final class VdfWorkbenchScreen extends Screen {
                 }
             }
             builtForAsset = null;
-            syncDynamicState();
-        });
+            builtForPlayback = null;
+            if (minecraft.screen == this) {
+                syncDynamicState();
+            }
+        }, minecraft);
     }
 
     private void applyAttachMode(boolean follow) {

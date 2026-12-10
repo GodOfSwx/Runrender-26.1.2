@@ -149,12 +149,10 @@ public final class RibbonSimulator {
         }
 
         int cap = Math.min(maxPoints, spec.maxPoints());
-        int writeIdx;
+        int writeIdx = (slot.head + slot.count) % maxPoints;
         if (slot.count == cap) {
-            writeIdx = slot.head;
             slot.head = (slot.head + 1) % maxPoints;
         } else {
-            writeIdx = (slot.head + slot.count) % maxPoints;
             slot.count++;
         }
         slot.x[writeIdx] = px;

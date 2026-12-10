@@ -143,7 +143,6 @@ final class CombatResolver {
             StageInstance inst
     ) {
         if (!(level.getEntity(entityId) instanceof LivingEntity target)) return;
-        if (!tryClaimHitIcd(st, target, inst, level.getGameTime())) return;
         Entity caster = level.getEntity(casterUuid);
         var fx = stage.effects();
         DamageSource source = skillDamageSource(level, caster, fx.meleeDamageSource(), reentry || fx.bypassVanillaIframes());
@@ -314,8 +313,10 @@ final class CombatResolver {
                                 for (Entity e : nearby) {
                                     LivingEntity other = (LivingEntity) e;
                                     if (Math.sqrt(other.getBoundingBox().distanceToSqr(tc)) <= r) {
-                                        spawnElectricArcVfx(st, level, "runrender:electric_orb_chain_arc",
-                                                tc, other.getBoundingBox().getCenter());
+                                        if (det.vfxAsset() != null && !det.vfxAsset().isBlank()) {
+                                            spawnElectricArcVfx(st, level, det.vfxAsset(),
+                                                    tc, other.getBoundingBox().getCenter());
+                                        }
                                         other.hurtServer(level, detSrc, (float) det.chainDamage());
                                     }
                                 }
@@ -508,6 +509,10 @@ final class CombatResolver {
                     executeStatusReaction(st, level, caster, casterUuid, target, match.reaction(), now);
                     if (target.isAlive() && !target.isRemoved()) {
                         syncEntityStatusModifiers(st, target, now);
+                        if (match.consumesExisting() && target instanceof ServerPlayer sp) {
+                            EngineHudSync.syncHud(st, sp, "");
+                        }
+                        forgetInactiveStatusTarget(st, targetUuid);
                     } else {
                         clearStatusTarget(st, targetUuid);
                     }
@@ -614,6 +619,9 @@ final class CombatResolver {
                     fx.extraEffects(), now);
         }
         if (caster instanceof ServerPlayer casterPlayer) {
+            EngineHudSync.sendCombatToast(casterPlayer,
+                    dev.runrender.runtime.network.EnginePayloads.TOAST_REACTION,
+                    reaction.id(), fx.damage() + fx.aoeDamage());
             PassiveService.fireOnReaction(st, level, casterPlayer, target, now);
         }
     }
@@ -671,7 +679,14 @@ final class CombatResolver {
             var pulse = st.statusPulsesScratch.get(i);
             ServerLevel level = st.statusLevels.get(pulse.targetUuid());
             LivingEntity target = resolveStatusLiving(st, pulse.targetUuid());
-            if (level == null || target == null || !target.isAlive() || target.isRemoved()) {
+            if (target == null || !target.isAlive() || target.isRemoved()) {
+                continue;
+            }
+            if (target.level() instanceof ServerLevel targetLevel && targetLevel != level) {
+                level = targetLevel;
+                st.statusLevels.put(pulse.targetUuid(), targetLevel);
+            }
+            if (level == null || target.level() != level) {
                 continue;
             }
             Entity caster = resolveCasterEntity(level, pulse.casterUuid(), null);
@@ -716,6 +731,12 @@ final class CombatResolver {
         if (entity == null && cachedRef != null) entity = cachedRef.get();
         if (entity instanceof LivingEntity living) {
             removeModifierIfPresent(living.getAttribute(Attributes.MOVEMENT_SPEED), STATUS_MOVE_MODIFIER_ID);
+            if (st.sentEntityStatusMasks.remove(targetUuid) != null) {
+                net.neoforged.neoforge.network.PacketDistributor.sendToPlayersTrackingEntityAndSelf(
+                        living, new dev.runrender.runtime.network.EnginePayloads.EntityStatusVisuals(living.getId(), 0));
+            }
+        } else {
+            st.sentEntityStatusMasks.remove(targetUuid);
         }
     }
 
@@ -726,6 +747,9 @@ final class CombatResolver {
             if (vfxId > 0L) VfxServerRuntime.stop(vfxId);
         }
         forgetInactiveStatusTarget(st, living.getUUID());
+        if (living.level() instanceof ServerLevel sl) {
+            syncEntityStatusVisuals(st, living, sl.getGameTime());
+        }
     }
 
     static int cleanseStatuses(
@@ -765,6 +789,80 @@ final class CombatResolver {
                             STATUS_MOVE_MODIFIER_ID, delta, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL));
                 }
             }
+        }
+        syncEntityStatusVisuals(st, target, now);
+    }
+
+    static int computeVisualStatusMask(EngineServerState st, UUID targetUuid, long now) {
+        st.status.collectActive(targetUuid, now, st.statusSnapshotsScratch);
+        int mask = 0;
+        for (int i = 0; i < st.statusSnapshotsScratch.size(); i++) {
+            var snap = st.statusSnapshotsScratch.get(i);
+            mask |= classifyStatusVisual(snap.id(), snap.kind(), snap.tags());
+        }
+        return mask;
+    }
+
+    static int classifyStatusVisual(String statusId, StatusSpec.EffectKind kind, java.util.Collection<String> tags) {
+        int mask = 0;
+        if (kind == StatusSpec.EffectKind.SHIELD) {
+            mask |= dev.runrender.runtime.network.EnginePayloads.VISUAL_SHIELD_BIT;
+        } else if (kind == StatusSpec.EffectKind.STUN) {
+            mask |= dev.runrender.runtime.network.EnginePayloads.VISUAL_STUN_BIT;
+        } else if (kind == StatusSpec.EffectKind.SLOW || kind == StatusSpec.EffectKind.ROOT) {
+            mask |= dev.runrender.runtime.network.EnginePayloads.VISUAL_FROST_BIT;
+        }
+        String lowerId = statusId == null ? "" : statusId.toLowerCase(java.util.Locale.ROOT);
+        if (lowerId.contains("frost") || lowerId.contains("ice") || lowerId.contains("chill") || lowerId.contains("freeze")) {
+            mask |= dev.runrender.runtime.network.EnginePayloads.VISUAL_FROST_BIT;
+        }
+        if (lowerId.contains("shock") || lowerId.contains("storm") || lowerId.contains("volt") || lowerId.contains("arc") || lowerId.contains("lightning")) {
+            mask |= dev.runrender.runtime.network.EnginePayloads.VISUAL_SHOCK_BIT;
+        }
+        if (lowerId.contains("burn") || lowerId.contains("fire") || lowerId.contains("flame") || lowerId.contains("ignite") || lowerId.contains("scorch")) {
+            mask |= dev.runrender.runtime.network.EnginePayloads.VISUAL_BURN_BIT;
+        }
+        if (tags != null) {
+            for (String rawTag : tags) {
+                if (rawTag == null) continue;
+                String tag = rawTag.toLowerCase(java.util.Locale.ROOT);
+                if (tag.equals("frost") || tag.equals("ice") || tag.equals("chill")) {
+                    mask |= dev.runrender.runtime.network.EnginePayloads.VISUAL_FROST_BIT;
+                } else if (tag.equals("shock") || tag.equals("storm") || tag.equals("lightning")) {
+                    mask |= dev.runrender.runtime.network.EnginePayloads.VISUAL_SHOCK_BIT;
+                } else if (tag.equals("burn") || tag.equals("fire") || tag.equals("flame")) {
+                    mask |= dev.runrender.runtime.network.EnginePayloads.VISUAL_BURN_BIT;
+                }
+            }
+        }
+        if (mask == 0 && (kind == StatusSpec.EffectKind.MARK || kind == StatusSpec.EffectKind.DOT)) {
+            mask |= dev.runrender.runtime.network.EnginePayloads.VISUAL_MARK_BIT;
+        }
+        return mask;
+    }
+
+    static void syncEntityStatusVisuals(EngineServerState st, LivingEntity target, long now) {
+        if (target == null) return;
+        UUID uuid = target.getUUID();
+        int mask = computeVisualStatusMask(st, uuid, now);
+        Integer prev = st.sentEntityStatusMasks.get(uuid);
+        int prevMask = prev != null ? prev : 0;
+        if (mask == prevMask) return;
+        if (mask == 0) {
+            st.sentEntityStatusMasks.remove(uuid);
+        } else {
+            st.sentEntityStatusMasks.put(uuid, mask);
+        }
+        net.neoforged.neoforge.network.PacketDistributor.sendToPlayersTrackingEntityAndSelf(
+                target, new dev.runrender.runtime.network.EnginePayloads.EntityStatusVisuals(target.getId(), mask));
+    }
+
+    static void sendStatusVisualToTracker(EngineServerState st, ServerPlayer watcher, LivingEntity target) {
+        if (watcher == null || watcher.connection == null || target == null) return;
+        Integer mask = st.sentEntityStatusMasks.get(target.getUUID());
+        if (mask != null && mask != 0) {
+            net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(
+                    watcher, new dev.runrender.runtime.network.EnginePayloads.EntityStatusVisuals(target.getId(), mask));
         }
     }
 

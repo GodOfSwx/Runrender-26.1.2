@@ -124,7 +124,7 @@ final class DistortionPipeline {
     }
 
     static void renderAll(List<VfxGeometry> geometries, Matrix4fc cameraModelView) {
-        if (geometries == null || geometries.isEmpty()) return;
+        if (!ShaderPackCompat.useCustomGpuPipelines() || geometries == null || geometries.isEmpty()) return;
         GpuDevice device = RenderSystem.tryGetDevice();
         if (device == null) return;
 
@@ -155,6 +155,10 @@ final class DistortionPipeline {
         int w = srcTexture.getWidth(0);
         int h = srcTexture.getHeight(0);
         if (w <= 0 || h <= 0) return;
+        if (depthTarget != null && depthTarget.texture() != null
+                && (depthTarget.texture().getWidth(0) != w || depthTarget.texture().getHeight(0) != h)) {
+            depthTarget = null;
+        }
 
         ensureSnapshot(device, srcTexture.getFormat(), w, h);
         GpuBuffer vertices = ensureVertexBuffer(device, totalQuads);
@@ -220,16 +224,15 @@ final class DistortionPipeline {
 
         double tau = Math.clamp(draw.age / draw.duration, 0.0, 1.0);
         double env = smooth(0.0, 0.08, tau) * (1.0 - smooth(0.55, 1.0, tau));
-        double camAtten = cameraProximityAttenuation(draw.relX, draw.relY, draw.relZ);
-        double baseAlpha = (ARGB.alpha(draw.argb) / 255.0) * env * camAtten;
-        if (baseAlpha <= 1e-3 || draw.strength <= 1e-4) return quadCount;
-
         double rMin = draw.minRadius * uniScale;
         double rMax = draw.maxRadius * uniScale;
         double span = Math.max(0.0, rMax - rMin);
         if (span <= 1e-5) return quadCount;
 
         double rOuter = rMin + tau * span;
+        double camAtten = cameraProximityAttenuation(draw.relX, draw.relY, draw.relZ, rOuter);
+        double baseAlpha = (ARGB.alpha(draw.argb) / 255.0) * env * camAtten;
+        if (baseAlpha <= 1e-3 || draw.strength <= 1e-4) return quadCount;
         double effThick = Math.min(tau * span, draw.thicknessRatio * span);
         double rInner = Math.max(rMin, rOuter - effThick);
         if (rOuter - rInner <= 1e-4) return quadCount;
@@ -327,8 +330,18 @@ final class DistortionPipeline {
 
     /** Attenuates distortion near the camera so close shockwaves do not snap/warp view direction. */
     static double cameraProximityAttenuation(double relX, double relY, double relZ) {
+        return cameraProximityAttenuation(relX, relY, relZ, 0.0);
+    }
+
+    /** Attenuates distortion using both wave center and expanding ring clearance from the camera near plane. */
+    static double cameraProximityAttenuation(double relX, double relY, double relZ, double ringOuterRadius) {
         double dist = Math.hypot(Math.hypot(relX, relY), relZ);
-        return smooth(0.45, 2.75, dist);
+        double centerAtten = smooth(0.45, 2.75, dist);
+        if (ringOuterRadius <= 0.0) {
+            return centerAtten;
+        }
+        double clearance = dist - ringOuterRadius;
+        return Math.min(centerAtten, smooth(0.15, 1.15, clearance));
     }
 
     private static double smooth(double lo, double hi, double v) {

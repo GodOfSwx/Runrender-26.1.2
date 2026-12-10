@@ -81,7 +81,12 @@ final class EffectRunner {
                             : (selfEntity != null
                                     ? level.damageSources().indirectMagic(selfEntity, selfEntity)
                                     : level.damageSources().magic());
-                    CombatResolver.applyHitDamage(level, src, subject, amt);
+                    st.suppressDamageOnHitDepth++;
+                    try {
+                        CombatResolver.applyHitDamage(level, src, subject, amt);
+                    } finally {
+                        st.suppressDamageOnHitDepth--;
+                    }
                 }
                 case HEAL -> {
                     if (subject == null) break;

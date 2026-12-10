@@ -89,7 +89,7 @@ public final class VisualSpec {
             Vec3 smokeColor,
             double swirl
     ) implements ElementVisual {
-        public enum Shape { SPHERE, CYLINDER, BOX, PLUME, FUNNEL }
+        public enum Shape { SPHERE, CYLINDER, BOX, PLUME, FUNNEL, TORUS, GALAXY, SHOCK_SHELL, AURA }
 
         public VolumeSmoke(
                 Shape shape, double radius, double height, double noiseScale,
@@ -129,15 +129,35 @@ public final class VisualSpec {
             long seed,
             boolean surfaceFollow,
             double surfaceSpan,
-            Vec3 surfaceColor
+            Vec3 surfaceColor,
+            int branchDepth,
+            double roughness,
+            double leaderFraction,
+            int restrikeCount,
+            double taper
     ) implements ElementVisual {
-        public enum Distribution { SPHERE, CYLINDER, CONE, AXIAL, RADIAL }
+        public static final int DEFAULT_BRANCH_DEPTH = 2;
+        public static final double DEFAULT_ROUGHNESS = 0.58;
+        public static final double DEFAULT_LEADER_FRACTION = 0.18;
+        public static final int DEFAULT_RESTRIKE_COUNT = 2;
+        public static final double DEFAULT_TAPER = 0.45;
+
+        public enum Distribution { SPHERE, CYLINDER, CONE, AXIAL, RADIAL, GROUND }
 
         public Arc(Distribution distribution, int arcCount, int segments, double minRadius, double maxRadius,
                    double width, double glowWidth, double coreRatio, double jitter, double forkChance,
                    double pulseFrequency, long seed, boolean surfaceFollow, double surfaceSpan) {
             this(distribution, arcCount, segments, minRadius, maxRadius, width, glowWidth, coreRatio, jitter,
-                    forkChance, pulseFrequency, seed, surfaceFollow, surfaceSpan, null);
+                    forkChance, pulseFrequency, seed, surfaceFollow, surfaceSpan, null,
+                    DEFAULT_BRANCH_DEPTH, DEFAULT_ROUGHNESS, DEFAULT_LEADER_FRACTION, DEFAULT_RESTRIKE_COUNT, DEFAULT_TAPER);
+        }
+
+        public Arc(Distribution distribution, int arcCount, int segments, double minRadius, double maxRadius,
+                   double width, double glowWidth, double coreRatio, double jitter, double forkChance,
+                   double pulseFrequency, long seed, boolean surfaceFollow, double surfaceSpan, Vec3 surfaceColor) {
+            this(distribution, arcCount, segments, minRadius, maxRadius, width, glowWidth, coreRatio, jitter,
+                    forkChance, pulseFrequency, seed, surfaceFollow, surfaceSpan, surfaceColor,
+                    DEFAULT_BRANCH_DEPTH, DEFAULT_ROUGHNESS, DEFAULT_LEADER_FRACTION, DEFAULT_RESTRIKE_COUNT, DEFAULT_TAPER);
         }
 
         public Arc {
@@ -152,7 +172,12 @@ public final class VisualSpec {
                     || !Double.isFinite(jitter) || jitter < 0.0 || jitter > 4.0
                     || !Double.isFinite(forkChance) || forkChance < 0.0 || forkChance > 1.0
                     || !Double.isFinite(pulseFrequency) || pulseFrequency < 0.0 || pulseFrequency > 120.0
-                    || !Double.isFinite(surfaceSpan) || surfaceSpan <= 0.0 || surfaceSpan > Math.PI * 2.0) {
+                    || !Double.isFinite(surfaceSpan) || surfaceSpan <= 0.0 || surfaceSpan > Math.PI * 2.0
+                    || branchDepth < 0 || branchDepth > 3
+                    || !Double.isFinite(roughness) || roughness < 0.2 || roughness > 0.95
+                    || !Double.isFinite(leaderFraction) || leaderFraction < 0.0 || leaderFraction > 0.6
+                    || restrikeCount < 0 || restrikeCount > 4
+                    || !Double.isFinite(taper) || taper < 0.0 || taper > 1.0) {
                 throw new VdfException("MODEL_VISUAL", "arc", "Invalid electric arc geometry parameters");
             }
             if (surfaceColor != null && (distribution != Distribution.RADIAL || !surfaceFollow)) {

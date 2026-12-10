@@ -25,12 +25,11 @@
   "skill.runrender.feedback.shielded": "Damage blocked!",
   "skill.runrender.feedback.stunned": "Stunned!",
   "skill.runrender.feedback.silenced": "Silenced!",
-  "skill.runrender.electric_orb": "Electric Orb",
-  "skill.runrender.aegis_ward": "Aegis Ward",
-  "skill.runrender.chrono_zone": "Chrono Zone",
-  "skill.runrender.bastion_wall": "Bastion Wall",
-  "skill.runrender.arc_tether": "Arc Tether",
-  "skill.runrender.solaris_beam": "Solaris Beam",
-  "skill.runrender.void_orb_drop": "Void Orb Drop",
-  "skill.runrender.void_singularity": "Void Singularity"
+  "hud.runrender.status.stun": "STUNNED",
+  "hud.runrender.status.silence": "SILENCED",
+  "hud.runrender.status.root": "ROOTED",
+  "hud.runrender.status.locked": "LOCKED",
+  "hud.runrender.toast.wall_slam": "WALL SLAM!",
+  "hud.runrender.toast.overkill": "OVERKILL!",
+  "hud.runrender.passives_label": "Passives: %s"
 }

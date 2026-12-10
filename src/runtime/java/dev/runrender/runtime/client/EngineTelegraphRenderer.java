@@ -112,7 +112,7 @@ final class EngineTelegraphRenderer {
             return;
         }
         AimPreviewSpec spec = EngineClientState.activePreview();
-        LivingEntity target = TargetLockController.confirmedTarget(game, spec == null ? null : spec.targetFilter());
+        LivingEntity target = TargetLockController.updateAndGetActiveTarget(game, spec);
         if (target != labelTarget) {
             labelTarget = target;
             targetName = target == null ? null : target.getDisplayName();
@@ -287,7 +287,7 @@ final class EngineTelegraphRenderer {
         reticleVisible = false;
         if (world != game.level || !canDisplay(game) || camera.pos == null) return null;
         var spec = EngineClientState.activePreview();
-        LivingEntity target = TargetLockController.confirmedTarget(game, spec == null ? null : spec.targetFilter());
+        LivingEntity target = TargetLockController.activeTarget(game, spec);
         boolean showAim = spec != null && spec == current.spec
                 && (EngineClientState.alwaysPreview() || EngineClientState.current().charging());
         if (target == null && !showAim) return null;
@@ -348,9 +348,8 @@ final class EngineTelegraphRenderer {
                 drawSweepSide(x, y + SURFACE_LIFT, z, 0, alpha, color);
                 drawSweepSide(x, y + SURFACE_LIFT, z, (current.outlinePoints - 1) * 3, alpha, color);
             } else {
-                double band = Math.clamp(current.spec.areaRadius() * 0.14, 0.14, 0.45);
-                GEOMETRY.inwardRingBand(x, y + SURFACE_LIFT, z, current.spec.areaRadius(), band,
-                        GROUND_BASIS, 0, color, (color & 0xFFFFFF) | 0x1E000000);
+                ClientTerrainEffects.appendTerrainTelegraphFill(GEOMETRY, world, x, y, z,
+                        current.spec.areaRadius(), color, (color & 0xFFFFFF) | 0x22000000);
                 GEOMETRY.radial(x, y + SURFACE_LIFT, z, 0.26, 0.26, 0.65, GROUND_BASIS, 0, color, false);
             }
             return;

@@ -6,6 +6,8 @@ import dev.runrender.model.SkillDefinition;
 import dev.runrender.model.Vec3;
 import dev.runrender.presentation.FrameBuffer;
 import dev.runrender.presentation.RenderSnapshot;
+import dev.runrender.presentation.RibbonBuffer;
+import dev.runrender.presentation.TrailBuffer;
 import dev.runrender.playback.SkillSession;
 import dev.runrender.playback.SignalPayload;
 import dev.runrender.simulation.SpaceTransform;
@@ -366,5 +368,200 @@ final class SkillPlaybackTest {
         assertEquals(0.45 * s, fb.x(1), 1e-9, "Ground-follow offset must tilt with path.space");
         assertEquals(1.02, fb.y(1), 1e-9);
         assertEquals(1.0, fb.basisAt(1, 4), 1e-9);
+    }
+
+    @Test
+    void ribbonAndParticleTrailRingBuffersWrapCleanlyWhenCapSmallerThanPoolMax() {
+        SkillDefinition def = VdfJsonReader.load("""
+                {
+                  "vdf_version": 2,
+                  "id": "test:ring_buffer_wrap",
+                  "phases": {
+                    "run": {
+                      "duration": 1.0,
+                      "elements": [
+                        {
+                          "id": "ribbon_long",
+                          "duration": 1.0,
+                          "path": { "kind": "LINEAR", "space": "WORLD", "from": [20, 5, 1], "to": [20, 5, 11] },
+                          "ribbon": { "maxPoints": 24, "spacing": 0.05, "lifetime": 2.0 }
+                        },
+                        {
+                          "id": "ribbon_short",
+                          "duration": 1.0,
+                          "path": { "kind": "LINEAR", "space": "WORLD", "from": [10, 5, 1], "to": [10, 5, 21] },
+                          "ribbon": { "maxPoints": 4, "spacing": 0.05, "lifetime": 2.0 }
+                        },
+                        {
+                          "id": "trail_long",
+                          "duration": 1.0,
+                          "path": { "kind": "POINT", "space": "WORLD", "at": [20, 5, 1] },
+                          "emit": {
+                            "burst": 1,
+                            "rate": 0,
+                            "motion": { "shape": "POINT", "vel": [0, 0, 10], "seed": 1 },
+                            "particle": {
+                              "capacity": 4,
+                              "lifetime": 2.0,
+                              "trail": { "maxPoints": 24, "spacing": 0.05, "lifetime": 2.0 }
+                            }
+                          }
+                        },
+                        {
+                          "id": "trail_short",
+                          "duration": 1.0,
+                          "path": { "kind": "POINT", "space": "WORLD", "at": [10, 5, 1] },
+                          "emit": {
+                            "burst": 1,
+                            "rate": 0,
+                            "motion": { "shape": "POINT", "vel": [0, 0, 10], "seed": 2 },
+                            "particle": {
+                              "capacity": 4,
+                              "lifetime": 2.0,
+                              "trail": { "maxPoints": 4, "spacing": 0.05, "lifetime": 2.0 }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+                """);
+
+        SkillSession session = SkillSession.create(def);
+        session.start();
+        for (int i = 0; i < 10; i++) {
+            session.tick(0.05);
+        }
+
+        RibbonBuffer rb = session.currentSnapshot().ribbons();
+        boolean sawShortRibbon = false;
+        for (int s = 0; s < rb.stripCount(); s++) {
+            if (rb.elementSlot(s) == 1) {
+                sawShortRibbon = true;
+                int len = rb.stripLength(s);
+                assertEquals(4, len);
+                int start = rb.stripStart(s);
+                double prevZ = Double.NEGATIVE_INFINITY;
+                for (int k = 0; k < len; k++) {
+                    int p = start + k;
+                    assertEquals(10.0, rb.x(p), 1e-6);
+                    assertEquals(5.0, rb.y(p), 1e-6);
+                    assertTrue(rb.z(p) > 1.0 && rb.z(p) > prevZ,
+                            "Ribbon ring buffer must stay monotonic without reading uninitialized slots");
+                    prevZ = rb.z(p);
+                }
+            }
+        }
+        assertTrue(sawShortRibbon);
+
+        TrailBuffer tb = session.currentSnapshot().trails();
+        boolean sawShortTrail = false;
+        for (int s = 0; s < tb.stripCount(); s++) {
+            int start = tb.stripStart(s);
+            int len = tb.stripLength(s);
+            if (Math.abs(tb.x(start) - 10.0) < 1e-6) {
+                sawShortTrail = true;
+                assertEquals(4, len);
+                double prevZ = Double.NEGATIVE_INFINITY;
+                for (int k = 0; k < len; k++) {
+                    int p = start + k;
+                    assertEquals(10.0, tb.x(p), 1e-6);
+                    assertEquals(5.0, tb.y(p), 1e-6);
+                    assertTrue(tb.z(p) > 1.0 && tb.z(p) > prevZ,
+                            "Particle trail ring buffer must stay monotonic without reading uninitialized slots");
+                    prevZ = tb.z(p);
+                }
+            }
+        }
+        assertTrue(sawShortTrail);
+    }
+
+    @Test
+    void phaseTransitionClearsGroundAnchorYAndEmitterPastElement64StillSpawns() {
+        StringBuilder secondPhaseElements = new StringBuilder();
+        secondPhaseElements.append("""
+                {
+                  "id": "p2_ground",
+                  "duration": 1.0,
+                  "path": { "kind": "POINT", "space": "WORLD", "at": [0, 2, 0] },
+                  "ground": { "stepUp": 2.0, "maxDrop": 4.0, "offsetY": 0.0 },
+                  "plane": { "width": 1.0, "height": 1.0 }
+                }
+                """);
+        for (int i = 1; i < 65; i++) {
+            secondPhaseElements.append("""
+                    ,{
+                      "id": "pad_%d",
+                      "duration": 1.0,
+                      "plane": { "width": 0.2, "height": 0.2 }
+                    }
+                    """.formatted(i));
+        }
+        secondPhaseElements.append("""
+                ,{
+                  "id": "late_emitter",
+                  "duration": 1.0,
+                  "emit": {
+                    "burst": 3,
+                    "rate": 0,
+                    "motion": { "shape": "POINT", "vel": [0, 1, 0], "seed": 5 },
+                    "particle": { "capacity": 8, "lifetime": 1.0 }
+                  }
+                }
+                """);
+
+        SkillDefinition def = VdfJsonReader.load("""
+                {
+                  "vdf_version": 2,
+                  "id": "test:phase_anchor_and_late_emitter",
+                  "initial_phase": "p1",
+                  "phases": {
+                    "p1": {
+                      "duration": 0.2,
+                      "elements": [{
+                        "id": "p1_ground",
+                        "duration": 0.2,
+                        "path": { "kind": "POINT", "space": "WORLD", "at": [0, 20, 0] },
+                        "ground": { "stepUp": 2.0, "maxDrop": 4.0, "offsetY": 0.0 },
+                        "plane": { "width": 1.0, "height": 1.0 }
+                      }],
+                      "transitions": [{ "on": "COMPLETE", "to": "p2" }]
+                    },
+                    "p2": {
+                      "duration": 1.0,
+                      "elements": [%s]
+                    }
+                  }
+                }
+                """.formatted(secondPhaseElements));
+
+        double[] lastRefY = { Double.NaN };
+        SpaceTransform probe = new SpaceTransform() {
+            @Override public void resolvePoint(CoordSpace space, double[] posInOut, int offset) {}
+            @Override public void resolveVector(CoordSpace space, double[] vecInOut, int offset) {}
+            @Override public void resolveBasis(CoordSpace space, double[] basisInOut, int offset) {}
+            @Override public boolean sampleTerrain(double worldX, double refY, double worldZ,
+                                                 double stepUp, double maxDrop, TerrainSample out) {
+                lastRefY[0] = refY;
+                out.found = true;
+                out.surfaceY = refY;
+                return true;
+            }
+        };
+
+        SkillSession session = SkillSession.create(def, probe);
+        session.start();
+        session.tick(0.05);
+        assertEquals(20.0, lastRefY[0], 1e-6);
+
+        // Advance past p1 (0.2s) into p2
+        for (int i = 0; i < 4; i++) {
+            session.tick(0.05);
+        }
+        assertEquals("p2", session.currentPhaseId());
+        assertEquals(2.0, lastRefY[0], 1e-6, "p2 ground probe must not inherit p1's stale anchorY");
+        assertEquals(3, session.currentSnapshot().particles().count(),
+                "Emitter at element index >= 64 must still emit particles");
     }
 }

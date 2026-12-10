@@ -91,16 +91,21 @@ public final class BallisticMotionMath {
         // Slerp-like normalized linear blend for small per-tick angles; accurate for <= 180 deg via orthogonal axis.
         double rx, ry, rz;
         if (dot < -0.9999) {
-            rx = Math.abs(ux) < 0.9 ? 1.0 : 0.0;
-            ry = Math.abs(ux) < 0.9 ? 0.0 : 1.0;
-            rz = 0.0;
-            // Orthogonalize
-            double pr = rx * ux + ry * uy + rz * uz;
-            rx -= pr * ux;
-            ry -= pr * uy;
-            rz -= pr * uz;
-            double rLen = Math.hypot(Math.hypot(rx, ry), rz);
-            rx /= rLen; ry /= rLen; rz /= rLen;
+            double ax = Math.abs(ux) < 0.9 ? 1.0 : 0.0;
+            double ay = Math.abs(ux) < 0.9 ? 0.0 : 1.0;
+            double az = 0.0;
+            // Orthogonalize axis against u
+            double pr = ax * ux + ay * uy + az * uz;
+            ax -= pr * ux;
+            ay -= pr * uy;
+            az -= pr * uz;
+            double aLen = Math.hypot(Math.hypot(ax, ay), az);
+            ax /= aLen; ay /= aLen; az /= aLen;
+            double cosM = Math.cos(maxRad);
+            double sinM = Math.sin(maxRad);
+            rx = cosM * ux + sinM * ax;
+            ry = cosM * uy + sinM * ay;
+            rz = cosM * uz + sinM * az;
         } else {
             double sinA = Math.sin(angle);
             double w0 = Math.sin((1.0 - t) * angle) / sinA;

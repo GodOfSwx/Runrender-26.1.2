@@ -236,23 +236,24 @@ final class Package3ATest {
     }
 
     @Test
-    void allNineBuiltinSkillsCompileWithZeroDiagnostics() throws Exception {
+    void emptyBuiltinSkillsCatalogCompilesWithZeroDiagnostics() throws Exception {
         Path skillsDir = Path.of("src/runtime/resources/data/runrender/skills");
         if (!Files.isDirectory(skillsDir)) {
             skillsDir = Path.of("../src/runtime/resources/data/runrender/skills");
         }
-        assertTrue(Files.isDirectory(skillsDir), "Built-in skills directory not found: " + skillsDir.toAbsolutePath());
         Map<String, String> raw = new LinkedHashMap<>();
-        try (var stream = Files.list(skillsDir)) {
-            for (Path p : stream.filter(f -> f.toString().endsWith(".json")).sorted().toList()) {
-                String name = p.getFileName().toString().replace(".json", "");
-                raw.put("runrender:" + name, Files.readString(p));
+        if (Files.isDirectory(skillsDir)) {
+            try (var stream = Files.list(skillsDir)) {
+                for (Path p : stream.filter(f -> f.toString().endsWith(".json")).sorted().toList()) {
+                    String name = p.getFileName().toString().replace(".json", "");
+                    raw.put("runrender:" + name, Files.readString(p));
+                }
             }
         }
-        assertEquals(9, raw.size());
+        assertEquals(0, raw.size(), "Expected no leftover built-in skills");
         SkillPreprocessor.CompileResult res = SkillPreprocessor.compileCatalog(raw);
-        assertTrue(res.diagnostics().isEmpty(), "Expected 0 diagnostics on 9 built-in skills, got: " + res.diagnostics());
-        assertEquals(9, res.compiledSkills().size());
+        assertTrue(res.diagnostics().isEmpty(), "Expected 0 diagnostics, got: " + res.diagnostics());
+        assertEquals(0, res.compiledSkills().size());
     }
 
     @Test

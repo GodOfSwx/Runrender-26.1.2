@@ -48,9 +48,10 @@ final class StageDetectorRunner {
 
     static void collectCandidates(
             EngineServerState st, ServerLevel level, UUID casterUuid, Entity caster,
-            SkillSpec spec, TargetConditionSpec cond, List<Entity> entities, long now, UUID lockedTargetUuid
+            SkillSpec spec, TargetConditionSpec cond, List<Entity> entities, long now, UUID lockedTargetUuid,
+            List<TargetSelector.Candidate> out
     ) {
-        st.selectorCandidatesScratch.clear();
+        out.clear();
         String reqStatus = cond.requireStatusId();
         String prioStatus = cond.prioritizeStatusId();
         for (int i = 0; i < entities.size(); i++) {
@@ -63,7 +64,7 @@ final class StageDetectorRunner {
             boolean hasReq = reqStatus.isEmpty() || st.status.markStacks(living.getUUID(), reqStatus, now) > 0;
             int prioStacks = prioStatus.isEmpty() ? 0 : st.status.markStacks(living.getUUID(), prioStatus, now);
             boolean isLocked = lockedTargetUuid != null && lockedTargetUuid.equals(living.getUUID());
-            st.selectorCandidatesScratch.add(new TargetSelector.Candidate(
+            out.add(new TargetSelector.Candidate(
                     living.getId(), b.minX, b.minY, b.minZ, b.maxX, b.maxY, b.maxZ,
                     hpRatio, hasReq, prioStacks, isLocked));
         }
@@ -112,71 +113,76 @@ final class StageDetectorRunner {
         if (nearby.isEmpty() && st.chainStageRelaysScratch.isEmpty()) return;
 
         long now = level.getGameTime();
-        collectCandidates(st, level, casterUuid, caster, spec, det.selector(), nearby, now, lockedUuid(st, casterUuid));
-        TargetSelector.LosProbe los = losProbe(level);
+        var scratch = st.acquireDetectorScratch();
+        try {
+            collectCandidates(st, level, casterUuid, caster, spec, det.selector(), nearby, now, lockedUuid(st, casterUuid), scratch.candidates);
+            TargetSelector.LosProbe los = losProbe(level);
 
-        int primarySeedIdx = -1;
-        LivingEntity primarySeedTarget = null;
-        double primarySeedDmg = 0.0;
-        if (radius <= 0.0) {
-            if (directEntityId >= 0) {
-                LivingEntity direct = findEntityById(nearby, directEntityId);
-                if (direct != null) {
-                    double targetDist = caster != null ? caster.position().distanceTo(direct.getBoundingBox().getCenter()) : 0.0;
-                    double baseDmg = EngineExprSupport.evalStageDamage(st, spec, stage, inst, chargeRatio, caster, direct, targetDist, now);
-                    double directBonus = EngineExprSupport.evalStageDirectBonus(st, spec, stage, inst, chargeRatio, caster, direct, targetDist, now);
-                    double heal = EngineExprSupport.evalStageHeal(st, spec, stage, inst, chargeRatio, caster, direct, targetDist, now);
-                    primarySeedDmg = baseDmg + directBonus;
-                    HitOutcome directOutcome = CombatResolver.resolveSkillHit(st, level, caster, casterUuid, direct, spec, source,
-                            primarySeedDmg, heal,
-                            hitPos.x, hitPos.z, aim.x, aim.z, fx.knockbackStrength(), fx.knockbackLift(), 0.0, 1.0, hitPos, inst);
-                    CombatResolver.recordKillIfDead(inst, directOutcome, direct);
-                    for (int i = 0; i < st.selectorCandidatesScratch.size(); i++) {
-                        if (st.selectorCandidatesScratch.get(i).id() == directEntityId) {
-                            primarySeedIdx = i;
-                            primarySeedTarget = direct;
-                            break;
+            int primarySeedIdx = -1;
+            LivingEntity primarySeedTarget = null;
+            double primarySeedDmg = 0.0;
+            if (radius <= 0.0) {
+                if (directEntityId >= 0) {
+                    LivingEntity direct = findEntityById(nearby, directEntityId);
+                    if (direct != null) {
+                        double targetDist = caster != null ? caster.position().distanceTo(direct.getBoundingBox().getCenter()) : 0.0;
+                        double baseDmg = EngineExprSupport.evalStageDamage(st, spec, stage, inst, chargeRatio, caster, direct, targetDist, now);
+                        double directBonus = EngineExprSupport.evalStageDirectBonus(st, spec, stage, inst, chargeRatio, caster, direct, targetDist, now);
+                        double heal = EngineExprSupport.evalStageHeal(st, spec, stage, inst, chargeRatio, caster, direct, targetDist, now);
+                        primarySeedDmg = baseDmg + directBonus;
+                        HitOutcome directOutcome = CombatResolver.resolveSkillHit(st, level, caster, casterUuid, direct, spec, source,
+                                primarySeedDmg, heal,
+                                hitPos.x, hitPos.z, aim.x, aim.z, fx.knockbackStrength(), fx.knockbackLift(), 0.0, 1.0, hitPos, inst);
+                        CombatResolver.recordKillIfDead(inst, directOutcome, direct);
+                        for (int i = 0; i < scratch.candidates.size(); i++) {
+                            if (scratch.candidates.get(i).id() == directEntityId) {
+                                primarySeedIdx = i;
+                                primarySeedTarget = direct;
+                                break;
+                            }
                         }
                     }
                 }
-            }
-        } else {
-            int count = TargetSelector.collectOrdered(hitPos.x, hitPos.y, hitPos.z, radius, det.selector(),
-                    st.selectorCandidatesScratch, los, det.maxTargets(), st.selectorIndicesScratch);
-            for (int k = 0; k < count; k++) {
-                int candIdx = st.selectorIndicesScratch[k];
-                var cand = st.selectorCandidatesScratch.get(candIdx);
-                LivingEntity target = findEntityById(nearby, cand.id());
-                if (target == null) continue;
-                double dist = Math.sqrt(target.getBoundingBox().distanceToSqr(hitPos));
-                double casterDist = caster != null ? caster.position().distanceTo(target.getBoundingBox().getCenter()) : dist;
-                double baseDmg = EngineExprSupport.evalStageDamage(st, spec, stage, inst, chargeRatio, caster, target, casterDist, now);
-                double dmg = det.radialFalloff()
-                        ? ProjectileKinematics.aoeDamageAtDistance(baseDmg, dist, radius) : baseDmg;
-                double heal = EngineExprSupport.evalStageHeal(st, spec, stage, inst, chargeRatio, caster, target, casterDist, now);
-                if (target.getId() == directEntityId) {
-                    double dBonus = EngineExprSupport.evalStageDirectBonus(st, spec, stage, inst, chargeRatio, caster, target, casterDist, now);
-                    dmg += dBonus;
-                    primarySeedIdx = candIdx;
-                    primarySeedTarget = target;
-                    primarySeedDmg = baseDmg + dBonus;
-                } else if (primarySeedIdx < 0) {
-                    primarySeedIdx = candIdx;
-                    primarySeedTarget = target;
-                    primarySeedDmg = baseDmg;
+            } else {
+                int count = TargetSelector.collectOrdered(hitPos.x, hitPos.y, hitPos.z, radius, det.selector(),
+                        scratch.candidates, los, det.maxTargets(), scratch.indices);
+                for (int k = 0; k < count; k++) {
+                    int candIdx = scratch.indices[k];
+                    var cand = scratch.candidates.get(candIdx);
+                    LivingEntity target = findEntityById(nearby, cand.id());
+                    if (target == null) continue;
+                    double dist = Math.sqrt(target.getBoundingBox().distanceToSqr(hitPos));
+                    double casterDist = caster != null ? caster.position().distanceTo(target.getBoundingBox().getCenter()) : dist;
+                    double baseDmg = EngineExprSupport.evalStageDamage(st, spec, stage, inst, chargeRatio, caster, target, casterDist, now);
+                    double dmg = det.radialFalloff()
+                            ? ProjectileKinematics.aoeDamageAtDistance(baseDmg, dist, radius) : baseDmg;
+                    double heal = EngineExprSupport.evalStageHeal(st, spec, stage, inst, chargeRatio, caster, target, casterDist, now);
+                    if (target.getId() == directEntityId) {
+                        double dBonus = EngineExprSupport.evalStageDirectBonus(st, spec, stage, inst, chargeRatio, caster, target, casterDist, now);
+                        dmg += dBonus;
+                        primarySeedIdx = candIdx;
+                        primarySeedTarget = target;
+                        primarySeedDmg = baseDmg + dBonus;
+                    } else if (primarySeedIdx < 0) {
+                        primarySeedIdx = candIdx;
+                        primarySeedTarget = target;
+                        primarySeedDmg = baseDmg;
+                    }
+                    HitOutcome out = CombatResolver.resolveSkillHit(st, level, caster, casterUuid, target, spec, source,
+                            dmg, heal,
+                            hitPos.x, hitPos.z, aim.x, aim.z, fx.knockbackStrength(), fx.knockbackLift(), dist, radius, hitPos, inst);
+                    CombatResolver.recordKillIfDead(inst, out, target);
                 }
-                HitOutcome out = CombatResolver.resolveSkillHit(st, level, caster, casterUuid, target, spec, source,
-                        dmg, heal,
-                        hitPos.x, hitPos.z, aim.x, aim.z, fx.knockbackStrength(), fx.knockbackLift(), dist, radius, hitPos, inst);
-                CombatResolver.recordKillIfDead(inst, out, target);
             }
-        }
 
-        if (det.chain().active() && primarySeedIdx >= 0) {
-            double chainBase = primarySeedTarget != null ? primarySeedDmg : fx.scaledDamage(chargeRatio) * dmgMult;
-            ChainResolver.resolveChainFromSeed(primarySeedIdx, chainBase, det.chain(), det.selector(),
-                    st.selectorCandidatesScratch, st.chainStageRelaysScratch, los, st.chainStrikesScratch);
-            applyChainStrikes(st, level, caster, casterUuid, spec, det.chain(), source, hitPos, nearby, st.chainStrikesScratch, inst);
+            if (det.chain().active() && primarySeedIdx >= 0) {
+                double chainBase = primarySeedTarget != null ? primarySeedDmg : fx.scaledDamage(chargeRatio) * dmgMult;
+                ChainResolver.resolveChainFromSeed(primarySeedIdx, chainBase, det.chain(), det.selector(),
+                        scratch.candidates, st.chainStageRelaysScratch, los, scratch.chainStrikes);
+                applyChainStrikes(st, level, caster, casterUuid, spec, det.chain(), source, hitPos, nearby, scratch.chainStrikes, inst);
+            }
+        } finally {
+            st.releaseDetectorScratch();
         }
     }
 
@@ -237,86 +243,97 @@ final class StageDetectorRunner {
         if (nearby.isEmpty() && st.chainStageRelaysScratch.isEmpty()) return;
 
         long tickNow = inst.level.getGameTime();
-        collectCandidates(st, inst.level, inst.casterUuid, caster, inst.spec, det.selector(),
-                nearby, tickNow, lockedUuid(st, inst.casterUuid));
-        TargetSelector.LosProbe los = losProbe(inst.level);
+        var scratch = st.acquireDetectorScratch();
+        try {
+            collectCandidates(st, inst.level, inst.casterUuid, caster, inst.spec, det.selector(),
+                    nearby, tickNow, lockedUuid(st, inst.casterUuid), scratch.candidates);
+            TargetSelector.LosProbe los = losProbe(inst.level);
 
-        // Continuous radial pull/push inside radius (filtered by cylinder XZ or sphere distance).
-        if (hasForce) {
-            for (int i = 0; i < nearby.size(); i++) {
-                LivingEntity target = (LivingEntity) nearby.get(i);
-                TargetSelector.Candidate cand = st.selectorCandidatesScratch.get(i);
-                if (!TargetSelector.matchesCondition(cand, det.selector())) continue;
-                Vec3 tc = target.getBoundingBox().getCenter();
-                double dist = det.shape() == DetectorSpec.Shape.CYLINDER
-                        ? Math.hypot(tc.x - inst.posX, tc.z - inst.posZ)
-                        : cand.distanceToPoint(inst.posX, inst.posY, inst.posZ);
-                if (dist > r + 1.0e-9) continue;
-                SkillArchetypeMath.pullVelocity(inst.posX, inst.posY, inst.posZ, tc.x, tc.y, tc.z,
-                        r, fx.pullStrength(), fx.liftStrength(), st.vecScratch);
-                Vec3 cur = target.getDeltaMovement();
-                target.setDeltaMovement(cur.x * 0.6 + st.vecScratch[0], cur.y * 0.55 + st.vecScratch[1], cur.z * 0.6 + st.vecScratch[2]);
-                target.hurtMarked = true;
-                target.fallDistance = 0.0F;
+            // Continuous radial pull/push inside radius (filtered by cylinder XZ or sphere distance).
+            if (hasForce) {
+                for (int i = 0; i < nearby.size(); i++) {
+                    LivingEntity target = (LivingEntity) nearby.get(i);
+                    TargetSelector.Candidate cand = scratch.candidates.get(i);
+                    if (!TargetSelector.matchesCondition(cand, det.selector())) continue;
+                    Vec3 tc = target.getBoundingBox().getCenter();
+                    double dist = det.shape() == DetectorSpec.Shape.CYLINDER
+                            ? Math.hypot(tc.x - inst.posX, tc.z - inst.posZ)
+                            : cand.distanceToPoint(inst.posX, inst.posY, inst.posZ);
+                    if (dist > r + 1.0e-9) continue;
+                    SkillArchetypeMath.pullVelocity(inst.posX, inst.posY, inst.posZ, tc.x, tc.y, tc.z,
+                            r, fx.pullStrength(), fx.liftStrength(), st.vecScratch);
+                    Vec3 cur = target.getDeltaMovement();
+                    target.setDeltaMovement(cur.x * 0.6 + st.vecScratch[0], cur.y * 0.55 + st.vecScratch[1], cur.z * 0.6 + st.vecScratch[2]);
+                    target.hurtMarked = true;
+                    target.fallDistance = 0.0F;
+                }
             }
-        }
 
-        if (!doPulse) return;
+            if (!doPulse) return;
 
-        DamageSource src = CombatResolver.bypassCooldownMagicSource(inst.level, caster);
-        if (det.chain().active()) {
-            double dmg = EngineExprSupport.evalStageDamage(st, inst.spec, stage, inst, inst.chargeRatio, caster, null, 0.0, tickNow);
-            ChainResolver.resolvePulseAndChain(inst.posX, inst.posY, inst.posZ, r, dmg, det.chain(),
-                    det.selector(), st.selectorCandidatesScratch, st.chainStageRelaysScratch, los, st.chainStrikesScratch);
-            if (!st.chainStrikesScratch.isEmpty()) {
-                playCue(inst.level, inst.posX, inst.posY, inst.posZ,
-                        fx.sounds().pulseSound(), SoundEvents.LIGHTNING_BOLT_IMPACT, 0.45f, 1.65f);
-                applyChainStrikes(st, inst.level, caster, inst.casterUuid, inst.spec, det.chain(),
-                        src, new Vec3(inst.posX, inst.posY, inst.posZ), nearby, st.chainStrikesScratch, inst);
-                if (fx.knockbackStrength() > 0.0) {
-                    for (var strike : st.chainStrikesScratch) {
-                        LivingEntity t = findEntityById(nearby, strike.targetId());
-                        if (t != null) {
-                            double dist = Math.sqrt(t.getBoundingBox().distanceToSqr(new Vec3(inst.posX, inst.posY, inst.posZ)));
-                            CombatResolver.applyKnockbackTarget(st, t, inst.posX, inst.posZ, 0, 1,
-                                    fx.knockbackStrength(), fx.knockbackLift(), dist, r);
+            DamageSource src = CombatResolver.bypassCooldownMagicSource(inst.level, caster);
+            if (det.chain().active()) {
+                double dmg = EngineExprSupport.evalStageDamage(st, inst.spec, stage, inst, inst.chargeRatio, caster, null, 0.0, tickNow);
+                ChainResolver.resolvePulseAndChain(inst.posX, inst.posY, inst.posZ, r, dmg, det.chain(),
+                        det.selector(), scratch.candidates, st.chainStageRelaysScratch, los, scratch.chainStrikes);
+                if (!scratch.chainStrikes.isEmpty()) {
+                    playCue(inst.level, inst.posX, inst.posY, inst.posZ,
+                            fx.sounds().pulseSound(), SoundEvents.LIGHTNING_BOLT_IMPACT, 0.45f, 1.65f);
+                    applyChainStrikes(st, inst.level, caster, inst.casterUuid, inst.spec, det.chain(),
+                            src, new Vec3(inst.posX, inst.posY, inst.posZ), nearby, scratch.chainStrikes, inst);
+                    if (fx.knockbackStrength() > 0.0) {
+                        for (var strike : scratch.chainStrikes) {
+                            LivingEntity t = findEntityById(nearby, strike.targetId());
+                            if (t != null) {
+                                double dist = Math.sqrt(t.getBoundingBox().distanceToSqr(new Vec3(inst.posX, inst.posY, inst.posZ)));
+                                CombatResolver.applyKnockbackTarget(st, t, inst.posX, inst.posZ, 0, 1,
+                                        fx.knockbackStrength(), fx.knockbackLift(), dist, r);
+                            }
                         }
                     }
                 }
+                return;
             }
-            return;
-        }
 
-        int count = TargetSelector.collectOrdered(inst.posX, inst.posY, inst.posZ,
-                det.shape() == DetectorSpec.Shape.CYLINDER ? searchR : r,
-                det.selector(), st.selectorCandidatesScratch, los, det.maxTargets(), st.selectorIndicesScratch);
-        if (count > 0 && !fx.sounds().pulseSound().isBlank()) {
-            playCue(inst.level, inst.posX, inst.posY, inst.posZ, fx.sounds().pulseSound(), SoundEvents.BREEZE_WHIRL, 0.5f, 1.1f);
-        }
-        for (int k = 0; k < count; k++) {
-            LivingEntity target = findEntityById(nearby, st.selectorCandidatesScratch.get(st.selectorIndicesScratch[k]).id());
-            if (target == null) continue;
-            Vec3 tc = target.getBoundingBox().getCenter();
-            double dist = det.shape() == DetectorSpec.Shape.CYLINDER
-                    ? Math.hypot(tc.x - inst.posX, tc.z - inst.posZ)
-                    : Math.sqrt(target.getBoundingBox().distanceToSqr(new Vec3(inst.posX, inst.posY, inst.posZ)));
-            if (dist > r + 1.0e-9) continue;
-            if (!CombatResolver.tryClaimHitIcd(st, target, inst, tickNow)) continue;
-            double dmg = EngineExprSupport.evalStageDamage(st, inst.spec, stage, inst, inst.chargeRatio, caster, target, dist, tickNow);
-            double heal = EngineExprSupport.evalStageHeal(st, inst.spec, stage, inst, inst.chargeRatio, caster, target, dist, tickNow);
-            if (dmg > 0.0 || heal > 0.0) {
-                HitOutcome outcome = CombatResolver.applyDamageAndOrHeal(inst.level, src, target, dmg, heal);
-                CombatResolver.applySkillHitEffects(st, inst.level, caster, inst.casterUuid, target, inst.spec, tc, outcome, inst);
-                CombatResolver.recordKillIfDead(inst, outcome, target);
-            } else if (!inst.spec.statuses().onHit().isEmpty() || !inst.spec.displacements().isEmpty()) {
-                HitOutcome touch = HitOutcome.of(true, 0.0, false);
-                CombatResolver.applySkillHitEffects(st, inst.level, caster, inst.casterUuid, target, inst.spec, tc, touch, inst);
-                inst.recordTouchTarget(target.getUUID());
+            int count = TargetSelector.collectOrdered(inst.posX, inst.posY, inst.posZ,
+                    det.shape() == DetectorSpec.Shape.CYLINDER ? searchR * 1.42 : r,
+                    det.selector(), scratch.candidates, los, det.maxTargets(), scratch.indices);
+            if (count > 0 && !fx.sounds().pulseSound().isBlank()) {
+                playCue(inst.level, inst.posX, inst.posY, inst.posZ, fx.sounds().pulseSound(), SoundEvents.BREEZE_WHIRL, 0.5f, 1.1f);
             }
-            if (fx.knockbackStrength() > 0.0) {
-                CombatResolver.applyKnockbackTarget(st, target, inst.posX, inst.posZ, 0, 1,
-                        fx.knockbackStrength(), fx.knockbackLift(), dist, r);
+            for (int k = 0; k < count; k++) {
+                LivingEntity target = findEntityById(nearby, scratch.candidates.get(scratch.indices[k]).id());
+                if (target == null) continue;
+                Vec3 tc = target.getBoundingBox().getCenter();
+                double dist = det.shape() == DetectorSpec.Shape.CYLINDER
+                        ? Math.hypot(tc.x - inst.posX, tc.z - inst.posZ)
+                        : Math.sqrt(target.getBoundingBox().distanceToSqr(new Vec3(inst.posX, inst.posY, inst.posZ)));
+                if (dist > r + 1.0e-9) continue;
+                if (!CombatResolver.tryClaimHitIcd(st, target, inst, tickNow)) continue;
+                double dmg = EngineExprSupport.evalStageDamage(st, inst.spec, stage, inst, inst.chargeRatio, caster, target, dist, tickNow);
+                double heal = EngineExprSupport.evalStageHeal(st, inst.spec, stage, inst, inst.chargeRatio, caster, target, dist, tickNow);
+                if (dmg > 0.0 || heal > 0.0) {
+                    HitOutcome outcome;
+                    st.suppressDamageOnHitDepth++;
+                    try {
+                        outcome = CombatResolver.applyDamageAndOrHeal(inst.level, src, target, dmg, heal);
+                    } finally {
+                        st.suppressDamageOnHitDepth--;
+                    }
+                    CombatResolver.applySkillHitEffects(st, inst.level, caster, inst.casterUuid, target, inst.spec, tc, outcome, inst);
+                    CombatResolver.recordKillIfDead(inst, outcome, target);
+                } else if (!inst.spec.statuses().onHit().isEmpty() || !inst.spec.displacements().isEmpty()) {
+                    HitOutcome touch = HitOutcome.of(true, 0.0, false);
+                    CombatResolver.applySkillHitEffects(st, inst.level, caster, inst.casterUuid, target, inst.spec, tc, touch, inst);
+                    inst.recordTouchTarget(target.getUUID());
+                }
+                if (fx.knockbackStrength() > 0.0) {
+                    CombatResolver.applyKnockbackTarget(st, target, inst.posX, inst.posZ, 0, 1,
+                            fx.knockbackStrength(), fx.knockbackLift(), dist, r);
+                }
             }
+        } finally {
+            st.releaseDetectorScratch();
         }
     }
 
@@ -352,7 +369,20 @@ final class StageDetectorRunner {
             if (!CombatResolver.tryClaimHitIcd(st, target, inst, level.getGameTime())) continue;
             Vec3 arcEnd = target.getBoundingBox().getCenter();
             CombatResolver.spawnElectricArcVfx(st, level, arcVfx, arcStart, arcEnd);
-            HitOutcome outcome = CombatResolver.applyHitDamage(level, src, target, shock.damage());
+            int srcEntityId = shock.isChain() && shock.sourceStageInstanceId() <= 0L
+                    ? shock.sourceTargetId()
+                    : (caster != null ? caster.getId() : -1);
+            WorldVfxCues.sendDynamicTether(level, 0L, srcEntityId, target.getId(),
+                    arcStart, arcEnd,
+                    WorldVfxCues.accentColorForSkill(spec.id()), 0xFFF2FDFF,
+                    0.065f, 0.12f, 0.42f, dev.runrender.runtime.network.EnginePayloads.TETHER_LIGHTNING);
+            HitOutcome outcome;
+            st.suppressDamageOnHitDepth++;
+            try {
+                outcome = CombatResolver.applyHitDamage(level, src, target, shock.damage());
+            } finally {
+                st.suppressDamageOnHitDepth--;
+            }
             CombatResolver.applySkillHitEffects(st, level, caster, casterUuid, target, spec, arcEnd, outcome, inst);
             CombatResolver.recordKillIfDead(inst, outcome, target);
         }
@@ -405,41 +435,52 @@ final class StageDetectorRunner {
 
         StageEffectSpec fx = inst.stage().effects();
         DetectorSpec det = inst.stage().detector();
-        collectCandidates(st, inst.level, inst.casterUuid, caster, inst.spec, det.selector(),
-                candidates, now, lockedUuid(st, inst.casterUuid));
-        collectChainStageRelays(st, inst.level, inst, caster, det.chain(), muzzle.x, muzzle.y, muzzle.z,
-                len + det.chain().maxHops() * det.chain().range() + 2.0);
-        DamageSource src = CombatResolver.skillDamageSource(inst.level, caster,
-                fx.meleeDamageSource(), fx.bypassVanillaIframes());
+        var scratch = st.acquireDetectorScratch();
+        try {
+            collectCandidates(st, inst.level, inst.casterUuid, caster, inst.spec, det.selector(),
+                    candidates, now, lockedUuid(st, inst.casterUuid), scratch.candidates);
+            collectChainStageRelays(st, inst.level, inst, caster, det.chain(), muzzle.x, muzzle.y, muzzle.z,
+                    len + det.chain().maxHops() * det.chain().range() + 2.0);
+            DamageSource src = CombatResolver.skillDamageSource(inst.level, caster,
+                    fx.meleeDamageSource(), fx.bypassVanillaIframes());
 
-        for (int i = 0; i < candidates.size(); i++) {
-            LivingEntity target = (LivingEntity) candidates.get(i);
-            TargetSelector.Candidate cand = st.selectorCandidatesScratch.get(i);
-            if (!TargetSelector.matchesCondition(cand, det.selector())) continue;
-            AABB hitbox = target.getBoundingBox().inflate(ca.hitRadius() * inst.context.radiusMultiplier());
-            if (!hitbox.contains(muzzle) && hitbox.clip(muzzle, end).isEmpty()) continue;
-            if (!CombatResolver.tryClaimHitIcd(st, target, inst, now)) continue;
+            for (int i = 0; i < candidates.size(); i++) {
+                LivingEntity target = (LivingEntity) candidates.get(i);
+                TargetSelector.Candidate cand = scratch.candidates.get(i);
+                if (!TargetSelector.matchesCondition(cand, det.selector())) continue;
+                AABB hitbox = target.getBoundingBox().inflate(ca.hitRadius() * inst.context.radiusMultiplier());
+                if (!hitbox.contains(muzzle) && hitbox.clip(muzzle, end).isEmpty()) continue;
+                if (!CombatResolver.tryClaimHitIcd(st, target, inst, now)) continue;
 
-            double targetDist = muzzle.distanceTo(target.getBoundingBox().getCenter());
-            double dmg = EngineExprSupport.evalStageDamage(
-                    st, inst.spec, inst.stage(), inst, inst.chargeRatio, caster, target, targetDist, now);
-            double heal = EngineExprSupport.evalStageHeal(
-                    st, inst.spec, inst.stage(), inst, inst.chargeRatio, caster, target, targetDist, now);
-            HitOutcome outcome = CombatResolver.applyDamageAndOrHeal(inst.level, src, target, dmg, heal);
-            CombatResolver.applySkillHitEffects(st, inst.level, caster, inst.casterUuid, target, inst.spec,
-                    target.getBoundingBox().getCenter(), outcome, inst);
-            CombatResolver.recordKillIfDead(inst, outcome, target);
-            if (fx.knockbackStrength() > 0.0 && target.isAlive() && !target.isRemoved()) {
-                Vec3 push = aim.scale(fx.knockbackStrength());
-                target.setDeltaMovement(target.getDeltaMovement().add(push.x, Math.max(0.05, push.y * 0.4), push.z));
-                target.hurtMarked = true;
+                double targetDist = muzzle.distanceTo(target.getBoundingBox().getCenter());
+                double dmg = EngineExprSupport.evalStageDamage(
+                        st, inst.spec, inst.stage(), inst, inst.chargeRatio, caster, target, targetDist, now);
+                double heal = EngineExprSupport.evalStageHeal(
+                        st, inst.spec, inst.stage(), inst, inst.chargeRatio, caster, target, targetDist, now);
+                HitOutcome outcome;
+                st.suppressDamageOnHitDepth++;
+                try {
+                    outcome = CombatResolver.applyDamageAndOrHeal(inst.level, src, target, dmg, heal);
+                } finally {
+                    st.suppressDamageOnHitDepth--;
+                }
+                CombatResolver.applySkillHitEffects(st, inst.level, caster, inst.casterUuid, target, inst.spec,
+                        target.getBoundingBox().getCenter(), outcome, inst);
+                CombatResolver.recordKillIfDead(inst, outcome, target);
+                if (fx.knockbackStrength() > 0.0 && target.isAlive() && !target.isRemoved()) {
+                    Vec3 push = aim.scale(fx.knockbackStrength());
+                    target.setDeltaMovement(target.getDeltaMovement().add(push.x, Math.max(0.05, push.y * 0.4), push.z));
+                    target.hurtMarked = true;
+                }
+                if (det.chain().active()) {
+                    ChainResolver.resolveChainFromSeed(i, dmg, det.chain(), det.selector(),
+                            scratch.candidates, st.chainStageRelaysScratch, null, scratch.chainStrikes);
+                    applyChainStrikes(st, inst.level, caster, inst.casterUuid, inst.spec, det.chain(),
+                            src, target.getBoundingBox().getCenter(), candidates, scratch.chainStrikes, inst);
+                }
             }
-            if (det.chain().active()) {
-                ChainResolver.resolveChainFromSeed(i, dmg, det.chain(), det.selector(),
-                        st.selectorCandidatesScratch, st.chainStageRelaysScratch, null, st.chainStrikesScratch);
-                applyChainStrikes(st, inst.level, caster, inst.casterUuid, inst.spec, det.chain(),
-                        src, target.getBoundingBox().getCenter(), candidates, st.chainStrikesScratch, inst);
-            }
+        } finally {
+            st.releaseDetectorScratch();
         }
     }
 
@@ -463,43 +504,48 @@ final class StageDetectorRunner {
             return;
         }
 
-        collectCandidates(st, level, casterUuid, caster, spec, det.selector(), nearby, now, lockedUuid(st, casterUuid));
-        double halfAngle = Math.max(1.0, det.halfAngleDeg());
+        var scratch = st.acquireDetectorScratch();
+        try {
+            collectCandidates(st, level, casterUuid, caster, spec, det.selector(), nearby, now, lockedUuid(st, casterUuid), scratch.candidates);
+            double halfAngle = Math.max(1.0, det.halfAngleDeg());
 
-        // Filter candidates strictly inside the cone first, then sort by condition/angle.
-        st.selectorCandidatesScratch.removeIf(c -> {
-            if (!TargetSelector.matchesCondition(c, det.selector())) return true;
-            double halfR = Math.max(c.maxX() - c.minX(), c.maxZ() - c.minZ()) * 0.5;
-            double score = SkillArchetypeMath.sweepScoreSq(
-                    centerPos.x, centerPos.y, centerPos.z, look.x, look.z,
-                    range, halfAngle, vertTol, c.centerX(), c.minY(), c.centerZ(), halfR);
-            return score < 0.0;
-        });
-        if (st.selectorCandidatesScratch.isEmpty()) {
-            return;
-        }
+            // Filter candidates strictly inside the cone first, then sort by condition/angle.
+            scratch.candidates.removeIf(c -> {
+                if (!TargetSelector.matchesCondition(c, det.selector())) return true;
+                double halfR = Math.max(c.maxX() - c.minX(), c.maxZ() - c.minZ()) * 0.5;
+                double score = SkillArchetypeMath.sweepScoreSq(
+                        centerPos.x, centerPos.y, centerPos.z, look.x, look.z,
+                        range, halfAngle, vertTol, c.centerX(), c.minY(), c.centerZ(), halfR);
+                return score < 0.0;
+            });
+            if (scratch.candidates.isEmpty()) {
+                return;
+            }
 
-        // LOS must start at eye height, not the caster's feet: a feet-level probe lands inside
-        // a ground-level target's own AABB, so clipBlocks stops on that target and every
-        // candidate is rejected. Using eyes also matches what the cone/scoring math assumes.
-        TargetSelector.LosProbe los = (x0, y0, z0, x1, y1, z1) ->
-                SkillAimQueries.hasLineOfSight(level, eyes, new Vec3(x1, y1, z1));
-        int limit = TargetSelector.collectOrdered(centerPos.x, centerPos.y, centerPos.z, range + 2.0,
-                det.selector(), st.selectorCandidatesScratch, los, det.maxTargets(), st.selectorIndicesScratch);
+            // LOS must start at eye height, not the caster's feet: a feet-level probe lands inside
+            // a ground-level target's own AABB, so clipBlocks stops on that target and every
+            // candidate is rejected. Using eyes also matches what the cone/scoring math assumes.
+            TargetSelector.LosProbe los = (x0, y0, z0, x1, y1, z1) ->
+                    SkillAimQueries.hasLineOfSight(level, eyes, new Vec3(x1, y1, z1));
+            int limit = TargetSelector.collectOrdered(centerPos.x, centerPos.y, centerPos.z, range + 2.0,
+                    det.selector(), scratch.candidates, los, det.maxTargets(), scratch.indices);
 
-        DamageSource src = CombatResolver.skillDamageSource(level, caster,
-                fx.meleeDamageSource(), fx.bypassVanillaIframes());
-        for (int i = 0; i < limit; i++) {
-            var cand = st.selectorCandidatesScratch.get(st.selectorIndicesScratch[i]);
-            LivingEntity target = findEntityById(nearby, cand.id());
-            if (target == null) continue;
-            double dist = Math.hypot(cand.centerX() - centerPos.x, cand.centerZ() - centerPos.z);
-            double dmg = EngineExprSupport.evalStageDamage(st, spec, stage, inst, chargeRatio, caster, target, dist, now);
-            double heal = EngineExprSupport.evalStageHeal(st, spec, stage, inst, chargeRatio, caster, target, dist, now);
-            HitOutcome out = CombatResolver.resolveSkillHit(st, level, caster, casterUuid, target, spec, src, dmg, heal,
-                    centerPos.x, centerPos.z, look.x, look.z,
-                    fx.knockbackStrength(), fx.knockbackLift(), dist, range, target.getBoundingBox().getCenter(), inst);
-            CombatResolver.recordKillIfDead(inst, out, target);
+            DamageSource src = CombatResolver.skillDamageSource(level, caster,
+                    fx.meleeDamageSource(), fx.bypassVanillaIframes());
+            for (int i = 0; i < limit; i++) {
+                var cand = scratch.candidates.get(scratch.indices[i]);
+                LivingEntity target = findEntityById(nearby, cand.id());
+                if (target == null) continue;
+                double dist = Math.hypot(cand.centerX() - centerPos.x, cand.centerZ() - centerPos.z);
+                double dmg = EngineExprSupport.evalStageDamage(st, spec, stage, inst, chargeRatio, caster, target, dist, now);
+                double heal = EngineExprSupport.evalStageHeal(st, spec, stage, inst, chargeRatio, caster, target, dist, now);
+                HitOutcome out = CombatResolver.resolveSkillHit(st, level, caster, casterUuid, target, spec, src, dmg, heal,
+                        centerPos.x, centerPos.z, look.x, look.z,
+                        fx.knockbackStrength(), fx.knockbackLift(), dist, range, target.getBoundingBox().getCenter(), inst);
+                CombatResolver.recordKillIfDead(inst, out, target);
+            }
+        } finally {
+            st.releaseDetectorScratch();
         }
     }
 
@@ -561,7 +607,13 @@ final class StageDetectorRunner {
                 double contactHeal = EngineExprSupport.evalStageHeal(
                         st, inst.spec, inst.stage(), inst, inst.chargeRatio, caster, target, dist, now);
                 if ((contactDmg > 0.0 || contactHeal > 0.0) && CombatResolver.tryClaimHitIcd(st, target, inst, now)) {
-                    HitOutcome outcome = CombatResolver.applyDamageAndOrHeal(inst.level, src, target, contactDmg, contactHeal);
+                    HitOutcome outcome;
+                    st.suppressDamageOnHitDepth++;
+                    try {
+                        outcome = CombatResolver.applyDamageAndOrHeal(inst.level, src, target, contactDmg, contactHeal);
+                    } finally {
+                        st.suppressDamageOnHitDepth--;
+                    }
                     CombatResolver.applySkillHitEffects(st, inst.level, caster, inst.casterUuid, target, inst.spec, tc, outcome, inst);
                     CombatResolver.recordKillIfDead(inst, outcome, target);
                 }
@@ -613,7 +665,13 @@ final class StageDetectorRunner {
         double linkedHeal = EngineExprSupport.evalStageHeal(st, inst.spec, inst.stage(), inst, inst.chargeRatio, caster, target, dist, now);
         if ((linkedDmg > 0.0 || linkedHeal > 0.0) && CombatResolver.tryClaimHitIcd(st, target, inst, now)) {
             DamageSource src = CombatResolver.bypassCooldownMagicSource(inst.level, caster);
-            HitOutcome outcome = CombatResolver.applyDamageAndOrHeal(inst.level, src, target, linkedDmg, linkedHeal);
+            HitOutcome outcome;
+            st.suppressDamageOnHitDepth++;
+            try {
+                outcome = CombatResolver.applyDamageAndOrHeal(inst.level, src, target, linkedDmg, linkedHeal);
+            } finally {
+                st.suppressDamageOnHitDepth--;
+            }
             CombatResolver.applySkillHitEffects(st, inst.level, caster, inst.casterUuid, target, inst.spec, tc, outcome, inst);
             CombatResolver.recordKillIfDead(inst, outcome, target);
         }
@@ -663,10 +721,17 @@ final class StageDetectorRunner {
                 }
                 playCue(inst.level, tc.x, tc.y, tc.z, fx.sounds().endSound(), SoundEvents.CHAIN_BREAK, 1.0f, 0.9f);
                 double dmg = EngineExprSupport.evalExprField(st, inst.spec.id(), "stage[" + stage.id() + "].burst_damage",
-                        damageExpr, inst, inst.chargeRatio, caster, target, eyes.distanceTo(tc), now);
+                        damageExpr, inst, inst.chargeRatio, caster, target, eyes.distanceTo(tc), now)
+                        * inst.context.damageMultiplier();
                 if (dmg > 0.0) {
                     DamageSource src = CombatResolver.bypassCooldownMagicSource(inst.level, caster);
-                    HitOutcome outcome = CombatResolver.applyHitDamage(inst.level, src, target, dmg);
+                    HitOutcome outcome;
+                    st.suppressDamageOnHitDepth++;
+                    try {
+                        outcome = CombatResolver.applyHitDamage(inst.level, src, target, dmg);
+                    } finally {
+                        st.suppressDamageOnHitDepth--;
+                    }
                     CombatResolver.applySkillHitEffects(st, inst.level, caster, inst.casterUuid, target, inst.spec, tc, outcome, inst);
                     CombatResolver.recordKillIfDead(inst, outcome, target);
                 }

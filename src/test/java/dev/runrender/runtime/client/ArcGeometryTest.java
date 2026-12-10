@@ -239,6 +239,91 @@ final class ArcGeometryTest {
         assertEquals(1.0, DistortionPipeline.cameraProximityAttenuation(3.0, 4.0, 0.0), 1e-9);
     }
 
+    @Test
+    void finishArcStripHandlesSharpElbowHeatCoolingAndLoadsArcTestVdfs() throws Exception {
+        var geometry = new VfxGeometry(77L);
+        geometry.begin(cameraAt(new Vec3(0, 0, -6)));
+
+        int boltBlue = 0xFF2080FF;
+        geometry.beginStrip();
+        // Sharp 90-degree elbow that previously caused bow-tie miter flips
+        geometry.stripPoint(-1.0, 0.0, 0.0, 0.10, boltBlue, 1.0f);
+        geometry.stripPoint(0.0, 0.0, 0.0, 0.10, boltBlue, 1.0f);
+        geometry.stripPoint(0.0, 1.2, 0.0, 0.10, boltBlue, 0.0f);
+
+        int emitted = geometry.finishArcStrip(true, 0.40, 4.0, 0);
+        assertTrue(emitted >= 8, "Expected per-segment 3D arc quads, got " + emitted);
+        List<VertexSample> verts = captureVertices(geometry.batch(null, true));
+        assertFalse(verts.isEmpty());
+        // Hot node (heat=1.0) produces near-white incandescent spine; cooled node (heat=0.0) stays deep blue
+        assertTrue(verts.stream().anyMatch(v -> ARGB.red(v.color) > 220 && ARGB.blue(v.color) > 240),
+                "Expected white-hot core vertices at heat=1.0");
+        assertTrue(verts.stream().anyMatch(v -> ARGB.alpha(v.color) > 100 && ARGB.red(v.color) < 60 && ARGB.blue(v.color) > 200),
+                "Expected cooled electric blue vertices at heat=0.0");
+
+        for (String name : List.of("sky_strike", "tesla_orb", "chain_burst")) {
+            String path = "/assets/runrender/vdf/arc_test/" + name + ".vdf.json";
+            try (var in = ArcGeometryTest.class.getResourceAsStream(path)) {
+                assertNotNull(in, "Missing arc test VDF resource: " + path);
+                var def = VdfJsonReader.load(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                var playback = new VfxPlayback(10L, Identifier.parse("runrender:arc_test/" + name), def,
+                        null, false, -1, false, Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+                int ticks = name.equals("sky_strike") ? 5 : 12;
+                for (int t = 0; t < ticks; t++) {
+                    assertTrue(playback.tick(null));
+                }
+                VfxGeometry extracted = playback.extract(cameraAt(new Vec3(0, 5, -10)), 0.5F);
+                assertTrue(extracted.arcQuads > 20, "Expected arc quads for " + name + ", got " + extracted.arcQuads);
+                if (name.equals("sky_strike")) {
+                    assertFalse(extracted.hasDynamicLight(), "Arc spread must not leave a static origin light pool on the floor");
+                    assertFalse(playback.hasCpuVolumeBuffersAllocated(),
+                            "Pure-arc VFX must not eagerly allocate 224 KiB CPU VolumeSlicer buffers");
+                    // Total 1.0s strike + cascading ground spread finishes cleanly under 1.2s
+                    boolean alive = true;
+                    for (int t = 0; t < 20 && alive; t++) {
+                        alive = playback.tick(null);
+                    }
+                    assertFalse(alive, "sky_strike should finish cleanly at 1.0s");
+                }
+            }
+        }
+    }
+
+    @Test
+    void syncedVfxBudgetEvictsFarthestAndDropsMoreDistantIncoming() {
+        var def = VdfJsonReader.load("""
+                {
+                  "vdf_version": 2,
+                  "id": "test:budget_arc",
+                  "phases": {
+                    "p": {
+                      "duration": 2.0,
+                      "elements": [{
+                        "id": "a",
+                        "arc": { "arcCount": 1, "segments": 4, "pulseFrequency": 0.0, "forkChance": 0.0 }
+                      }]
+                    }
+                  }
+                }
+                """);
+        var synced = new java.util.LinkedHashMap<Long, VfxPlayback>();
+        synced.put(1L, new VfxPlayback(1L, Identifier.parse("test:budget_arc"), def, null, false, -1, false,
+                new Vec3(10, 0, 0), VfxPlayback.Placement.fromYawPitch(0, 0), Map.of()));
+        synced.put(2L, new VfxPlayback(2L, Identifier.parse("test:budget_arc"), def, null, false, -1, false,
+                new Vec3(40, 0, 0), VfxPlayback.Placement.fromYawPitch(0, 0), Map.of()));
+
+        // At cap=2, incoming at distance 50 (farther than both 10 and 40) must be dropped
+        assertFalse(ClientVfxManager.tryReserveSyncedSlot(synced, 50, 0, 0, 0, 0, 0, true, 2));
+        assertEquals(2, synced.size());
+        assertTrue(synced.containsKey(1L) && synced.containsKey(2L));
+
+        // Incoming at distance 5 (closer than 40) must evict farthest (#2) and admit
+        assertTrue(ClientVfxManager.tryReserveSyncedSlot(synced, 5, 0, 0, 0, 0, 0, true, 2));
+        assertEquals(1, synced.size());
+        assertTrue(synced.containsKey(1L));
+        assertFalse(synced.containsKey(2L));
+    }
+
     private static CameraRenderState cameraAt(Vec3 pos) {
         var state = new CameraRenderState();
         state.pos = pos;

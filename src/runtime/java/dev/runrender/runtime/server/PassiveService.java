@@ -25,9 +25,16 @@ final class PassiveService {
             EngineServerState st, ServerLevel level, ServerPlayer caster,
             SkillSpec castSkill, StageContext stageCtx, long now
     ) {
+        fireOnCast(st, level, caster, castSkill, stageCtx, 0, now);
+    }
+
+    static void fireOnCast(
+            EngineServerState st, ServerLevel level, ServerPlayer caster,
+            SkillSpec castSkill, StageContext stageCtx, int comboStepIndex, long now
+    ) {
         if (caster == null) return;
         fire(st, level, PassiveSpec.Hook.ON_CAST, caster, null,
-                stageCtx, 0, caster.getEyePosition(), caster.getLookAngle(), 0.0, now);
+                stageCtx, comboStepIndex, caster.getEyePosition(), caster.getLookAngle(), 0.0, now);
     }
 
     static void fireOnHit(
@@ -160,6 +167,11 @@ final class PassiveService {
                                 st, level, selfPlayer, selfUuid, target, spec.id(),
                                 "$.rules[" + r + "].effects", stageCtx, comboStepIndex,
                                 spawnOrigin, spawnAim, overkillAmount, rule.effects(), now);
+                        EngineHudSync.sendCombatToast(selfPlayer,
+                                dev.runrender.runtime.network.EnginePayloads.TOAST_PASSIVE, spec.id(), 0.0);
+                        if (rule.icdTicks() > 0) {
+                            EngineHudSync.syncHud(st, selfPlayer, "");
+                        }
                     } finally {
                         st.triggers.end(selfUuid, gateKey);
                     }

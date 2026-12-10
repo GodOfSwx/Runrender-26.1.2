@@ -62,6 +62,12 @@ abstract class VerifyEngineBoundaryTask extends DefaultTask {
                             'org\\.lwjgl|org\\.joml|com\\.mojang)\\.'
             )
 
+    private static final Map<String, Set<String>> FORBIDDEN_LAYER_IMPORTS = [
+            'expr' : ['model', 'rules', 'definition'] as Set,
+            'model': ['rules', 'definition'] as Set,
+            'rules': ['definition'] as Set
+    ]
+
     @InputFiles
     @PathSensitive(PathSensitivity.RELATIVE)
     abstract ConfigurableFileCollection getProductionSources()
@@ -73,9 +79,21 @@ abstract class VerifyEngineBoundaryTask extends DefaultTask {
     void verify() {
         def violations = []
         productionSources.files.each { sourceFile ->
+            String pkg = null
             sourceFile.eachLine('UTF-8') { line, lineNumber ->
                 if (FORBIDDEN_PLATFORM_OR_SIBLING.matcher(line).find()) {
                     violations << "${sourceFile.name}:${lineNumber} references forbidden platform, runtime, or core package"
+                }
+                def m = (line =~ /^\s*package\s+dev\.runrender\.engine\.([a-z]+)\s*;/)
+                if (m.find()) {
+                    pkg = m.group(1)
+                }
+                if (pkg != null && FORBIDDEN_LAYER_IMPORTS.containsKey(pkg)) {
+                    def banned = FORBIDDEN_LAYER_IMPORTS[pkg]
+                    def imp = (line =~ /^\s*import\s+(?:static\s+)?dev\.runrender\.engine\.([a-z]+)\./)
+                    if (imp.find() && banned.contains(imp.group(1))) {
+                        violations << "${sourceFile.name}:${lineNumber} (engine.${pkg}) must not import layer 'engine.${imp.group(1)}'"
+                    }
                 }
             }
         }

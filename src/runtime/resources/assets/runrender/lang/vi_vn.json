@@ -25,12 +25,11 @@
   "skill.runrender.feedback.shielded": "Đã chặn sát thương!",
   "skill.runrender.feedback.stunned": "Đang bị choáng!",
   "skill.runrender.feedback.silenced": "Bị câm lặng!",
-  "skill.runrender.electric_orb": "Cầu Điện",
-  "skill.runrender.aegis_ward": "Hộ Thuẫn Phản Kích",
-  "skill.runrender.chrono_zone": "Kết Giới Thời Không",
-  "skill.runrender.bastion_wall": "Thành Lũy Hộ Thuẫn",
-  "skill.runrender.arc_tether": "Xích Lôi Quang",
-  "skill.runrender.solaris_beam": "Quang Tiễn Thái Dương",
-  "skill.runrender.void_orb_drop": "Cầu Hư Không Hút Đáp",
-  "skill.runrender.void_singularity": "Hố Đen Hư Không"
+  "hud.runrender.status.stun": "CHOÁNG",
+  "hud.runrender.status.silence": "CÂM LẶNG",
+  "hud.runrender.status.root": "TRÓI CHÂN",
+  "hud.runrender.status.locked": "KHÓA",
+  "hud.runrender.toast.wall_slam": "ĐẬP TƯỜNG!",
+  "hud.runrender.toast.overkill": "QUÁ SÁT!",
+  "hud.runrender.passives_label": "Bị động: %s"
 }

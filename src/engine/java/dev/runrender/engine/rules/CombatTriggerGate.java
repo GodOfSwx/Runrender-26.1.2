@@ -98,6 +98,15 @@ public final class CombatTriggerGate {
         return rem;
     }
 
+    public void pruneExpired(long nowTick) {
+        if (icdReadyAt.isEmpty()) return;
+        icdReadyAt.values().removeIf(readyAt -> readyAt == null || nowTick >= readyAt);
+    }
+
+    public int icdEntryCount() {
+        return icdReadyAt.size();
+    }
+
     public void clearActor(UUID actorUuid) {
         UUID scope = scopeActor(actorUuid);
         activeChain.removeIf(k -> k.actorUuid().equals(scope));

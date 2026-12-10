@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "runrender:aegis_ward_gt",
+  "display_name": "Aegis Ward GT",
+  "cooldown_ticks": 60,
+  "energy_cost": 0.0,
+  "stage": {
+    "motion": { "mode": "CASTER_ATTACHED", "range": 3.0 },
+    "detector": { "shape": "POINT_SPHERE", "radius": 3.0 },
+    "cadence": { "mode": "INSTANT_CONTACT" },
+    "effects": { "damage": 0.0 }
+  },
+  "damage_immunity": {
+    "on_incoming_hit": {
+      "health_below": 0.35,
+      "cooldown_ticks": 40,
+      "duration_ticks": 6,
+      "always_active": true,
+      "energy_per_damage": 1.5
+    }
+  },
+  "vfx": {
+    "asset": "runrender:nebula_vortex/galaxy"
+  }
+}

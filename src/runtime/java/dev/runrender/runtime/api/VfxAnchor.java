@@ -28,7 +28,15 @@ public sealed interface VfxAnchor permits VfxAnchor.World, VfxAnchor.EntityTarge
     }
 
     static VfxAnchor entityFacing(Entity entity, float yawDeg) {
-        return new EntityTarget(Objects.requireNonNull(entity, "entity"), false, 0.0, 0.0, 0.0, yawDeg);
+        return new EntityTarget(Objects.requireNonNull(entity, "entity"), false, 0.0, 0.0, 0.0, yawDeg, false, false);
+    }
+
+    static VfxAnchor entityHand(Entity entity) {
+        return entityHand(entity, false);
+    }
+
+    static VfxAnchor entityHand(Entity entity, boolean offHand) {
+        return new EntityTarget(Objects.requireNonNull(entity, "entity"), false, 0.0, 0.0, 0.0, null, true, offHand);
     }
 
     record World(ServerLevel level, double x, double y, double z, float yawDeg, float pitchDeg) implements VfxAnchor {}
@@ -39,14 +47,20 @@ public sealed interface VfxAnchor permits VfxAnchor.World, VfxAnchor.EntityTarge
             double rightOffset,
             double upOffset,
             double forwardOffset,
-            Float fixedYaw
+            Float fixedYaw,
+            boolean fromHand,
+            boolean offHand
     ) implements VfxAnchor {
+        public EntityTarget(Entity entity, boolean fromEyes, double rightOffset, double upOffset, double forwardOffset, Float fixedYaw) {
+            this(entity, fromEyes, rightOffset, upOffset, forwardOffset, fixedYaw, false, false);
+        }
+
         public EntityTarget(Entity entity, boolean fromEyes, double forwardOffset, Float fixedYaw) {
-            this(entity, fromEyes, 0.0, 0.0, forwardOffset, fixedYaw);
+            this(entity, fromEyes, 0.0, 0.0, forwardOffset, fixedYaw, false, false);
         }
 
         public EntityTarget(Entity entity, boolean fromEyes, double forwardOffset) {
-            this(entity, fromEyes, 0.0, 0.0, forwardOffset, null);
+            this(entity, fromEyes, 0.0, 0.0, forwardOffset, null, false, false);
         }
 
         public EntityTarget(Entity entity, boolean fromEyes) { this(entity, fromEyes, 0.0); }

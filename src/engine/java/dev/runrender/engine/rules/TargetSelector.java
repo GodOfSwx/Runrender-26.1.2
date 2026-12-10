@@ -130,35 +130,42 @@ public final class TargetSelector {
             int[] outIndices
     ) {
         TargetConditionSpec cond = condition == null ? TargetConditionSpec.DEFAULT : condition;
+        int limit = maxTargets > 0 ? Math.min(maxTargets, outIndices.length) : outIndices.length;
+        if (limit <= 0) return 0;
         int count = 0;
         double maxDistSq = maxRadius * maxRadius + 1.0e-9;
         int n = candidates.size();
-        for (int i = 0; i < n && count < outIndices.length; i++) {
+        for (int i = 0; i < n; i++) {
             Candidate c = candidates.get(i);
             if (!matchesCondition(c, cond)) continue;
-            if (c.distanceSqToPoint(originX, originY, originZ) > maxDistSq) continue;
+            double distSq = c.distanceSqToPoint(originX, originY, originZ);
+            if (distSq > maxDistSq) continue;
             if (cond.requireLos() && los != null
                     && !los.hasLineOfSight(originX, originY, originZ, c.centerX(), c.centerY(), c.centerZ())) {
                 continue;
             }
-            outIndices[count++] = i;
-        }
-        // Insertion sort (small candidate lists per AoE, zero allocation).
-        for (int i = 1; i < count; i++) {
-            int idx = outIndices[i];
-            Candidate key = candidates.get(idx);
-            double keyDist = key.distanceSqToPoint(originX, originY, originZ);
-            int j = i - 1;
+            int insertPos;
+            if (count < limit) {
+                insertPos = count++;
+            } else {
+                Candidate worst = candidates.get(outIndices[limit - 1]);
+                double worstDist = worst.distanceSqToPoint(originX, originY, originZ);
+                if (!isBetter(c, distSq, worst, worstDist, cond)) {
+                    continue;
+                }
+                insertPos = limit - 1;
+            }
+            int j = insertPos - 1;
             while (j >= 0) {
                 Candidate prev = candidates.get(outIndices[j]);
                 double prevDist = prev.distanceSqToPoint(originX, originY, originZ);
-                if (!isBetter(key, keyDist, prev, prevDist, cond)) break;
+                if (!isBetter(c, distSq, prev, prevDist, cond)) break;
                 outIndices[j + 1] = outIndices[j];
                 j--;
             }
-            outIndices[j + 1] = idx;
+            outIndices[j + 1] = i;
         }
-        return maxTargets > 0 ? Math.min(count, maxTargets) : count;
+        return count;
     }
 
     static boolean isBetter(Candidate a, double aDistSq, Candidate b, double bDistSq, TargetConditionSpec cond) {

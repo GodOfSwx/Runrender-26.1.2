@@ -642,19 +642,14 @@ public final class ParticleSimulator {
                 return;
             }
         }
+        int writeIdx = (trHead[slot] + count) % maxTrailPoints;
+        trX[base + writeIdx] = x;
+        trY[base + writeIdx] = y;
+        trZ[base + writeIdx] = z;
+        trAge[base + writeIdx] = 0.0f;
         if (count == cap) {
-            int head = trHead[slot];
-            trX[base + head] = x;
-            trY[base + head] = y;
-            trZ[base + head] = z;
-            trAge[base + head] = 0.0f;
-            trHead[slot] = (head + 1) % maxTrailPoints;
+            trHead[slot] = (trHead[slot] + 1) % maxTrailPoints;
         } else {
-            int writeIdx = (trHead[slot] + count) % maxTrailPoints;
-            trX[base + writeIdx] = x;
-            trY[base + writeIdx] = y;
-            trZ[base + writeIdx] = z;
-            trAge[base + writeIdx] = 0.0f;
             trCount[slot] = count + 1;
         }
     }

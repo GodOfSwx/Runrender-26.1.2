@@ -1,7 +1,5 @@
 package dev.runrender.engine.model;
 
-import dev.runrender.engine.rules.ThreeBeatEnvelope;
-
 import java.util.Objects;
 
 /**
@@ -65,10 +63,6 @@ public record CadenceSpec(
             case PERIODIC -> durationTicks;
             case THREE_BEAT -> riseTicks + holdTicks + fallTicks;
         };
-    }
-
-    public ThreeBeatEnvelope envelope() {
-        return new ThreeBeatEnvelope(riseTicks, Math.max(1, holdTicks), fallTicks, 0.25, 0.2);
     }
 
     public int defaultRecastWindowTicks() {

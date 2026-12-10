@@ -93,6 +93,45 @@ final class EngineHudSync {
                 if (p != null) syncHud(st, p, "");
             }
         }
+        // Keep multi-skill dock timers (cooldowns, passive ICDs, sustains, recasts) ticking smoothly
+        // even when energy is full and SkillChargeTracker hasn't completed a recharge yet.
+        if (now % 4L == 0L && !st.sentDocks.isEmpty()) {
+            for (var entry : st.sentDocks.entrySet()) {
+                if (!dockNeedsPeriodicTick(entry.getValue(), now)) continue;
+                ServerPlayer p = server.getPlayerList().getPlayer(entry.getKey());
+                if (p != null) syncHud(st, p, "");
+            }
+        }
+    }
+
+    private static boolean dockNeedsPeriodicTick(EnginePayloads.DockSync dock, long now) {
+        if (dock == null) return false;
+        if (dock.statusFlags() != 0) return true;
+        var slots = dock.activeSlots();
+        for (int i = 0; i < slots.size(); i++) {
+            var s = slots.get(i);
+            if (s.cooldownRemainingTicks() > 0 || s.sustaining()
+                    || (s.recastExpiresServerTick() > 0L && now <= s.recastExpiresServerTick() + 2L)
+                    || (s.comboExpiresServerTick() > 0L && now <= s.comboExpiresServerTick() + 2L)) {
+                return true;
+            }
+        }
+        var passives = dock.passives();
+        for (int i = 0; i < passives.size(); i++) {
+            if (passives.get(i).icdRemainingTicks() > 0) return true;
+        }
+        return false;
+    }
+
+    static int computeWindowOffset(int selectedZeroBased, int totalSkills, int maxVisible) {
+        if (totalSkills <= maxVisible || maxVisible <= 0) return 0;
+        int half = maxVisible / 2;
+        return Math.clamp(selectedZeroBased - half, 0, totalSkills - maxVisible);
+    }
+
+    static void sendCombatToast(ServerPlayer player, byte kind, String idOrKey, double numericValue) {
+        if (player == null || player.connection == null || idOrKey == null || idOrKey.isBlank()) return;
+        PacketDistributor.sendToPlayer(player, new EnginePayloads.CombatToast(kind, idOrKey, numericValue));
     }
 
     static void syncHud(EngineServerState st, ServerPlayer player, String feedbackKey) {
@@ -131,7 +170,7 @@ final class EngineHudSync {
         boolean lockActive = lock != null && !lock.isExpired(now);
         int lockMask = lockActive ? lock.lockMask() : 0;
         long lockExpiresTick = lockActive ? lock.expiresTick() : 0L;
-        int lockDurTicks = lockActive ? lock.durationTicks() : 0;
+        int lockDurTicks = lockActive ? (int) Math.max(0L, lock.expiresTick() - now) : 0;
 
         String feedback = feedbackKey == null ? "" : feedbackKey;
         var hud = new EnginePayloads.HudSync(
@@ -143,11 +182,96 @@ final class EngineHudSync {
         if (shouldSendHud(st, playerId, hud)) {
             PacketDistributor.sendToPlayer(player, hud);
         }
+        syncDock(st, player, order, Math.max(0, idx - 1), activeCombo, activeSustain, now);
         if (!st.sentPreviews.containsKey(playerId) || st.sentPreviews.get(playerId) != spec) {
             st.sentPreviews.put(playerId, spec);
             PacketDistributor.sendToPlayer(player, new EnginePayloads.SkillPreviewSync(
                     spec == null ? null : spec.toAimPreviewSpec()));
         }
+    }
+
+    private static void syncDock(
+            EngineServerState st,
+            ServerPlayer player,
+            List<String> order,
+            int selectedZeroBased,
+            dev.runrender.engine.rules.ComboChainTracker.ActiveCombo activeCombo,
+            dev.runrender.engine.rules.SustainTracker.ActiveSustain activeSustain,
+            long now
+    ) {
+        UUID playerId = player.getUUID();
+        int total = order.size();
+        int maxVis = EnginePayloads.MAX_DOCK_ACTIVE_SLOTS;
+        int winOffset = computeWindowOffset(selectedZeroBased, total, maxVis);
+        int count = Math.min(maxVis, Math.max(0, total - winOffset));
+
+        var slots = new java.util.ArrayList<EnginePayloads.ActiveSlotHud>(count);
+        for (int i = 0; i < count; i++) {
+            String sid = order.get(winOffset + i);
+            SkillSpec s = SkillCatalog.get(sid);
+            if (s == null) continue;
+            boolean isComboSkill = activeCombo != null && sid.equals(activeCombo.skillId());
+            int cStep = isComboSkill ? activeCombo.nextStepIndex() : 0;
+            int cTotal = s.comboChain().enabled() ? s.comboChain().steps().size() : 0;
+            long cExpires = isComboSkill ? activeCombo.windowExpiresTick() : 0L;
+            int cdTot = EngineExprSupport.evalCooldownTicks(st, s, player, cStep, now);
+            int avail = st.skillCharges.availableCharges(playerId, sid, s.maxCharges(), cdTot, now);
+            int cdRem = (int) Math.min(Integer.MAX_VALUE,
+                    st.skillCharges.rechargeRemainingTicks(playerId, sid, s.maxCharges(), cdTot, now));
+            int recastRem = st.recasts.remainingTicks(playerId, sid, now);
+            long recastExpires = recastRem > 0 ? now + recastRem : 0L;
+            double eCost = EngineExprSupport.evalEnergyCost(st, s, player, cStep, now);
+            boolean sustaining = activeSustain != null && sid.equals(activeSustain.skillId());
+            byte mode = resolveCastMode(s);
+            slots.add(new EnginePayloads.ActiveSlotHud(
+                    sid, s.displayName(), mode, eCost, cdRem, cdTot,
+                    avail, s.maxCharges(), recastExpires, cStep, cTotal, cExpires, sustaining));
+        }
+
+        GrantedPassivesSavedData.ensureLoaded(player.level().getServer(), st);
+        st.hudPassivesScratch.clear();
+        PassiveService.collectActivePassiveIds(st, playerId, st.hudPassivesScratch);
+        int pCount = Math.min(EnginePayloads.MAX_DOCK_PASSIVE_SLOTS, st.hudPassivesScratch.size());
+        var passives = new java.util.ArrayList<EnginePayloads.PassiveSlotHud>(pCount);
+        for (int i = 0; i < pCount; i++) {
+            String pid = st.hudPassivesScratch.get(i);
+            var pSpec = SkillCatalog.getPassive(pid);
+            if (pSpec == null || !pSpec.enabled()) continue;
+            int maxRem = 0;
+            int maxTot = 0;
+            var rules = pSpec.rules();
+            for (int r = 0; r < rules.size(); r++) {
+                int rIcd = rules.get(r).icdTicks();
+                if (rIcd > 0) {
+                    long rem = st.triggers.icdRemaining(playerId, "passive:" + pSpec.id() + ":" + r, now);
+                    if (rem > maxRem) {
+                        maxRem = (int) Math.min(Integer.MAX_VALUE, rem);
+                        maxTot = rIcd;
+                    }
+                }
+            }
+            passives.add(new EnginePayloads.PassiveSlotHud(pSpec.id(), pSpec.displayName(), maxRem, maxTot));
+        }
+        st.hudPassivesScratch.clear();
+
+        int statusFlags = 0;
+        if (st.status.isStunned(playerId, now)) statusFlags |= EnginePayloads.STATUS_STUN_BIT;
+        if (st.status.isSilenced(playerId, now)) statusFlags |= EnginePayloads.STATUS_SILENCE_BIT;
+        if (st.status.isRooted(playerId, now)) statusFlags |= EnginePayloads.STATUS_ROOT_BIT;
+
+        var dock = new EnginePayloads.DockSync(slots, selectedZeroBased, winOffset, total, passives, statusFlags);
+        if (!dock.equals(st.sentDocks.get(playerId))) {
+            st.sentDocks.put(playerId, dock);
+            PacketDistributor.sendToPlayer(player, dock);
+        }
+    }
+
+    private static byte resolveCastMode(SkillSpec spec) {
+        if (spec.sustain().isToggle()) return EnginePayloads.MODE_TOGGLE;
+        if (spec.sustain().isChannel()) return EnginePayloads.MODE_CHANNEL;
+        if (spec.comboChain().enabled()) return EnginePayloads.MODE_COMBO;
+        if (spec.charge().requiresHold()) return EnginePayloads.MODE_CHARGE;
+        return EnginePayloads.MODE_INSTANT;
     }
 
     static void syncCatalog(ServerPlayer player) {

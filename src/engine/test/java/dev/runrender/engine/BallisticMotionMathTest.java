@@ -113,9 +113,17 @@ final class BallisticMotionMathTest {
         assertEquals(0.0, out[1], 1.0e-6);
         assertEquals(Math.cos(Math.toRadians(30.0)), out[2], 1.0e-6);
 
-        // Exact 180-deg flip must still yield a normalized orthogonalized vector without NaN
+        // Exact 180-deg flip must respect maxTurnDeg (not snap 90 deg) and stay normalized without NaN
         BallisticMotionMath.steerDirection(0, 0, 1, 0, 0, -1, 15.0, out);
         assertTrue(Double.isFinite(out[0]) && Double.isFinite(out[1]) && Double.isFinite(out[2]));
         assertEquals(1.0, Math.hypot(Math.hypot(out[0], out[1]), out[2]), 1.0e-6);
+        assertEquals(Math.cos(Math.toRadians(15.0)), out[2], 1.0e-6);
+        assertEquals(Math.sin(Math.toRadians(15.0)), Math.hypot(out[0], out[1]), 1.0e-6);
+
+        // Zero turn limit at 180-deg flip must preserve current heading
+        BallisticMotionMath.steerDirection(0, 0, 1, 0, 0, -1, 0.0, out);
+        assertEquals(0.0, out[0], 1.0e-6);
+        assertEquals(0.0, out[1], 1.0e-6);
+        assertEquals(1.0, out[2], 1.0e-6);
     }
 }

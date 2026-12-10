@@ -1,0 +1,43 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:nebula_vortex/galaxy",
+  "params": {
+    "scale": { "default": 1.0, "min": 0.4, "max": 2.5 }
+  },
+  "phases": {
+    "galaxy": {
+      "duration": 5.5,
+      "elements": [
+        {
+          "id": "spiral_galaxy_volume",
+          "duration": 5.5,
+          "offset": [0.0, 2.4, 0.0],
+          "baseRotationDeg": [24.0, 0.0, -10.0],
+          "scale": [
+            { "param": "scale" },
+            { "param": "scale" },
+            { "param": "scale" }
+          ],
+          "volume": {
+            "shape": "GALAXY",
+            "radius": 4.8,
+            "height": 1.8,
+            "noiseScale": 1.45,
+            "density": 1.85,
+            "absorption": 0.92,
+            "emission": 1.65,
+            "swirl": 1.65,
+            "turbulence": 0.85,
+            "drift": [0.0, 0.15, 0.0],
+            "slices": 15,
+            "grid": 13,
+            "densityOverLife": [[0.0, 0.0], [0.12, 1.0], [0.88, 1.0], [1.0, 0.0]],
+            "scaleOverLife": [[0.0, 0.55], [0.15, 1.0], [0.88, 1.05], [1.0, 0.85]],
+            "coreColor": [1.0, 0.90, 0.68],
+            "smokeColor": [0.22, 0.34, 0.82]
+          }
+        }
+      ]
+    }
+  }
+}

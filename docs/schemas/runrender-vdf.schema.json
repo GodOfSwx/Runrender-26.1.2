@@ -85,9 +85,26 @@
       "type": "array",
       "minItems": 1,
       "items": {
-        "type": "array",
-        "minItems": 2,
-        "maxItems": 2
+        "oneOf": [
+          {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              { "type": "number" },
+              { "type": "array", "minItems": 3, "maxItems": 4, "items": { "type": "number" } }
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["time", "color"],
+            "properties": {
+              "time": { "type": "number" },
+              "color": { "type": "array", "minItems": 3, "maxItems": 4, "items": { "type": "number" } }
+            }
+          }
+        ]
       }
     },
     "space": { "type": "string", "enum": ["LOCAL", "WORLD"], "default": "LOCAL" },
@@ -100,7 +117,21 @@
         "at": { "$ref": "#/$defs/vec3Const" },
         "from": { "$ref": "#/$defs/vec3Const" },
         "to": { "$ref": "#/$defs/vec3Const" },
-        "segments": { "type": "array" },
+        "segments": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["p0", "p1", "p2", "p3"],
+            "properties": {
+              "p0": { "$ref": "#/$defs/vec3Const" },
+              "p1": { "$ref": "#/$defs/vec3Const" },
+              "p2": { "$ref": "#/$defs/vec3Const" },
+              "p3": { "$ref": "#/$defs/vec3Const" }
+            }
+          }
+        },
         "center": { "$ref": "#/$defs/vec3Const" },
         "axis": { "type": "string", "enum": ["X", "Y", "Z"] },
         "startRadius": { "type": "number" },
@@ -135,12 +166,12 @@
     "transitionSpec": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["on"],
+      "required": ["on", "to"],
       "properties": {
         "on": { "type": "string", "enum": ["TIME", "COMPLETE", "SIGNAL"] },
         "at": { "type": "number" },
         "signal": { "type": "string" },
-        "to": { "type": "string" },
+        "to": { "type": "string", "minLength": 1 },
         "anchor": { "type": "string" }
       }
     },
@@ -173,6 +204,7 @@
         "rotationDeg": { "$ref": "#/$defs/vectorExpr" },
         "scale": { "$ref": "#/$defs/vectorExpr" },
         "kind": { "type": "string", "enum": ["NONE", "EMITTER", "PLANE", "RADIAL", "VOLUME", "MESH", "ARC", "DISTORTION", "RIBBON", "BEAM", "BILLBOARD", "PARTICLE"] },
+        "shape": { "type": "string", "enum": ["CUBE", "PYRAMID", "SPHERE", "CONE", "CYLINDER", "TORUS", "ARC_BLADE", "RING_SHELL"] },
         "ground": {
           "oneOf": [
             { "type": "boolean" },
@@ -250,7 +282,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "shape": { "type": "string", "enum": ["SPHERE", "CYLINDER", "BOX", "PLUME", "FUNNEL"] },
+            "shape": { "type": "string", "enum": ["SPHERE", "CYLINDER", "BOX", "PLUME", "FUNNEL", "TORUS", "GALAXY", "SHOCK_SHELL", "AURA"] },
             "radius": { "type": "number", "exclusiveMinimum": 0 },
             "height": { "type": "number", "exclusiveMinimum": 0 },
             "noiseScale": { "type": "number", "exclusiveMinimum": 0 },
@@ -272,7 +304,7 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "distribution": { "type": "string", "enum": ["SPHERE", "CYLINDER", "CONE", "AXIAL", "RADIAL"] },
+            "distribution": { "type": "string", "enum": ["SPHERE", "CYLINDER", "CONE", "AXIAL", "RADIAL", "GROUND"] },
             "arcCount": { "type": "integer", "minimum": 1, "maximum": 256 },
             "segments": { "type": "integer", "minimum": 1, "maximum": 64 },
             "minRadius": { "type": "number", "minimum": 0 },
@@ -286,7 +318,12 @@
             "seed": { "type": "integer" },
             "surfaceFollow": { "type": "boolean" },
             "surfaceSpan": { "type": "number", "exclusiveMinimum": 0 },
-            "surfaceColor": { "$ref": "#/$defs/vec3Const" }
+            "surfaceColor": { "$ref": "#/$defs/vec3Const" },
+            "branchDepth": { "type": "integer", "minimum": 0, "maximum": 3 },
+            "roughness": { "type": "number", "minimum": 0.2, "maximum": 0.95 },
+            "leaderFraction": { "type": "number", "minimum": 0, "maximum": 0.6 },
+            "restrikeCount": { "type": "integer", "minimum": 0, "maximum": 4 },
+            "taper": { "type": "number", "minimum": 0, "maximum": 1 }
           }
         },
         "distortion": {
@@ -399,9 +436,21 @@
                   "properties": {
                     "shape": { "type": "string", "enum": ["CUBE", "PYRAMID", "SPHERE", "CONE", "CYLINDER", "TORUS", "ARC_BLADE", "RING_SHELL"] },
                     "resource": { "type": "string" },
+                    "facets": { "type": "integer", "minimum": 3, "maximum": 64 },
+                    "radius": { "type": "number", "minimum": 0.05, "maximum": 16 },
+                    "tubeRadius": { "type": "number", "minimum": 0.01 },
+                    "segments": { "type": "integer", "minimum": 4, "maximum": 64 },
+                    "tubeSegments": { "type": "integer", "minimum": 4, "maximum": 24 },
+                    "width": { "type": "number", "minimum": 0.01 },
+                    "thickness": { "type": "number", "minimum": 0.01, "maximum": 4 },
+                    "arcAngleDeg": { "type": "number", "minimum": 5, "maximum": 360 },
+                    "arcAngle": { "type": "number", "minimum": 5, "maximum": 360 },
+                    "taperStart": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "taperEnd": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "profileSegments": { "type": "integer", "minimum": 4, "maximum": 24 },
+                    "closedBottom": { "type": "boolean" },
                     "orientation": { "type": "string", "enum": ["EULER", "VELOCITY"] },
                     "forwardAxis": { "type": "string", "enum": ["X", "+X", "Y", "+Y", "Z", "+Z"] },
-                    "facets": { "type": "integer", "minimum": 3, "maximum": 64 },
                     "shading": { "type": "number", "minimum": 0, "maximum": 1 },
                     "rimStrength": { "type": "number", "minimum": 0, "maximum": 2 },
                     "flipV": { "type": "boolean" },

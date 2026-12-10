@@ -27,10 +27,9 @@ public final class EngineClientInput {
             new KeyMapping("key.runrender.cast_skill", InputConstants.KEY_K, ENGINE_CATEGORY);
     public static final KeyMapping CYCLE_SKILL_KEY =
             new KeyMapping("key.runrender.cycle_skill", InputConstants.KEY_G, ENGINE_CATEGORY);
-    public static final KeyMapping LOCK_TARGET_KEY =
-            new KeyMapping("key.runrender.lock_target", InputConstants.KEY_R, ENGINE_CATEGORY);
 
     private static boolean holding;
+    private static String holdingSkillId = "";
     private static int activeCorrelationId;
     private static int nextCorrelationId = 1;
 
@@ -41,7 +40,6 @@ public final class EngineClientInput {
         event.registerCategory(ENGINE_CATEGORY);
         event.register(CAST_SKILL_KEY);
         event.register(CYCLE_SKILL_KEY);
-        event.register(LOCK_TARGET_KEY);
     }
 
     @SubscribeEvent
@@ -56,7 +54,6 @@ public final class EngineClientInput {
             clearLocalHold(true);
             while (CAST_SKILL_KEY.consumeClick()) {}
             while (CYCLE_SKILL_KEY.consumeClick()) {}
-            while (LOCK_TARGET_KEY.consumeClick()) {}
             return;
         }
 
@@ -65,26 +62,34 @@ public final class EngineClientInput {
             mc.setScreen(new SkillWheelScreen(CYCLE_SKILL_KEY.isDown() || isWheelKeyPhysicallyDown(mc)));
         }
 
-        while (LOCK_TARGET_KEY.consumeClick()) {
-            TargetLockController.toggle(mc);
-        }
-
         while (CAST_SKILL_KEY.consumeClick()) {
             if (!holding) {
                 holding = true;
                 activeCorrelationId = nextCorrelationId++;
                 String skillId = EngineClientState.current().activeSkillId();
+                holdingSkillId = skillId;
                 ClientPacketDistributor.sendToServer(new EnginePayloads.SkillInput(
                         skillId, EnginePayloads.InputAction.PRESS, activeCorrelationId));
             }
         }
 
-        if (holding && !CAST_SKILL_KEY.isDown()) {
+        boolean keyDown = CAST_SKILL_KEY.isDown();
+        if (holding && !keyDown) {
             holding = false;
+            String releaseSkill = holdingSkillId.isEmpty()
+                    ? EngineClientState.current().activeSkillId()
+                    : holdingSkillId;
+            holdingSkillId = "";
             if (EngineClientState.shouldSendReleaseOnKeyUp()) {
-                String skillId = EngineClientState.current().activeSkillId();
                 ClientPacketDistributor.sendToServer(new EnginePayloads.SkillInput(
-                        skillId, EnginePayloads.InputAction.RELEASE, activeCorrelationId));
+                        releaseSkill, EnginePayloads.InputAction.RELEASE, activeCorrelationId));
+            }
+        } else if (!holding && !keyDown
+                && (EngineClientState.current().charging() || EngineClientState.current().channeling())) {
+            String activeSkill = EngineClientState.current().activeSkillId();
+            if (!activeSkill.isEmpty()) {
+                ClientPacketDistributor.sendToServer(new EnginePayloads.SkillInput(
+                        activeSkill, EnginePayloads.InputAction.RELEASE, activeCorrelationId));
             }
         }
     }
@@ -114,6 +119,7 @@ public final class EngineClientInput {
 
     static void onServerHoldEnded() {
         holding = false;
+        holdingSkillId = "";
     }
 
     static boolean isWheelKeyPhysicallyDown(Minecraft mc) {
@@ -130,9 +136,13 @@ public final class EngineClientInput {
     private static void clearLocalHold(boolean sendCancel) {
         if (!holding) return;
         holding = false;
+        String cancelSkill = holdingSkillId.isEmpty()
+                ? EngineClientState.current().activeSkillId()
+                : holdingSkillId;
+        holdingSkillId = "";
         if (sendCancel && Minecraft.getInstance().getConnection() != null) {
             ClientPacketDistributor.sendToServer(new EnginePayloads.SkillInput(
-                    EngineClientState.current().activeSkillId(),
+                    cancelSkill,
                     EnginePayloads.InputAction.CANCEL,
                     activeCorrelationId));
         }

@@ -1,0 +1,72 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:arc_test/tesla_orb",
+  "phases": {
+    "charge": {
+      "duration": 6.0,
+      "elements": [
+        {
+          "id": "radial_surface_crawlers",
+          "duration": 6.0,
+          "path": { "kind": "POINT", "space": "LOCAL", "offset": [0, 1.5, 0] },
+          "material": {
+            "color": [0.24, 0.78, 1.0, 1.0],
+            "blend": "ADDITIVE"
+          },
+          "arc": {
+            "distribution": "RADIAL",
+            "arcCount": 9,
+            "segments": 16,
+            "minRadius": 0.14,
+            "maxRadius": 2.3,
+            "width": 0.052,
+            "glowWidth": 4.4,
+            "coreRatio": 0.36,
+            "jitter": 0.26,
+            "roughness": 0.60,
+            "forkChance": 0.68,
+            "branchDepth": 2,
+            "leaderFraction": 0.22,
+            "restrikeCount": 2,
+            "taper": 0.40,
+            "pulseFrequency": 2.4,
+            "surfaceFollow": true,
+            "surfaceSpan": 1.95,
+            "surfaceColor": [0.62, 0.34, 1.0],
+            "seed": 1337
+          }
+        },
+        {
+          "id": "shell_crackles",
+          "duration": 6.0,
+          "path": { "kind": "POINT", "space": "LOCAL", "offset": [0, 1.5, 0] },
+          "material": {
+            "color": [0.58, 0.38, 1.0, 0.90],
+            "blend": "ADDITIVE"
+          },
+          "arc": {
+            "distribution": "SPHERE",
+            "arcCount": 10,
+            "segments": 14,
+            "minRadius": 2.15,
+            "maxRadius": 2.45,
+            "width": 0.036,
+            "glowWidth": 3.8,
+            "coreRatio": 0.30,
+            "jitter": 0.24,
+            "roughness": 0.62,
+            "forkChance": 0.55,
+            "branchDepth": 2,
+            "leaderFraction": 0.16,
+            "restrikeCount": 2,
+            "taper": 0.50,
+            "pulseFrequency": 3.6,
+            "surfaceFollow": true,
+            "surfaceSpan": 2.1,
+            "seed": 8841
+          }
+        }
+      ]
+    }
+  }
+}

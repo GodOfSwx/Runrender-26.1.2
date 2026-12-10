@@ -1,0 +1,25 @@
+{
+  "schema_version": 2,
+  "id": "runrender:astra_aegis",
+  "display_name": "Compass Aegis",
+  "cooldown_ticks": 64,
+  "energy_cost": 14,
+  "allow_lock_on": false,
+  "stage": {
+    "motion": {"mode": "CASTER_ATTACHED", "range": 1, "horizontal_only": true},
+    "detector": {"shape": "CONE_SWEEP", "half_angle_deg": 60},
+    "cadence": {"mode": "DELAYED_CONTACT", "delay_ticks": 0},
+    "effects": {"damage": 0, "knockback_strength": 0, "knockback_lift": 0}
+  },
+  "damage_immunity": {
+    "on_cast": {
+      "duration_ticks": 24,
+      "max_hits": 1,
+      "knockback_radius": 2.8,
+      "knockback_strength": 0.62,
+      "knockback_lift": 0.15,
+      "block_vfx_asset": "runrender:astra_aegis_counter"
+    }
+  },
+  "vfx": {"asset": "runrender:astra_aegis_guard", "tail_seconds": 0.6}
+}

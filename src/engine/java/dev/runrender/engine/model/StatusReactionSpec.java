@@ -57,8 +57,7 @@ public record StatusReactionSpec(
             }
         }
 
-        public boolean matches(String entryId, Set<String> entryTags, int stacks) {
-            if (stacks < minStacks) return false;
+        public boolean matchesIdentity(String entryId, Set<String> entryTags) {
             if (!statusId.isEmpty() && !statusId.equalsIgnoreCase(entryId)) {
                 return false;
             }
@@ -67,6 +66,10 @@ public record StatusReactionSpec(
                 return entryTags.containsAll(tags);
             }
             return true;
+        }
+
+        public boolean matches(String entryId, Set<String> entryTags, int stacks) {
+            return stacks >= minStacks && matchesIdentity(entryId, entryTags);
         }
     }
 

@@ -159,13 +159,15 @@ public final class VfxServerRuntime {
                 throw new IllegalArgumentException("Entity anchor must belong to a ServerLevel");
             }
             level = sl;
-            anchorMode = et.fromEyes() ? VfxPayloads.ANCHOR_ENTITY_EYES : VfxPayloads.ANCHOR_ENTITY;
+            anchorMode = et.fromHand()
+                    ? (et.offHand() ? VfxPayloads.ANCHOR_ENTITY_OFFHAND : VfxPayloads.ANCHOR_ENTITY_HAND)
+                    : (et.fromEyes() ? VfxPayloads.ANCHOR_ENTITY_EYES : VfxPayloads.ANCHOR_ENTITY);
             entityId = et.entity().getId();
             x = et.entity().getX();
-            y = et.fromEyes() ? et.entity().getEyeY() : et.entity().getY();
+            y = et.fromEyes() || et.fromHand() ? et.entity().getEyeY() : et.entity().getY();
             z = et.entity().getZ();
             yaw = et.entity().getYRot();
-            pitch = et.fromEyes() ? et.entity().getXRot() : 0.0f;
+            pitch = (et.fromEyes() || et.fromHand()) ? et.entity().getXRot() : 0.0f;
             if (et.fixedYaw() != null) {
                 anchorMode = VfxPayloads.ANCHOR_ENTITY_FIXED_YAW;
                 yaw = et.fixedYaw();
@@ -205,6 +207,25 @@ public final class VfxServerRuntime {
     public static synchronized void freezeWorldPosition(long id, Vec3 origin) {
         ActiveEntry entry = findEntry(id);
         if (entry == null || origin == null) return;
+        if (entry.anchorMode != VfxPayloads.ANCHOR_WORLD) {
+            Entity oldEntity = entry.level.getEntity(entry.entityId);
+            entry.anchorMode = VfxPayloads.ANCHOR_WORLD;
+            entry.entityId = -1;
+            entry.x = origin.x;
+            entry.y = origin.y;
+            entry.z = origin.z;
+            entry.anchorPose = VfxPayloads.Control.worldPosition(id, entry.level.getGameTime(), origin);
+            entry.chunkPos = ChunkPos.containing(BlockPos.containing(origin));
+            if (oldEntity != null) {
+                PacketDistributor.sendToPlayersTrackingEntityAndSelf(oldEntity, entry.anchorPose);
+            } else {
+                PacketDistributor.sendToPlayersTrackingChunk(entry.level, entry.chunkPos, entry.anchorPose);
+            }
+            return;
+        }
+        entry.x = origin.x;
+        entry.y = origin.y;
+        entry.z = origin.z;
         updateWorldPoseAndBroadcast(entry, origin);
     }
 
@@ -371,6 +392,9 @@ public final class VfxServerRuntime {
             if (entry.anchorMode != VfxPayloads.ANCHOR_WORLD) {
                 Entity target = entry.level.getEntity(entry.entityId);
                 missingEntity = target == null || !target.isAddedToLevel();
+                if (!missingEntity) {
+                    entry.chunkPos = ChunkPos.containing(target.blockPosition());
+                }
             }
             if (expired || missingEntity) {
                 broadcastToTrackers(entry, VfxPayloads.Control.stop(entry.id));
@@ -457,9 +481,9 @@ public final class VfxServerRuntime {
         final boolean loopIsolated;
         final long startGameTime;
         long expiresAtGameTime;
-        final byte anchorMode;
-        final int entityId;
-        final double x, y, z;
+        byte anchorMode;
+        int entityId;
+        double x, y, z;
         final float yaw, pitch;
         final Map<String, Double> params;
         final double rightOffset;

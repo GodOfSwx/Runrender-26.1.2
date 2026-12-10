@@ -3,7 +3,6 @@ package dev.runrender.engine.model;
 import dev.runrender.engine.expr.ExprContext;
 import dev.runrender.engine.expr.ExprEngine;
 import dev.runrender.engine.expr.ExprValue;
-import dev.runrender.engine.rules.StatusTracker;
 
 import java.util.List;
 import java.util.Locale;
@@ -109,12 +108,18 @@ public sealed interface ConditionSpec permits
         }
     }
 
+    /** Read-only status lookup abstraction implemented by {@code StatusTracker} to keep {@code model} acyclic. */
+    interface StatusLookup {
+        int statusStacks(UUID targetUuid, String primaryId, String altId, long nowTick);
+        boolean hasTagStacks(UUID targetUuid, String tag, int minStacks, long nowTick);
+    }
+
     Always TRUE = new Always(true);
     Always FALSE = new Always(false);
 
     boolean evaluate(
             ExprContext ctx,
-            StatusTracker status,
+            StatusLookup status,
             UUID selfUuid,
             UUID targetUuid,
             EnvironmentFacts env,
@@ -131,7 +136,7 @@ public sealed interface ConditionSpec permits
 
     record Always(boolean value) implements ConditionSpec {
         @Override
-        public boolean evaluate(ExprContext ctx, StatusTracker status, UUID selfUuid, UUID targetUuid,
+        public boolean evaluate(ExprContext ctx, StatusLookup status, UUID selfUuid, UUID targetUuid,
                                 EnvironmentFacts env, long nowTick) {
             return value;
         }
@@ -143,7 +148,7 @@ public sealed interface ConditionSpec permits
         }
 
         @Override
-        public boolean evaluate(ExprContext ctx, StatusTracker status, UUID selfUuid, UUID targetUuid,
+        public boolean evaluate(ExprContext ctx, StatusLookup status, UUID selfUuid, UUID targetUuid,
                                 EnvironmentFacts env, long nowTick) {
             for (int i = 0; i < children.size(); i++) {
                 if (!children.get(i).evaluate(ctx, status, selfUuid, targetUuid, env, nowTick)) {
@@ -176,7 +181,7 @@ public sealed interface ConditionSpec permits
         }
 
         @Override
-        public boolean evaluate(ExprContext ctx, StatusTracker status, UUID selfUuid, UUID targetUuid,
+        public boolean evaluate(ExprContext ctx, StatusLookup status, UUID selfUuid, UUID targetUuid,
                                 EnvironmentFacts env, long nowTick) {
             for (int i = 0; i < children.size(); i++) {
                 if (children.get(i).evaluate(ctx, status, selfUuid, targetUuid, env, nowTick)) {
@@ -209,7 +214,7 @@ public sealed interface ConditionSpec permits
         }
 
         @Override
-        public boolean evaluate(ExprContext ctx, StatusTracker status, UUID selfUuid, UUID targetUuid,
+        public boolean evaluate(ExprContext ctx, StatusLookup status, UUID selfUuid, UUID targetUuid,
                                 EnvironmentFacts env, long nowTick) {
             return !inner.evaluate(ctx, status, selfUuid, targetUuid, env, nowTick);
         }
@@ -233,7 +238,7 @@ public sealed interface ConditionSpec permits
         }
 
         @Override
-        public boolean evaluate(ExprContext ctx, StatusTracker status, UUID selfUuid, UUID targetUuid,
+        public boolean evaluate(ExprContext ctx, StatusLookup status, UUID selfUuid, UUID targetUuid,
                                 EnvironmentFacts env, long nowTick) {
             double lv = evalSide(left, ctx, status, selfUuid, targetUuid, nowTick);
             double rv = evalSide(right, ctx, status, selfUuid, targetUuid, nowTick);
@@ -241,7 +246,7 @@ public sealed interface ConditionSpec permits
         }
 
         private static double evalSide(
-                ExprValue val, ExprContext ctx, StatusTracker status, UUID selfUuid, UUID targetUuid, long nowTick
+                ExprValue val, ExprContext ctx, StatusLookup status, UUID selfUuid, UUID targetUuid, long nowTick
         ) {
             ExprEngine.Compiled compiled = val.compiled();
             if (compiled == null || ctx == null) {
@@ -295,7 +300,7 @@ public sealed interface ConditionSpec permits
         }
 
         @Override
-        public boolean evaluate(ExprContext ctx, StatusTracker status, UUID selfUuid, UUID targetUuid,
+        public boolean evaluate(ExprContext ctx, StatusLookup status, UUID selfUuid, UUID targetUuid,
                                 EnvironmentFacts env, long nowTick) {
             if (status == null) return false;
             UUID actor = role == Role.TARGET ? targetUuid : selfUuid;
@@ -321,7 +326,7 @@ public sealed interface ConditionSpec permits
         }
 
         @Override
-        public boolean evaluate(ExprContext ctx, StatusTracker status, UUID selfUuid, UUID targetUuid,
+        public boolean evaluate(ExprContext ctx, StatusLookup status, UUID selfUuid, UUID targetUuid,
                                 EnvironmentFacts env, long nowTick) {
             if (status == null) return false;
             UUID actor = role == Role.TARGET ? targetUuid : selfUuid;
@@ -341,7 +346,7 @@ public sealed interface ConditionSpec permits
         }
 
         @Override
-        public boolean evaluate(ExprContext ctx, StatusTracker status, UUID selfUuid, UUID targetUuid,
+        public boolean evaluate(ExprContext ctx, StatusLookup status, UUID selfUuid, UUID targetUuid,
                                 EnvironmentFacts env, long nowTick) {
             if (env == null) return !expected;
             return env.flag(flag, role) == expected;

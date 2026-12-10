@@ -210,9 +210,12 @@ final class DisplacementService {
     static void stepForcedMotions(MinecraftServer server, EngineServerState st, long now) {
         if (st.forcedMotions.isEmpty()) return;
         st.forcedMotionPruneScratch.clear();
+        st.forcedMotionStepScratch.clear();
+        st.forcedMotionStepScratch.addAll(st.forcedMotions.values());
 
-        for (var mapEntry : st.forcedMotions.entrySet()) {
-            ForcedMotionEntry entry = mapEntry.getValue();
+        for (int i = 0; i < st.forcedMotionStepScratch.size(); i++) {
+            ForcedMotionEntry entry = st.forcedMotionStepScratch.get(i);
+            if (st.forcedMotions.get(entry.actorUuid) != entry) continue;
             LivingEntity actor = resolveLiving(entry);
             if (actor == null || !actor.isAlive() || actor.isRemoved() || actor.level() != entry.level || now >= entry.expiresTick) {
                 st.forcedMotionPruneScratch.add(entry.actorUuid);
@@ -227,22 +230,29 @@ final class DisplacementService {
 
             Vec3 dm = actor.getDeltaMovement();
             double dmHoriz = Math.hypot(dm.x, dm.z);
-            double stepHoriz = Math.hypot(actor.getX() - entry.lastX, actor.getZ() - entry.lastZ);
+            double stepDx = actor.getX() - entry.lastX;
+            double stepDz = actor.getZ() - entry.lastZ;
+            double stepHoriz = Math.hypot(stepDx, stepDz);
             double curSpeed = Math.max(dmHoriz, stepHoriz);
 
             boolean enemyWallHit = intersectsEnemyWall(st, entry, actor, now);
             boolean blockHit = actor.horizontalCollision;
-            if (!blockHit && !enemyWallHit && actor instanceof ServerPlayer sp
-                    && sp.getClass().getSimpleName().contains("Fake") && dmHoriz > 1.0e-4) {
-                blockHit = probeFakePlayerWallAhead(entry.level, actor, dm, entry.slam.minHorizontalSpeed());
+            if (!blockHit && !enemyWallHit && actor instanceof ServerPlayer sp) {
+                if (sp.getClass().getSimpleName().contains("Fake") && dmHoriz > 1.0e-4) {
+                    blockHit = probeFakePlayerWallAhead(entry.level, actor, dm, entry.slam.minHorizontalSpeed());
+                } else if (entry.lastHorizSpeed >= entry.slam.minHorizontalSpeed()
+                        && stepHoriz < entry.lastHorizSpeed * 0.35
+                        && dmHoriz > 1.0e-4) {
+                    blockHit = probeFakePlayerWallAhead(entry.level, actor, dm, entry.slam.minHorizontalSpeed());
+                }
             }
 
             boolean collided = blockHit || enemyWallHit;
             double impactSpeed = collided ? Math.max(entry.lastHorizSpeed, curSpeed) : curSpeed;
 
             if (DisplacementMath.shouldTriggerWallSlam(impactSpeed, collided, entry.slam)) {
+                st.forcedMotions.remove(entry.actorUuid, entry);
                 triggerWallSlam(st, entry, actor, now);
-                st.forcedMotionPruneScratch.add(entry.actorUuid);
                 continue;
             }
 
@@ -258,8 +268,13 @@ final class DisplacementService {
         }
 
         for (int i = 0; i < st.forcedMotionPruneScratch.size(); i++) {
-            st.forcedMotions.remove(st.forcedMotionPruneScratch.get(i));
+            UUID pruneId = st.forcedMotionPruneScratch.get(i);
+            ForcedMotionEntry cur = st.forcedMotions.get(pruneId);
+            if (cur != null && st.forcedMotionStepScratch.contains(cur)) {
+                st.forcedMotions.remove(pruneId, cur);
+            }
         }
+        st.forcedMotionStepScratch.clear();
     }
 
     private static boolean probeFakePlayerWallAhead(ServerLevel level, LivingEntity actor, Vec3 dm, double minSpeed) {
@@ -299,9 +314,22 @@ final class DisplacementService {
         }
         try {
             Entity caster = CombatResolver.resolveCasterEntity(entry.level, entry.casterUuid, entry.casterRef);
+            if (caster instanceof ServerPlayer casterPlayer) {
+                EngineHudSync.sendCombatToast(casterPlayer,
+                        dev.runrender.runtime.network.EnginePayloads.TOAST_WALL_SLAM,
+                        "hud.runrender.toast.wall_slam", entry.slam.damage());
+            }
             Vec3 hitPos = actor.getBoundingBox().getCenter();
             StageDetectorRunner.playCue(entry.level, hitPos.x, hitPos.y, hitPos.z,
                     "", SoundEvents.GENERIC_BIG_FALL, 1.0f, 0.85f);
+            double dxWall = entry.lastX - actor.getX();
+            double dzWall = entry.lastZ - actor.getZ();
+            double vLen = Math.hypot(dxWall, dzWall);
+            float slamNx = vLen > 1e-4 ? (float) (dxWall / vLen) : 0.0f;
+            float slamNz = vLen > 1e-4 ? (float) (dzWall / vLen) : 0.0f;
+            WorldVfxCues.sendTerrainImpact(entry.level, hitPos.x, hitPos.y, hitPos.z,
+                    1.85f, 16, dev.runrender.runtime.network.EnginePayloads.DECAL_CRATER,
+                    0xFFFFA84D, 2.4f, slamNx, 0.45f, slamNz);
             Identifier slamVfx = EngineHudSync.resolveAssetId(st, LOGGER, entry.slam.vfxAsset());
             if (slamVfx != null) {
                 VfxServerRuntime.start(slamVfx, VfxAnchor.world(entry.level, hitPos.x, hitPos.y, hitPos.z, 0.0f, 0.0f),
@@ -309,13 +337,21 @@ final class DisplacementService {
             }
             if (entry.slam.damage() > 0.0) {
                 double dmg = entry.slam.damage() * entry.context.damageMultiplier();
-                DamageSource src = caster != null
-                        ? entry.level.damageSources().indirectMagic(caster, caster)
-                        : entry.level.damageSources().magic();
-                HitOutcome out = CombatResolver.applyHitDamage(entry.level, src, actor, dmg);
-                if (out.killed() && entry.skillSpec != null) {
-                    CombatResolver.applySkillHitEffects(st, entry.level, caster, entry.casterUuid, actor,
-                            entry.skillSpec, hitPos, out);
+                DamageSource src = CombatResolver.bypassCooldownMagicSource(entry.level, caster);
+                HitOutcome out;
+                if (entry.skillSpec != null) {
+                    st.suppressDamageOnHitDepth++;
+                    try {
+                        out = CombatResolver.applyHitDamage(entry.level, src, actor, dmg);
+                    } finally {
+                        st.suppressDamageOnHitDepth--;
+                    }
+                    if (out.touched()) {
+                        CombatResolver.applySkillHitEffects(st, entry.level, caster, entry.casterUuid, actor,
+                                entry.skillSpec, hitPos, out);
+                    }
+                } else {
+                    out = CombatResolver.applyHitDamage(entry.level, src, actor, dmg);
                 }
             }
             if (actor.isAlive() && !actor.isRemoved()) {

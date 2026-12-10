@@ -160,18 +160,33 @@ public final class VfxGeometry {
     private float[] stripNormals = new float[16 * 3];
     private double[] stripDist = new double[16];
     private int[] stripColors = new int[16];
+    private float[] stripHeat = new float[16];
     private float stripTileLength;
     private int stripSize;
     private int totalVertices;
     private int batchVertices;
     private int droppedVertices;
+    private double cameraSortDistSq;
+    private boolean hasDynamicLight;
+    private double dynLightX, dynLightY, dynLightZ;
+    private float dynLightRadius;
+    private int dynLightArgb;
 
     private GpuMeshDraw[] gpuMeshDraws = new GpuMeshDraw[4];
     private int gpuMeshDrawCount;
+    int gpuMeshQuads;
     private int gpuTexturedQuads;
 
     private DistortionDraw[] distortionDraws = new DistortionDraw[4];
     private int distortionDrawCount;
+
+    private static final int MAX_SOFT_VOLUME_QUADS_PER_EFFECT = 2048;
+    private float[] softVolumePos = new float[64 * 12];
+    private int[] softVolumeCol = new int[64 * 4];
+    private int softVolumeQuadCount;
+
+    private RaymarchVolumeDraw[] raymarchVolumeDraws = new RaymarchVolumeDraw[4];
+    private int raymarchVolumeCount;
 
     {
         for (int i = 0; i < gpuMeshDraws.length; i++) {
@@ -179,6 +194,9 @@ public final class VfxGeometry {
         }
         for (int i = 0; i < distortionDraws.length; i++) {
             distortionDraws[i] = new DistortionDraw();
+        }
+        for (int i = 0; i < raymarchVolumeDraws.length; i++) {
+            raymarchVolumeDraws[i] = new RaymarchVolumeDraw();
         }
     }
 
@@ -194,6 +212,13 @@ public final class VfxGeometry {
         if (texture == null) {
             return additive ? untexturedAdditive : untexturedAlpha;
         }
+        if (additive) {
+            QuadBatch existing = meshTexturedAdditiveBatches.get(texture);
+            if (existing != null) return existing;
+            QuadBatch created = createTexturedAdditiveBatch(texture);
+            meshTexturedAdditiveBatches.put(texture, created);
+            return created;
+        }
         QuadBatch existing = batches.get(texture);
         if (existing != null) return existing;
         QuadBatch created = new QuadBatch(this, texture);
@@ -206,6 +231,17 @@ public final class VfxGeometry {
     }
 
     QuadBatch meshBatch(Identifier texture, boolean additive) {
+        return meshBatch(texture, additive, false);
+    }
+
+    /**
+     * Routes opaque meshes to depth-writing solid batches and semi-transparent non-additive meshes
+     * to depth-read-only translucent vanilla batches so nested crystal/glass layers composite cleanly.
+     */
+    QuadBatch meshBatch(Identifier texture, boolean additive, boolean translucent) {
+        if (translucent && !additive) {
+            return batch(texture, false);
+        }
         if (texture != null) {
             Map<Identifier, QuadBatch> map = additive ? meshTexturedAdditiveBatches : meshTexturedSolidBatches;
             QuadBatch existing = map.get(texture);
@@ -217,20 +253,30 @@ public final class VfxGeometry {
         return additive ? untexturedAdditive : untexturedMeshSolid;
     }
 
+    private static final int MAX_GPU_MESH_DRAWS_PER_EFFECT = 512;
+    private static final Map<Identifier, RenderType> TEXTURED_SOLID_RENDER_TYPES = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<Identifier, RenderType> TEXTURED_ADDITIVE_RENDER_TYPES = new java.util.concurrent.ConcurrentHashMap<>();
+
     private QuadBatch createTexturedSolidBatch(Identifier texture) {
-        RenderSetup setup = RenderSetup.builder(MESH_TEXTURED_SOLID_PIPELINE)
-                .withTexture("Sampler0", texture)
-                .useOverlay()
-                .createRenderSetup();
-        return new QuadBatch(this, RenderType.create("runrender_mesh_textured_solid", setup), true);
+        RenderType renderType = TEXTURED_SOLID_RENDER_TYPES.computeIfAbsent(texture, tex -> {
+            RenderSetup setup = RenderSetup.builder(MESH_TEXTURED_SOLID_PIPELINE)
+                    .withTexture("Sampler0", tex)
+                    .useOverlay()
+                    .createRenderSetup();
+            return RenderType.create("runrender_mesh_textured_solid", setup);
+        });
+        return new QuadBatch(this, renderType, true);
     }
 
     private QuadBatch createTexturedAdditiveBatch(Identifier texture) {
-        RenderSetup setup = RenderSetup.builder(MESH_TEXTURED_ADDITIVE_PIPELINE)
-                .withTexture("Sampler0", texture)
-                .useOverlay()
-                .createRenderSetup();
-        return new QuadBatch(this, RenderType.create("runrender_mesh_textured_additive", setup), true);
+        RenderType renderType = TEXTURED_ADDITIVE_RENDER_TYPES.computeIfAbsent(texture, tex -> {
+            RenderSetup setup = RenderSetup.builder(MESH_TEXTURED_ADDITIVE_PIPELINE)
+                    .withTexture("Sampler0", tex)
+                    .useOverlay()
+                    .createRenderSetup();
+            return RenderType.create("runrender_mesh_textured_additive", setup);
+        });
+        return new QuadBatch(this, renderType, true);
     }
 
     private QuadBatch[] drawBatches() {
@@ -264,8 +310,37 @@ public final class VfxGeometry {
         batchVertices = 0;
         droppedVertices = 0;
         gpuMeshDrawCount = 0;
+        gpuMeshQuads = 0;
         gpuTexturedQuads = 0;
         distortionDrawCount = 0;
+        softVolumeQuadCount = 0;
+        raymarchVolumeCount = 0;
+        cameraSortDistSq = 0.0;
+        hasDynamicLight = false;
+    }
+
+    void setDynamicLight(double x, double y, double z, float radius, int argb) {
+        this.hasDynamicLight = true;
+        this.dynLightX = x;
+        this.dynLightY = y;
+        this.dynLightZ = z;
+        this.dynLightRadius = radius;
+        this.dynLightArgb = argb;
+    }
+
+    boolean hasDynamicLight() { return hasDynamicLight; }
+    double dynLightX() { return dynLightX; }
+    double dynLightY() { return dynLightY; }
+    double dynLightZ() { return dynLightZ; }
+    float dynLightRadius() { return dynLightRadius; }
+    int dynLightArgb() { return dynLightArgb; }
+
+    void setCameraSortDistanceSq(double distSq) {
+        this.cameraSortDistSq = distSq;
+    }
+
+    double cameraSortDistanceSq() {
+        return cameraSortDistSq;
     }
 
     public int count() {
@@ -281,7 +356,8 @@ public final class VfxGeometry {
     }
 
     public boolean hasGeometry() {
-        return totalVertices > 0 || batchVertices > 0 || gpuMeshDrawCount > 0 || distortionDrawCount > 0;
+        return totalVertices > 0 || batchVertices > 0 || gpuMeshDrawCount > 0
+                || distortionDrawCount > 0 || softVolumeQuadCount > 0 || raymarchVolumeCount > 0;
     }
 
     public int texturedQuads() {
@@ -327,6 +403,88 @@ public final class VfxGeometry {
             appendQuad(batch, x, y, z, rx, ry, rz, ux, uy, uz, 0, color);
         }
         planeQuads++;
+    }
+
+    /** Appends an arbitrary world-space textured/colored quad (camera-relative, zero allocation). */
+    void texturedQuad(QuadBatch batch,
+                      double x0, double y0, double z0, float u0, float v0, int c0,
+                      double x1, double y1, double z1, float u1, float v1, int c1,
+                      double x2, double y2, double z2, float u2, float v2, int c2,
+                      double x3, double y3, double z3, float u3, float v3, int c3) {
+        double cx = camera.x, cy = camera.y, cz = camera.z;
+        batch.vertex(x0 - cx, y0 - cy, z0 - cz, c0, u0, v0);
+        batch.vertex(x1 - cx, y1 - cy, z1 - cz, c1, u1, v1);
+        batch.vertex(x2 - cx, y2 - cy, z2 - cz, c2, u2, v2);
+        batch.vertex(x3 - cx, y3 - cy, z3 - cz, c3, u3, v3);
+        planeQuads++;
+    }
+
+    /**
+     * Appends an oriented 6-face 3D cuboid using right-handed unit basis (R, U, F) and directional face shading.
+     * Outward faces follow CCW winding so back-face culling works properly on solid textured pipelines.
+     */
+    void texturedBox3D(QuadBatch batch,
+                       double cx, double cy, double cz,
+                       double hx, double hy, double hz,
+                       double rx, double ry, double rz,
+                       double ux, double uy, double uz,
+                       double fx, double fy, double fz,
+                       float u0, float v0, float u1, float v1,
+                       int baseArgb) {
+        if (hx <= 1e-5 || hy <= 1e-5 || hz <= 1e-5 || ARGB.alpha(baseArgb) == 0) return;
+        double lx = cx - camera.x, ly = cy - camera.y, lz = cz - camera.z;
+        double rxH = rx * hx, ryH = ry * hx, rzH = rz * hx;
+        double uxH = ux * hy, uyH = uy * hy, uzH = uz * hy;
+        double fxH = fx * hz, fyH = fy * hz, fzH = fz * hz;
+
+        // 8 corners: bits (r:+1, u:+2, f:+4)
+        double x000 = lx - rxH - uxH - fxH, y000 = ly - ryH - uyH - fyH, z000 = lz - rzH - uzH - fzH;
+        double x100 = lx + rxH - uxH - fxH, y100 = ly + ryH - uyH - fyH, z100 = lz + rzH - uzH - fzH;
+        double x010 = lx - rxH + uxH - fxH, y010 = ly - ryH + uyH - fyH, z010 = lz - rzH + uzH - fzH;
+        double x110 = lx + rxH + uxH - fxH, y110 = ly + ryH + uyH - fyH, z110 = lz + rzH + uzH - fzH;
+        double x001 = lx - rxH - uxH + fxH, y001 = ly - ryH - uyH + fyH, z001 = lz - rzH - uzH + fzH;
+        double x101 = lx + rxH - uxH + fxH, y101 = ly + ryH - uyH + fyH, z101 = lz + rzH - uzH + fzH;
+        double x011 = lx - rxH + uxH + fxH, y011 = ly - ryH + uyH + fyH, z011 = lz - rzH + uzH + fzH;
+        double x111 = lx + rxH + uxH + fxH, y111 = ly + ryH + uyH + fyH, z111 = lz + rzH + uzH + fzH;
+
+        int cTop = shadeTubeVertex(baseArgb, 0.78 + 0.22 * Math.max(0.0, uy));
+        int cBot = shadeTubeVertex(baseArgb, 0.56 + 0.22 * Math.max(0.0, -uy));
+        int cPosF = shadeTubeVertex(baseArgb, 0.72 + 0.22 * Math.max(0.0, fy));
+        int cNegF = shadeTubeVertex(baseArgb, 0.72 + 0.22 * Math.max(0.0, -fy));
+        int cPosR = shadeTubeVertex(baseArgb, 0.80 + 0.18 * Math.max(0.0, ry));
+        int cNegR = shadeTubeVertex(baseArgb, 0.80 + 0.18 * Math.max(0.0, -ry));
+
+        // +F
+        batch.vertex(x001, y001, z001, cPosF, u0, v1);
+        batch.vertex(x101, y101, z101, cPosF, u1, v1);
+        batch.vertex(x111, y111, z111, cPosF, u1, v0);
+        batch.vertex(x011, y011, z011, cPosF, u0, v0);
+        // -F
+        batch.vertex(x100, y100, z100, cNegF, u0, v1);
+        batch.vertex(x000, y000, z000, cNegF, u1, v1);
+        batch.vertex(x010, y010, z010, cNegF, u1, v0);
+        batch.vertex(x110, y110, z110, cNegF, u0, v0);
+        // +U (top)
+        batch.vertex(x011, y011, z011, cTop, u0, v1);
+        batch.vertex(x111, y111, z111, cTop, u1, v1);
+        batch.vertex(x110, y110, z110, cTop, u1, v0);
+        batch.vertex(x010, y010, z010, cTop, u0, v0);
+        // -U (bottom)
+        batch.vertex(x000, y000, z000, cBot, u0, v1);
+        batch.vertex(x100, y100, z100, cBot, u1, v1);
+        batch.vertex(x101, y101, z101, cBot, u1, v0);
+        batch.vertex(x001, y001, z001, cBot, u0, v0);
+        // +R
+        batch.vertex(x101, y101, z101, cPosR, u0, v1);
+        batch.vertex(x100, y100, z100, cPosR, u1, v1);
+        batch.vertex(x110, y110, z110, cPosR, u1, v0);
+        batch.vertex(x111, y111, z111, cPosR, u0, v0);
+        // -R
+        batch.vertex(x000, y000, z000, cNegR, u0, v1);
+        batch.vertex(x001, y001, z001, cNegR, u1, v1);
+        batch.vertex(x011, y011, z011, cNegR, u1, v0);
+        batch.vertex(x010, y010, z010, cNegR, u0, v0);
+        meshQuads += 6;
     }
 
     private void appendQuad(QuadBatch batch, double x, double y, double z,
@@ -435,6 +593,105 @@ public final class VfxGeometry {
         volumeQuads++;
     }
 
+    /** Queues a camera-relative smoke quad for the depth-aware {@link SoftVolumePipeline} pass. */
+    void softVolumeQuad(float x0, float y0, float z0, int c0,
+                        float x1, float y1, float z1, int c1,
+                        float x2, float y2, float z2, int c2,
+                        float x3, float y3, float z3, int c3) {
+        if (softVolumeQuadCount >= MAX_SOFT_VOLUME_QUADS_PER_EFFECT) {
+            droppedVertices += 4;
+            return;
+        }
+        int neededPos = (softVolumeQuadCount + 1) * 12;
+        if (neededPos > softVolumePos.length) {
+            int newCap = Math.min(MAX_SOFT_VOLUME_QUADS_PER_EFFECT, Math.max(softVolumeQuadCount * 2, 64));
+            softVolumePos = Arrays.copyOf(softVolumePos, newCap * 12);
+            softVolumeCol = Arrays.copyOf(softVolumeCol, newCap * 4);
+        }
+        double cx = camera.x, cy = camera.y, cz = camera.z;
+        int p = softVolumeQuadCount * 12;
+        softVolumePos[p]      = (float) (x0 - cx);
+        softVolumePos[p + 1]  = (float) (y0 - cy);
+        softVolumePos[p + 2]  = (float) (z0 - cz);
+        softVolumePos[p + 3]  = (float) (x1 - cx);
+        softVolumePos[p + 4]  = (float) (y1 - cy);
+        softVolumePos[p + 5]  = (float) (z1 - cz);
+        softVolumePos[p + 6]  = (float) (x2 - cx);
+        softVolumePos[p + 7]  = (float) (y2 - cy);
+        softVolumePos[p + 8]  = (float) (z2 - cz);
+        softVolumePos[p + 9]  = (float) (x3 - cx);
+        softVolumePos[p + 10] = (float) (y3 - cy);
+        softVolumePos[p + 11] = (float) (z3 - cz);
+        int c = softVolumeQuadCount * 4;
+        softVolumeCol[c]     = c0;
+        softVolumeCol[c + 1] = c1;
+        softVolumeCol[c + 2] = c2;
+        softVolumeCol[c + 3] = c3;
+        softVolumeQuadCount++;
+        volumeQuads++;
+        totalVertices += 4;
+    }
+
+    int softVolumeQuadCount() {
+        return softVolumeQuadCount;
+    }
+
+    float[] softVolumePositions() {
+        return softVolumePos;
+    }
+
+    int[] softVolumeColors() {
+        return softVolumeCol;
+    }
+
+    void raymarchVolume(
+            dev.runrender.model.VisualSpec.VolumeSmoke spec,
+            double x, double y, double z,
+            double sx, double sy, double sz,
+            double[] basis, int offset,
+            double lifeProgress, double timeSec
+    ) {
+        if (spec == null) return;
+        if (raymarchVolumeCount == raymarchVolumeDraws.length) {
+            int oldLen = raymarchVolumeDraws.length;
+            raymarchVolumeDraws = Arrays.copyOf(raymarchVolumeDraws, oldLen * 2);
+            for (int i = oldLen; i < raymarchVolumeDraws.length; i++) {
+                raymarchVolumeDraws[i] = new RaymarchVolumeDraw();
+            }
+        }
+        RaymarchVolumeDraw d = raymarchVolumeDraws[raymarchVolumeCount++];
+        d.spec = spec;
+        d.relX = (float) (x - camera.x);
+        d.relY = (float) (y - camera.y);
+        d.relZ = (float) (z - camera.z);
+        d.sx = sx;
+        d.sy = sy;
+        d.sz = sz;
+        for (int k = 0; k < 9; k++) {
+            d.basis[k] = (float) basis[offset + k];
+        }
+        d.lifeProgress = lifeProgress;
+        d.timeSec = timeSec;
+        volumeQuads += 12;
+    }
+
+    int raymarchVolumeCount() {
+        return raymarchVolumeCount;
+    }
+
+    RaymarchVolumeDraw raymarchVolumeDraw(int index) {
+        return raymarchVolumeDraws[index];
+    }
+
+    static final class RaymarchVolumeDraw {
+        dev.runrender.model.VisualSpec.VolumeSmoke spec;
+        float relX, relY, relZ;
+        double sx, sy, sz;
+        final float[] basis = new float[9];
+        double lifeProgress;
+        double timeSec;
+    }
+
     void beginStrip() {
         beginStrip(0.0f);
     }
@@ -445,14 +702,23 @@ public final class VfxGeometry {
     }
 
     void stripPoint(double x, double y, double z, double width, int color) {
-        stripPoint(x, y, z, width, color, 0.0f, 1.0f, 0.0f, 0.0);
+        stripPoint(x, y, z, width, color, 0.0f, 1.0f, 0.0f, 0.0, 0.85f);
+    }
+
+    void stripPoint(double x, double y, double z, double width, int color, float heat) {
+        stripPoint(x, y, z, width, color, 0.0f, 1.0f, 0.0f, 0.0, heat);
     }
 
     void stripPoint(double x, double y, double z, double width, int color, float nx, float ny, float nz) {
-        stripPoint(x, y, z, width, color, nx, ny, nz, 0.0);
+        stripPoint(x, y, z, width, color, nx, ny, nz, 0.0, 0.85f);
     }
 
     void stripPoint(double x, double y, double z, double width, int color, float nx, float ny, float nz, double arcDist) {
+        stripPoint(x, y, z, width, color, nx, ny, nz, arcDist, 0.85f);
+    }
+
+    private void stripPoint(double x, double y, double z, double width, int color,
+                            float nx, float ny, float nz, double arcDist, float heat) {
         x -= camera.x;
         y -= camera.y;
         z -= camera.z;
@@ -463,6 +729,7 @@ public final class VfxGeometry {
         }
         if (stripSize == stripColors.length) {
             stripColors = Arrays.copyOf(stripColors, stripColors.length * 2);
+            stripHeat = Arrays.copyOf(stripHeat, stripColors.length);
             strip = Arrays.copyOf(strip, stripColors.length * 7);
             stripNormals = Arrays.copyOf(stripNormals, stripColors.length * 3);
             stripDist = Arrays.copyOf(stripDist, stripColors.length);
@@ -472,6 +739,7 @@ public final class VfxGeometry {
         stripNormals[ni + 1] = ny;
         stripNormals[ni + 2] = nz;
         stripDist[stripSize] = arcDist;
+        stripHeat[stripSize] = Math.clamp(heat, 0.0f, 1.0f);
         strip[i] = x;
         strip[i + 1] = y;
         strip[i + 2] = z;
@@ -507,6 +775,164 @@ public final class VfxGeometry {
 
     int finishSurfaceGlowStrip(QuadBatch batch, double coreRatio) {
         return finishGlowStrip(batch, coreRatio, true);
+    }
+
+    /**
+     * Joint-safe 3D electric arc renderer: draws each segment independently with rounded hemispherical
+     * capsule joints (eliminating miter pinch and bow-tie twists at sharp lightning elbows),
+     * heat-driven incandescent core cooling, and a 3D perpendicular cross-plane for main/head-on bolts.
+     */
+    int finishArcStrip(boolean additive, double coreRatio, double glowRatio, int branchDepth) {
+        if (stripSize < 2) return 0;
+        boolean useCapsules = ArcGlowTextures.ensureRegistered();
+        QuadBatch coronaBatch = useCapsules ? batch(ArcGlowTextures.TEX_CORONA, additive) : batch(null, additive);
+        QuadBatch coreBatch = useCapsules ? batch(ArcGlowTextures.TEX_CORE, additive) : coronaBatch;
+
+        double coreMul = Math.clamp(0.70 + coreRatio * 0.85, 0.75, 1.55);
+        double coronaMul = Math.clamp(glowRatio, 1.25, 14.0);
+        int quads = 0;
+
+        for (int row = 0; row < stripSize - 1; row++) {
+            int c0 = stripColors[row], c1 = stripColors[row + 1];
+            int a0 = ARGB.alpha(c0), a1 = ARGB.alpha(c1);
+            if (a0 == 0 && a1 == 0) continue;
+
+            int i0 = row * 7, i1 = (row + 1) * 7;
+            double ax = strip[i0], ay = strip[i0 + 1], az = strip[i0 + 2];
+            double bx = strip[i1], by = strip[i1 + 1], bz = strip[i1 + 2];
+            double dx = bx - ax, dy = by - ay, dz = bz - az;
+            double segLenSq = dx * dx + dy * dy + dz * dz;
+            if (segLenSq < 1e-10) continue;
+            double segLen = Math.sqrt(segLenSq);
+            double invLen = 1.0 / segLen;
+            dx *= invLen;
+            dy *= invLen;
+            dz *= invLen;
+
+            // Camera-to-midpoint direction (strip points are already camera-relative)
+            double mx = (ax + bx) * 0.5, my = (ay + by) * 0.5, mz = (az + bz) * 0.5;
+            double mLen = Math.hypot(Math.hypot(mx, my), mz);
+            double vx, vy, vz;
+            if (mLen > 1e-6) {
+                vx = -mx / mLen;
+                vy = -my / mLen;
+                vz = -mz / mLen;
+            } else {
+                vx = 0.0;
+                vy = 1.0;
+                vz = 0.0;
+            }
+            double viewDot = Math.abs(dx * vx + dy * vy + dz * vz);
+
+            // Segment-local camera-perpendicular side vector (immune to miter bow-tie flips)
+            double sx = dy * vz - dz * vy;
+            double sy = dz * vx - dx * vz;
+            double sz = dx * vy - dy * vx;
+            double sLen = Math.hypot(Math.hypot(sx, sy), sz);
+            if (sLen < 1e-5) {
+                if (Math.abs(dy) < 0.94) {
+                    sx = -dz; sy = 0.0; sz = dx;
+                } else {
+                    sx = 1.0; sy = 0.0; sz = 0.0;
+                }
+                sLen = Math.hypot(Math.hypot(sx, sy), sz);
+            }
+            sx /= sLen;
+            sy /= sLen;
+            sz /= sLen;
+
+            // 3D orthogonal depth plane normal perpendicular to both bolt axis D and side S
+            double nx = dy * sz - dz * sy;
+            double ny = dz * sx - dx * sz;
+            double nz = dx * sy - dy * sx;
+
+            double coreHalf0 = Math.max(0.0025, strip[i0 + 3] * 0.5 * coreMul);
+            double coreHalf1 = Math.max(0.0025, strip[i1 + 3] * 0.5 * coreMul);
+            double coronaHalf0 = coreHalf0 * coronaMul;
+            double coronaHalf1 = coreHalf1 * coronaMul;
+
+            float h0 = stripHeat[row];
+            float h1 = stripHeat[row + 1];
+            int white0 = (c0 & 0xFF000000) | 0xFFFFFF;
+            int white1 = (c1 & 0xFF000000) | 0xFFFFFF;
+
+            // Heat drives core incandescence: blinding white during return stroke, saturated electric hue during afterglow
+            int coreCol0 = withAlpha(ARGB.srgbLerp(h0 * 0.94F, c0, white0), Math.round(a0 * (0.42F + 0.58F * h0)));
+            int coreCol1 = withAlpha(ARGB.srgbLerp(h1 * 0.94F, c1, white1), Math.round(a1 * (0.42F + 0.58F * h1)));
+            float coronaScale = branchDepth == 0 ? 0.52F : (branchDepth == 1 ? 0.44F : 0.36F);
+            int coronaCol0 = withAlpha(ARGB.srgbLerp(h0 * 0.22F, c0, white0), Math.round(a0 * (coronaScale + 0.16F * h0)));
+            int coronaCol1 = withAlpha(ARGB.srgbLerp(h1 * 0.22F, c1, white1), Math.round(a1 * (coronaScale + 0.16F * h1)));
+
+            if (useCapsules) {
+                double capC0 = coronaHalf0 * 0.85, capC1 = coronaHalf1 * 0.85;
+                emitArcCapsuleQuad(coronaBatch, ax, ay, az, bx, by, bz, dx, dy, dz, sx, sy, sz,
+                        coronaHalf0, coronaHalf1, capC0, capC1, coronaCol0, coronaCol1);
+                quads++;
+
+                double capI0 = coreHalf0 * 0.88, capI1 = coreHalf1 * 0.88;
+                emitArcCapsuleQuad(coreBatch, ax, ay, az, bx, by, bz, dx, dy, dz, sx, sy, sz,
+                        coreHalf0, coreHalf1, capI0, capI1, coreCol0, coreCol1);
+                quads++;
+
+                // True 3D depth cross-plane on main trunks and near head-on view angles
+                if (branchDepth == 0 || viewDot > 0.70) {
+                    float crossMul = (float) Math.clamp(0.45 + 0.55 * viewDot, 0.45, 1.0);
+                    int cross0 = withAlpha(coreCol0, Math.round(ARGB.alpha(coreCol0) * crossMul));
+                    int cross1 = withAlpha(coreCol1, Math.round(ARGB.alpha(coreCol1) * crossMul));
+                    emitArcCapsuleQuad(coreBatch, ax, ay, az, bx, by, bz, dx, dy, dz, nx, ny, nz,
+                            coreHalf0 * 0.95, coreHalf1 * 0.95, capI0, capI1, cross0, cross1);
+                    quads++;
+                }
+            } else {
+                // Headless/untextured fallback: 4 independent feathered bands per segment (zero bow-tie)
+                int outer0 = c0 & 0xFFFFFF;
+                int outer1 = c1 & 0xFFFFFF;
+                int mid0 = withAlpha(ARGB.srgbLerp(h0 * 0.35F, c0, white0), Math.round(a0 * 0.55F));
+                int mid1 = withAlpha(ARGB.srgbLerp(h1 * 0.35F, c1, white1), Math.round(a1 * 0.55F));
+                double cap0 = coreHalf0 * 0.45, cap1 = coreHalf1 * 0.45;
+                double p0x = ax - dx * cap0, p0y = ay - dy * cap0, p0z = az - dz * cap0;
+                double p1x = bx + dx * cap1, p1y = by + dy * cap1, p1z = bz + dz * cap1;
+                emitArcBandQuad(coronaBatch, p0x, p0y, p0z, p1x, p1y, p1z, sx, sy, sz, -coronaHalf0, -coreHalf0, -coronaHalf1, -coreHalf1, outer0, mid0, outer1, mid1);
+                emitArcBandQuad(coronaBatch, p0x, p0y, p0z, p1x, p1y, p1z, sx, sy, sz, -coreHalf0, 0.0, -coreHalf1, 0.0, mid0, coreCol0, mid1, coreCol1);
+                emitArcBandQuad(coronaBatch, p0x, p0y, p0z, p1x, p1y, p1z, sx, sy, sz, 0.0, coreHalf0, 0.0, coreHalf1, coreCol0, mid0, coreCol1, mid1);
+                emitArcBandQuad(coronaBatch, p0x, p0y, p0z, p1x, p1y, p1z, sx, sy, sz, coreHalf0, coronaHalf0, coreHalf1, coronaHalf1, mid0, outer0, mid1, outer1);
+                quads += 4;
+                if (branchDepth == 0 || viewDot > 0.70) {
+                    emitArcBandQuad(coronaBatch, p0x, p0y, p0z, p1x, p1y, p1z, nx, ny, nz, -coreHalf0, coreHalf0, -coreHalf1, coreHalf1, mid0, mid0, mid1, mid1);
+                    quads++;
+                }
+            }
+        }
+        return quads;
+    }
+
+    private static void emitArcCapsuleQuad(
+            QuadBatch batch,
+            double ax, double ay, double az, double bx, double by, double bz,
+            double dx, double dy, double dz,
+            double sx, double sy, double sz,
+            double half0, double half1, double cap0, double cap1,
+            int col0, int col1
+    ) {
+        double p0x = ax - dx * cap0, p0y = ay - dy * cap0, p0z = az - dz * cap0;
+        double p1x = bx + dx * cap1, p1y = by + dy * cap1, p1z = bz + dz * cap1;
+        batch.vertex(p0x - sx * half0, p0y - sy * half0, p0z - sz * half0, col0, 0.0f, 0.0f);
+        batch.vertex(p0x + sx * half0, p0y + sy * half0, p0z + sz * half0, col0, 1.0f, 0.0f);
+        batch.vertex(p1x + sx * half1, p1y + sy * half1, p1z + sz * half1, col1, 1.0f, 1.0f);
+        batch.vertex(p1x - sx * half1, p1y - sy * half1, p1z - sz * half1, col1, 0.0f, 1.0f);
+    }
+
+    private static void emitArcBandQuad(
+            QuadBatch batch,
+            double p0x, double p0y, double p0z, double p1x, double p1y, double p1z,
+            double sx, double sy, double sz,
+            double off0L, double off0R, double off1L, double off1R,
+            int c0L, int c0R, int c1L, int c1R
+    ) {
+        batch.vertex(p0x + sx * off0L, p0y + sy * off0L, p0z + sz * off0L, c0L, 0.0f, 0.0f);
+        batch.vertex(p0x + sx * off0R, p0y + sy * off0R, p0z + sz * off0R, c0R, 1.0f, 0.0f);
+        batch.vertex(p1x + sx * off1R, p1y + sy * off1R, p1z + sz * off1R, c1R, 1.0f, 1.0f);
+        batch.vertex(p1x + sx * off1L, p1y + sy * off1L, p1z + sz * off1L, c1L, 0.0f, 1.0f);
     }
 
     /** Extrudes the current strip as a 3D closed tubular mesh along parallel-transport frames. */
@@ -967,6 +1393,10 @@ public final class VfxGeometry {
         if (quads == 0 || alphaByte == 0 || Math.abs(sx) < 1e-6 || Math.abs(sy) < 1e-6 || Math.abs(sz) < 1e-6) {
             return;
         }
+        if (gpuMeshDrawCount >= MAX_GPU_MESH_DRAWS_PER_EFFECT) {
+            droppedVertices += quads * 4;
+            return;
+        }
         if (gpuMeshDrawCount == gpuMeshDraws.length) {
             int oldLen = gpuMeshDraws.length;
             gpuMeshDraws = Arrays.copyOf(gpuMeshDraws, oldLen * 2);
@@ -995,6 +1425,7 @@ public final class VfxGeometry {
         draw.uvScaleU = uvScaleU;
         draw.uvScaleV = uvScaleV;
         meshQuads += quads;
+        gpuMeshQuads += quads;
         totalVertices += quads * 4;
         if (texture != null) {
             gpuTexturedQuads += quads;
@@ -1122,6 +1553,10 @@ public final class VfxGeometry {
     static final class QuadBatch implements SubmitNodeCollector.CustomGeometryRenderer {
         private final VfxGeometry owner;
         private final RenderType renderType;
+
+        RenderType renderType() {
+            return renderType;
+        }
         private final boolean textured;
         private final Vector3f position = new Vector3f(), normal = new Vector3f();
         private float[] data = new float[64 * 5];

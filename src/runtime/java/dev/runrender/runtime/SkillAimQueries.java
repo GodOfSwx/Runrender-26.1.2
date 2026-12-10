@@ -306,6 +306,13 @@ public final class SkillAimQueries {
     public static BallisticMotionMath.SegmentSweepProbe segmentProbe(
             Level level, Entity caster, boolean exactFaces, TargetFilter filter
     ) {
+        return segmentProbe(level, caster, caster != null ? caster.getUUID() : null, null, exactFaces, filter);
+    }
+
+    public static BallisticMotionMath.SegmentSweepProbe segmentProbe(
+            Level level, Entity caster, UUID casterUuid, java.util.function.Predicate<UUID> excludeUuid,
+            boolean exactFaces, TargetFilter filter
+    ) {
         return new BallisticMotionMath.SegmentSweepProbe() {
             @Override
             public boolean isLoaded(double x, double y, double z) {
@@ -315,7 +322,7 @@ public final class SkillAimQueries {
             @Override
             public void sweep(double x0, double y0, double z0, double x1, double y1, double z1,
                               double hitRadius, ProjectileKinematics.ProbeHit out) {
-                sweepProjectile(level, caster, new Vec3(x0, y0, z0), new Vec3(x1, y1, z1),
+                sweepProjectile(level, caster, casterUuid, excludeUuid, new Vec3(x0, y0, z0), new Vec3(x1, y1, z1),
                         hitRadius, out, false, exactFaces, filter);
             }
         };
@@ -496,6 +503,14 @@ public final class SkillAimQueries {
     public static void sweepProjectile(Level level, Entity caster, Vec3 from, Vec3 to,
                                        double radius, ProjectileKinematics.ProbeHit out, boolean blocksOnly,
                                        boolean exactFaces, TargetFilter filter) {
+        sweepProjectile(level, caster, caster != null ? caster.getUUID() : null, null,
+                from, to, radius, out, blocksOnly, exactFaces, filter);
+    }
+
+    public static void sweepProjectile(Level level, Entity caster, UUID casterUuid,
+                                       java.util.function.Predicate<UUID> excludeUuid, Vec3 from, Vec3 to,
+                                       double radius, ProjectileKinematics.ProbeHit out, boolean blocksOnly,
+                                       boolean exactFaces, TargetFilter filter) {
         out.clear();
         double bestDistSq = Double.POSITIVE_INFINITY;
         double total = Math.max(1.0e-9, from.distanceTo(to));
@@ -528,8 +543,12 @@ public final class SkillAimQueries {
 
         if (blocksOnly) return;
         boolean trackReentry = out.tracksReentry();
-        var candidates = level.getEntities(caster, new AABB(from, sweepEnd).inflate(radius + 0.35),
-                candidate -> canTarget(caster, candidate, filter));
+        TargetFilter effectiveFilter = filter != null ? filter : TargetFilter.DEFAULT;
+        Entity boxExclude = effectiveFilter.allowsSelf() ? null : caster;
+        UUID effectiveCasterUuid = casterUuid != null ? casterUuid : (caster != null ? caster.getUUID() : null);
+        var candidates = level.getEntities(boxExclude, new AABB(from, sweepEnd).inflate(radius + 0.35),
+                candidate -> (excludeUuid == null || !excludeUuid.test(candidate.getUUID()))
+                        && canTarget(caster, effectiveCasterUuid, candidate, effectiveFilter));
         for (Entity candidate : candidates) {
             var bounds = candidate.getBoundingBox().inflate(radius);
             // Touching either face is still contact when two consecutive segments meet or reverse there.

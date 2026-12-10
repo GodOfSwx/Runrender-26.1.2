@@ -14,13 +14,15 @@ public final class ArcBuffer {
     private boolean[] fork;
     private String[] texture;
     private float[] coreRatio;
+    private float[] glowRatio;
+    private byte[] branchDepth;
     private int[] nodeStart;
     private int[] nodeCount;
 
     private int nodeCap;
     private int totalNodeCount;
     private double[] x, y, z;
-    private float[] width, r, g, b, a;
+    private float[] width, r, g, b, a, heat;
     private int[] stripLookup;
     private int lookupLoad;
     private int lastInsertBucket = -1;
@@ -35,6 +37,8 @@ public final class ArcBuffer {
         this.fork = new boolean[stripCap];
         this.texture = new String[stripCap];
         this.coreRatio = new float[stripCap];
+        this.glowRatio = new float[stripCap];
+        this.branchDepth = new byte[stripCap];
         this.nodeStart = new int[stripCap];
         this.nodeCount = new int[stripCap];
 
@@ -47,6 +51,7 @@ public final class ArcBuffer {
         this.g = new float[nodeCap];
         this.b = new float[nodeCap];
         this.a = new float[nodeCap];
+        this.heat = new float[nodeCap];
         this.stripLookup = new int[Math.max(64, Integer.highestOneBit(stripCap * 4 - 1) << 1)];
         Arrays.fill(this.stripLookup, -1);
     }
@@ -108,6 +113,8 @@ public final class ArcBuffer {
         fork = Arrays.copyOf(fork, n);
         texture = Arrays.copyOf(texture, n);
         coreRatio = Arrays.copyOf(coreRatio, n);
+        glowRatio = Arrays.copyOf(glowRatio, n);
+        branchDepth = Arrays.copyOf(branchDepth, n);
         nodeStart = Arrays.copyOf(nodeStart, n);
         nodeCount = Arrays.copyOf(nodeCount, n);
         stripCap = n;
@@ -124,12 +131,21 @@ public final class ArcBuffer {
         g = Arrays.copyOf(g, n);
         b = Arrays.copyOf(b, n);
         a = Arrays.copyOf(a, n);
+        heat = Arrays.copyOf(heat, n);
         nodeCap = n;
     }
 
     public int beginStrip(
             int elSlot, int visit, int id, int pulse,
             boolean isAdditive, boolean isFork, String tex, float stripCoreRatio
+    ) {
+        return beginStrip(elSlot, visit, id, pulse, isAdditive, isFork, tex, stripCoreRatio, 3.2f, isFork ? 1 : 0);
+    }
+
+    public int beginStrip(
+            int elSlot, int visit, int id, int pulse,
+            boolean isAdditive, boolean isFork, String tex, float stripCoreRatio,
+            float stripGlowRatio, int stripBranchDepth
     ) {
         int s = stripCount;
         ensureStripCapacity(s + 1);
@@ -142,6 +158,8 @@ public final class ArcBuffer {
         fork[s] = isFork;
         texture[s] = tex;
         coreRatio[s] = stripCoreRatio;
+        glowRatio[s] = Math.max(1.0f, stripGlowRatio);
+        branchDepth[s] = (byte) Math.clamp(stripBranchDepth, 0, 7);
         nodeStart[s] = totalNodeCount;
         nodeCount[s] = 0;
         indexStrip(s);
@@ -151,6 +169,13 @@ public final class ArcBuffer {
     public void appendNode(
             int stripIndex, double px, double py, double pz,
             float w, float red, float green, float blue, float alpha
+    ) {
+        appendNode(stripIndex, px, py, pz, w, red, green, blue, alpha, 0.85f);
+    }
+
+    public void appendNode(
+            int stripIndex, double px, double py, double pz,
+            float w, float red, float green, float blue, float alpha, float nodeHeat
     ) {
         int p = totalNodeCount;
         ensureNodeCapacity(p + 1);
@@ -163,6 +188,7 @@ public final class ArcBuffer {
         g[p] = green;
         b[p] = blue;
         a[p] = alpha;
+        heat[p] = Math.clamp(nodeHeat, 0.0f, 1.0f);
         nodeCount[stripIndex]++;
     }
 
@@ -193,6 +219,8 @@ public final class ArcBuffer {
         System.arraycopy(src.fork, 0, fork, 0, stripCount);
         System.arraycopy(src.texture, 0, texture, 0, stripCount);
         System.arraycopy(src.coreRatio, 0, coreRatio, 0, stripCount);
+        System.arraycopy(src.glowRatio, 0, glowRatio, 0, stripCount);
+        System.arraycopy(src.branchDepth, 0, branchDepth, 0, stripCount);
         System.arraycopy(src.nodeStart, 0, nodeStart, 0, stripCount);
         System.arraycopy(src.nodeCount, 0, nodeCount, 0, stripCount);
 
@@ -204,6 +232,7 @@ public final class ArcBuffer {
         System.arraycopy(src.g, 0, g, 0, totalNodeCount);
         System.arraycopy(src.b, 0, b, 0, totalNodeCount);
         System.arraycopy(src.a, 0, a, 0, totalNodeCount);
+        System.arraycopy(src.heat, 0, heat, 0, totalNodeCount);
         if (stripCount * 2 >= stripLookup.length) {
             rehashStripLookup(Math.max(64, Integer.highestOneBit(stripCount * 4 - 1) << 1));
         } else {
@@ -238,6 +267,8 @@ public final class ArcBuffer {
     public boolean fork(int s) { return fork[s]; }
     public String texture(int s) { return texture[s]; }
     public float coreRatio(int s) { return coreRatio[s]; }
+    public float glowRatio(int s) { return glowRatio[s]; }
+    public int branchDepth(int s) { return branchDepth[s]; }
     public int nodeStart(int s) { return nodeStart[s]; }
     public int nodeCount(int s) { return nodeCount[s]; }
 
@@ -249,4 +280,5 @@ public final class ArcBuffer {
     public float g(int p) { return g[p]; }
     public float b(int p) { return b[p]; }
     public float a(int p) { return a[p]; }
+    public float heat(int p) { return heat[p]; }
 }

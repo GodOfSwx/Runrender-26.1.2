@@ -59,6 +59,21 @@ public final class RecastTracker {
         return entry == null ? 0L : Math.max(0L, entry.minReadyTick - nowTick);
     }
 
+    public ConsumeResult peek(UUID caster, String skillId, long nowTick) {
+        if (caster == null || skillId == null) return ConsumeResult.NONE;
+        Key key = new Key(caster, skillId);
+        Entry entry = armed.get(key);
+        if (entry == null) return ConsumeResult.NONE;
+        if (nowTick > entry.expiresTick) {
+            armed.remove(key);
+            return ConsumeResult.NONE;
+        }
+        if (nowTick < entry.minReadyTick) {
+            return new ConsumeResult(Status.TOO_EARLY, entry.activeId, entry.spec);
+        }
+        return new ConsumeResult(Status.READY, entry.activeId, entry.spec);
+    }
+
     public ConsumeResult tryConsume(UUID caster, String skillId, long nowTick) {
         if (caster == null || skillId == null) return ConsumeResult.NONE;
         Key key = new Key(caster, skillId);

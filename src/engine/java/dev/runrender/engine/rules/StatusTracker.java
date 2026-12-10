@@ -1,5 +1,6 @@
 package dev.runrender.engine.rules;
 
+import dev.runrender.engine.model.ConditionSpec;
 import dev.runrender.engine.model.EffectSpec;
 import dev.runrender.engine.model.StatModifiersSpec;
 import dev.runrender.engine.model.StatusSpec;
@@ -10,7 +11,7 @@ import java.util.*;
  * Pure JVM status-effect & mark tracker managing stacking, DoT pulse intervals,
  * crowd control queries, move multipliers, and mark detonations.
  */
-public final class StatusTracker {
+public final class StatusTracker implements ConditionSpec.StatusLookup {
     public record ApplyResult(boolean applied, int stacks, long replacedVfxId, boolean needsVfxStart) {}
     public record PulseEvent(UUID targetUuid, UUID casterUuid, String statusId, double damage) {}
     public record ExpiredEvent(UUID targetUuid, String statusId, StatusSpec.EffectKind kind, long vfxInstanceId) {}
@@ -169,10 +170,12 @@ public final class StatusTracker {
                 ActiveEntry entry = it.next();
                 if (entry.kind == StatusSpec.EffectKind.DOT
                         && entry.potency > 0.0
-                        && nowTick >= entry.nextPulseTick
-                        && nowTick <= entry.expiresTick) {
-                    outPulses.add(new PulseEvent(targetUuid, entry.casterUuid, entry.id, entry.potency * entry.stacks));
-                    entry.nextPulseTick += entry.tickIntervalTicks;
+                        && entry.tickIntervalTicks > 0) {
+                    long pulseLimit = Math.min(nowTick, entry.expiresTick);
+                    while (entry.nextPulseTick <= pulseLimit) {
+                        outPulses.add(new PulseEvent(targetUuid, entry.casterUuid, entry.id, entry.potency * entry.stacks));
+                        entry.nextPulseTick += entry.tickIntervalTicks;
+                    }
                 }
                 if (nowTick >= entry.expiresTick) {
                     outExpired.add(new ExpiredEvent(targetUuid, entry.id, entry.kind, entry.vfxInstanceId));
@@ -200,17 +203,25 @@ public final class StatusTracker {
         if (map == null || map.isEmpty()) return;
 
         for (StatusSpec.DetonateRule rule : rules) {
-            ActiveEntry entry = map.get(rule.markId());
+            String key = rule.markId();
+            ActiveEntry entry = map.get(key);
+            if (entry == null) {
+                String alt = computeAltStatusId(key);
+                if (alt != null) {
+                    entry = map.get(alt);
+                    if (entry != null) key = alt;
+                }
+            }
             if (entry == null || nowTick >= entry.expiresTick || entry.stacks < rule.minStacks()) continue;
             int stacks = entry.stacks;
             double dmg = rule.bonusDamage() + rule.bonusDamagePerStack() * stacks;
             long removedVfx = -1L;
             if (rule.consume()) {
                 removedVfx = entry.vfxInstanceId;
-                map.remove(rule.markId());
+                map.remove(key);
             }
             outResults.add(new DetonateResult(
-                    rule.markId(), stacks, dmg, rule.chainRadius(), rule.chainDamage(),
+                    entry.id, stacks, dmg, rule.chainRadius(), rule.chainDamage(),
                     rule.vfxAsset(), removedVfx, rule.applyOnDetonate()));
         }
         if (map.isEmpty()) active.remove(targetUuid);
@@ -226,6 +237,7 @@ public final class StatusTracker {
     }
 
     /** Zero-allocation lookup trying {@code primaryId} and optional precomputed {@code altId}. */
+    @Override
     public int statusStacks(UUID targetUuid, String primaryId, String altId, long nowTick) {
         if (targetUuid == null) return 0;
         Map<String, ActiveEntry> map = active.get(targetUuid);
@@ -238,6 +250,7 @@ public final class StatusTracker {
     }
 
     /** Returns {@code true} if {@code targetUuid} has at least one active status carrying {@code tag} with {@code stacks >= minStacks}. */
+    @Override
     public boolean hasTagStacks(UUID targetUuid, String tag, int minStacks, long nowTick) {
         if (targetUuid == null || tag == null || tag.isBlank()) return false;
         Map<String, ActiveEntry> map = active.get(targetUuid);

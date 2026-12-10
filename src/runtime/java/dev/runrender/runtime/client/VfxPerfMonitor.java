@@ -300,8 +300,10 @@ public final class VfxPerfMonitor {
                 frameGpuDraws += g.gpuMeshDrawCount();
                 frameDistortions += g.distortionDrawCount();
                 frameDroppedQuads += g.droppedQuads();
+                int cpuMeshQuads = Math.max(0, g.meshQuads - g.gpuMeshQuads);
                 frameQuads += g.billboards + g.planeQuads + g.radialQuads
-                        + g.particleTrailQuads + g.ribbonQuads + g.arcQuads + g.beamQuads + g.volumeQuads;
+                        + g.particleTrailQuads + g.ribbonQuads + g.arcQuads + g.beamQuads + g.volumeQuads
+                        + cpuMeshQuads + g.distortionQuads;
             }
         }
     }

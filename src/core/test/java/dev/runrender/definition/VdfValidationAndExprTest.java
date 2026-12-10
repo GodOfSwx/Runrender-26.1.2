@@ -2,6 +2,7 @@ package dev.runrender.definition;
 
 import com.google.gson.JsonParser;
 import dev.runrender.model.ScalarExpr;
+import dev.runrender.model.SkillDefinition;
 import dev.runrender.model.Vec3;
 import dev.runrender.model.VdfException;
 import dev.runrender.model.VdfLimits;
@@ -115,5 +116,46 @@ final class VdfValidationAndExprTest {
         var c2 = VdfExprParser.parseColorCurve(JsonParser.parseString("[{\"time\":0,\"color\":[1,1,1,1]}]"), "c");
         assertNotNull(c2);
         assertThrows(VdfException.class, () -> VdfExprParser.parseColorCurve(JsonParser.parseString("[42]"), "c"));
+    }
+
+    @Test
+    void rejectsTransitionWithMissingOrBlankTargetPhase() {
+        String missingTo = """
+                {
+                  "vdf_version": 2,
+                  "id": "test:missing_to",
+                  "phases": {
+                    "p": {
+                      "duration": 1.0,
+                      "elements": [{ "id": "e", "duration": 1.0, "plane": { "width": 1.0, "height": 1.0 } }],
+                      "transitions": [{ "on": "COMPLETE" }]
+                    }
+                  }
+                }
+                """;
+        VdfException exMissing = assertThrows(VdfException.class, () -> VdfJsonReader.load(missingTo));
+        assertEquals("DEF_INVALID", exMissing.code());
+        assertTrue(exMissing.path().endsWith(".to"));
+
+        String blankTo = """
+                {
+                  "vdf_version": 2,
+                  "id": "test:blank_to",
+                  "phases": {
+                    "p": {
+                      "duration": 1.0,
+                      "elements": [{ "id": "e", "duration": 1.0, "plane": { "width": 1.0, "height": 1.0 } }],
+                      "transitions": [{ "on": "COMPLETE", "to": "   " }]
+                    }
+                  }
+                }
+                """;
+        VdfException exBlank = assertThrows(VdfException.class, () -> VdfJsonReader.load(blankTo));
+        assertEquals("DEF_INVALID", exBlank.code());
+        assertTrue(exBlank.path().endsWith(".to"));
+
+        VdfException exModel = assertThrows(VdfException.class, () ->
+                new SkillDefinition.TransitionSpec(SkillDefinition.TransitionTrigger.COMPLETE, 0.0, null, null, null));
+        assertEquals("MODEL_TRANSITION", exModel.code());
     }
 }

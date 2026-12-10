@@ -37,11 +37,12 @@ public final class ClientCameraShake {
         if (!Float.isFinite(amount) || amount <= 0.0F) {
             return;
         }
+        boolean dominant = trauma <= 1e-4F || amount >= trauma * 0.5F;
         trauma = Math.clamp(trauma + amount, 0.0F, 1.0F);
         if (Float.isFinite(nextDecay) && nextDecay > 0.0F) {
-            decay = nextDecay;
+            decay = dominant ? nextDecay : Math.min(decay, nextDecay);
         }
-        if (Float.isFinite(nextFrequency) && nextFrequency > 0.0F) {
+        if (dominant && Float.isFinite(nextFrequency) && nextFrequency > 0.0F) {
             frequency = nextFrequency;
         }
     }
@@ -82,24 +83,18 @@ public final class ClientCameraShake {
         trauma = Math.clamp(trauma + amountPerSecond * dtSeconds * 3.0F, 0.0F, 1.0F);
     }
 
-    /** Maps known gameplay VFX spawn cues to base camera trauma impulses. */
+    /** Maps semantic VFX cue names to base camera trauma impulses (asset-agnostic). */
     public static float baseTraumaForCue(Identifier effect) {
         if (effect == null) {
             return 0.0F;
         }
         String path = effect.getPath();
-        return switch (path) {
-            case "explosion_burst", "audit/explosion_burst" -> 0.55F;
-            case "shockwave_dome", "audit/shockwave_dome" -> 0.50F;
-            case "void_rift" -> 0.42F;
-            case "electric_orb_impact", "gameplay/electric_orb_impact" -> 0.40F;
-            case "laser_beam", "gameplay/laser_beam", "solaris_beam" -> 0.28F;
-            case "sweep_arc", "gameplay/sweep_arc" -> 0.24F;
-            case "electric_orb_pulse", "gameplay/electric_orb_pulse" -> 0.16F;
-            case "aegis_ward", "prism_javelin", "electric_orb" -> 0.18F;
-            case "void_singularity" -> 0.34F;
-            default -> 0.0F;
-        };
+        if (path.contains("explosion") || path.contains("burst")) return 0.55F;
+        if (path.contains("shockwave") || path.contains("supernova") || path.contains("dome")) return 0.50F;
+        if (path.contains("impact") || path.contains("detonate") || path.contains("shatter") || path.contains("slam")) return 0.38F;
+        if (path.contains("beam") || path.contains("rift") || path.contains("singularity")) return 0.28F;
+        if (path.contains("slash") || path.contains("sweep") || path.contains("vortex") || path.contains("pulse")) return 0.20F;
+        return 0.0F;
     }
 
     /** Triggers camera trauma for a VFX spawn packet relative to the local player position. */

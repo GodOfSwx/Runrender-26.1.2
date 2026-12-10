@@ -217,4 +217,40 @@ final class StatusTrackerTest {
         assertEquals(0.0, tracker.shieldPotency(target, 50), 1e-9);
         assertFalse(tracker.activeTargetIds().contains(target));
     }
+
+    @Test
+    void dotCatchesUpMissedPulsesAndDetonateSupportsNamespaceFallback() {
+        var dot = new StatusSpec.Entry("runrender:burn", StatusSpec.EffectKind.DOT,
+                30, 10, 2.0, 1, StatusSpec.StackRule.REFRESH, "");
+        tracker.apply(target, caster, dot, 0);
+
+        List<StatusTracker.PulseEvent> pulses = new ArrayList<>();
+        List<StatusTracker.ExpiredEvent> expired = new ArrayList<>();
+        // Jump from tick 0 straight to tick 25 -> must emit both tick-10 and tick-20 pulses
+        tracker.stepTick(25, pulses, expired);
+        assertEquals(2, pulses.size());
+        assertEquals(2.0, pulses.get(0).damage(), 1e-9);
+        assertEquals(2.0, pulses.get(1).damage(), 1e-9);
+        assertTrue(expired.isEmpty());
+
+        // Tick 30 emits final tick-30 pulse and expires cleanly
+        tracker.stepTick(30, pulses, expired);
+        assertEquals(1, pulses.size());
+        assertEquals(1, expired.size());
+
+        // Namespace fallback on evaluateDetonations ("electrified" matches "runrender:electrified")
+        var mark = new StatusSpec.Entry("runrender:electrified", StatusSpec.EffectKind.MARK,
+                60, 20, 0.0, 3, StatusSpec.StackRule.STACK_INTENSITY, "");
+        tracker.apply(target, caster, mark, 40);
+        tracker.apply(target, caster, mark, 41);
+        var detonateRule = new StatusSpec.DetonateRule("electrified", 2, true,
+                1.0, 2.0, 0.0, 0.0, "", List.of());
+        List<StatusTracker.DetonateResult> detonated = new ArrayList<>();
+        tracker.evaluateDetonations(target, List.of(detonateRule), 45, detonated);
+        assertEquals(1, detonated.size());
+        assertEquals("runrender:electrified", detonated.getFirst().markId());
+        assertEquals(2, detonated.getFirst().consumedStacks());
+        assertEquals(5.0, detonated.getFirst().bonusDamage(), 1e-9);
+        assertEquals(0, tracker.markStacks(target, "runrender:electrified", 45));
+    }
 }

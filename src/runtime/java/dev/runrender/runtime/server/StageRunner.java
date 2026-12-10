@@ -51,7 +51,7 @@ import java.util.UUID;
  * Unified launcher and per-tick stepper for all composable {@link SkillStageSpec} pipelines.
  */
 final class StageRunner {
-    private static final Logger LOGGER = LogUtils.getLogger();
+    static final Logger LOGGER = LogUtils.getLogger();
 
     private StageRunner() {}
 
@@ -171,38 +171,45 @@ final class StageRunner {
         }
 
         StageContext rootContext = StageContext.root(UUID.randomUUID(), chargeRatio, now);
-        SpawnPatternCalculator.generateInto(
-                entry.spawnPattern(), aim.x, aim.y, aim.z, now ^ st.allocateInstanceId(), st.spawnSlotsScratch);
-        if (st.spawnSlotsScratch.isEmpty()) return false;
-
+        List<SpawnPatternCalculator.SpawnSlot> slots = st.acquireSpawnSlots();
         boolean anyStarted = false;
-        int total = st.spawnSlotsScratch.size();
-        for (int i = 0; i < total; i++) {
-            SpawnPatternCalculator.SpawnSlot slot = st.spawnSlotsScratch.get(i);
-            long slotVfxId = (i == 0 && reuseExistingVfx) ? existingVfxId : -1L;
-            if (slot.delayTicks() > 0) {
-                st.pendingSalvos.add(new EngineServerState.PendingSalvo(
-                        player.level(),
-                        player.getUUID(),
-                        new WeakReference<>(player),
-                        spec,
-                        stageIndex,
-                        rootContext,
-                        slot,
-                        eyes,
-                        aim,
-                        sweepAim,
-                        lockedTarget != null ? lockedTarget.getUUID() : null,
-                        now + slot.delayTicks(),
-                        comboStepIndex
-                ));
-                anyStarted = true;
-                continue;
+        try {
+            SpawnPatternCalculator.generateInto(
+                    entry.spawnPattern(), aim.x, aim.y, aim.z, now ^ st.allocateInstanceId(), slots);
+            if (slots.isEmpty()) return false;
+
+            int total = slots.size();
+            for (int i = 0; i < total; i++) {
+                SpawnPatternCalculator.SpawnSlot slot = slots.get(i);
+                long slotVfxId = (i == 0 && reuseExistingVfx) ? existingVfxId : -1L;
+                if (slot.delayTicks() > 0) {
+                    st.pendingSalvos.add(new EngineServerState.PendingSalvo(
+                            player.level(),
+                            player.getUUID(),
+                            new WeakReference<>(player),
+                            spec,
+                            stageIndex,
+                            rootContext,
+                            slot,
+                            eyes,
+                            aim,
+                            sweepAim,
+                            lockedTarget != null ? lockedTarget.getUUID() : null,
+                            now + slot.delayTicks(),
+                            comboStepIndex,
+                            sustainSessionId,
+                            true
+                    ));
+                    anyStarted = true;
+                    continue;
+                }
+                if (launchSlotInstance(st, player.level(), player, spec, stageIndex, rootContext, slot,
+                        slotVfxId, sustainSessionId, comboStepIndex, now, eyes, aim, sweepAim, lockedTarget)) {
+                    anyStarted = true;
+                }
             }
-            if (launchSlotInstance(st, player.level(), player, spec, stageIndex, rootContext, slot,
-                    slotVfxId, sustainSessionId, comboStepIndex, now, eyes, aim, sweepAim, lockedTarget)) {
-                anyStarted = true;
-            }
+        } finally {
+            st.releaseSpawnSlots();
         }
         if (!anyStarted) {
             return false;
@@ -219,7 +226,7 @@ final class StageRunner {
             CombatResolver.applyStatusEntry(st, player.level(), player, player.getUUID(), player,
                     entryStatus, spec.id(), null, 0.0, now);
         }
-        PassiveService.fireOnCast(st, player.level(), player, spec, rootContext, now);
+        PassiveService.fireOnCast(st, player.level(), player, spec, rootContext, comboStepIndex, now);
         return true;
     }
 
@@ -239,6 +246,28 @@ final class StageRunner {
             Vec3 baseAim,
             Vec3 sweepAim,
             LivingEntity lockedTarget
+    ) {
+        return launchSlotInstance(st, level, caster, spec, stageIndex, context, slot, existingVfxId,
+                sustainSessionId, comboStepIndex, now, baseOrigin, baseAim, sweepAim, lockedTarget, true);
+    }
+
+    private static boolean launchSlotInstance(
+            EngineServerState st,
+            ServerLevel level,
+            Entity caster,
+            SkillSpec spec,
+            int stageIndex,
+            StageContext context,
+            SpawnPatternCalculator.SpawnSlot slot,
+            long existingVfxId,
+            long sustainSessionId,
+            int comboStepIndex,
+            long now,
+            Vec3 baseOrigin,
+            Vec3 baseAim,
+            Vec3 sweepAim,
+            LivingEntity lockedTarget,
+            boolean projectFromOrigin
     ) {
         SkillStageSpec stage = spec.stages().get(stageIndex);
         UUID casterUuid = caster != null ? caster.getUUID() : null;
@@ -269,465 +298,24 @@ final class StageRunner {
         inst.capturePrevPos();
 
         ServerPlayer sp = caster instanceof ServerPlayer player ? player : null;
-        if (!initStage(st, inst, sp, true, slotOrigin, slotDir, slotSweep, lockedTarget, now)) {
+        if (!StageInitializer.initStage(st, inst, sp, true, projectFromOrigin, slotOrigin, slotDir, slotSweep, lockedTarget, now)) {
             if (inst.vfxInstanceId > 0L) VfxServerRuntime.stop(inst.vfxInstanceId);
             return false;
         }
         return true;
     }
 
-    /**
-     * Initializes the current {@code inst.stage()}. Adds {@code inst} to {@code st.activeStages} on
-     * {@code initialCast == true} unless the stage resolved instantaneously on cast (e.g., 0-delay sweep
-     * or instant muzzle hit). On transitions ({@code initialCast == false}), {@code inst} stays at its
-     * existing slot unless immediate resolution finishes it (removed if immediate).
-     */
-    private static boolean initStage(
-            EngineServerState st, StageInstance inst, ServerPlayer player, boolean initialCast,
-            Vec3 eyes, Vec3 aim, Vec3 sweepAim, LivingEntity lockedTarget, long now
-    ) {
-        SkillSpec spec = inst.spec;
-        SkillStageSpec stage = inst.stage();
-        ServerLevel level = inst.level;
-        SkillMotionSpec motion = stage.motion();
-        CastOriginSpec originSpec = spec.resolvedCastOrigin();
-        Identifier assetId = EngineHudSync.resolveAssetId(st, LOGGER, spec.vfx().asset());
-
-        inst.stageStartTick = now;
-        inst.resolvedDetectorRadius = EngineExprSupport.evalDetectorRadius(
-                st, spec, stage, player != null ? player : CombatResolver.resolveCasterEntity(level, inst.casterUuid, inst.casterRef),
-                inst.comboStepIndex, inst.context, now);
-        inst.travelled = 0.0;
-        inst.wallFrame = null;
-        inst.straightKinematics = null;
-        inst.resetStepOutcome();
-
-        switch (motion) {
-            case SkillMotionSpec.Straight straight -> {
-                Vec3 desiredOrigin = new Vec3(inst.posX, inst.posY, inst.posZ);
-                Vec3 launchAim = new Vec3(inst.dirX, inst.dirY, inst.dirZ);
-                if (initialCast) {
-                    if (originSpec.isPlainEyeForward()) {
-                        desiredOrigin = eyes.add(aim.scale(straight.launchForwardOffset()));
-                        launchAim = aim;
-                    } else {
-                        desiredOrigin = CastOriginResolver.resolveSafeWorldOrigin(level, player, originSpec, aim);
-                        Vec3 aimPoint = CastOriginResolver.resolveAimTargetPoint(level, player, eyes, aim,
-                                straight.maxRange() + Math.max(0.0, originSpec.forwardOffset()),
-                                spec.targetFilter(), lockedTarget);
-                        launchAim = CastOriginResolver.convergeDirection(desiredOrigin, aimPoint, aim);
-                    }
-                    if (inst.vfxInstanceId < 0L && assetId != null) {
-                        double life = Math.max(0.5, straight.flightDurationSeconds(0) + spec.vfx().tailSeconds() + 2.0);
-                        inst.vfxInstanceId = straight.homing().active()
-                                ? VfxServerRuntime.startMoving(assetId,
-                                VfxAnchor.world(level, desiredOrigin.x, desiredOrigin.y, desiredOrigin.z,
-                                        CombatResolver.yawDegFromAim(launchAim), CombatResolver.pitchDegFromAim(launchAim)),
-                                Map.of(), life)
-                                : VfxServerRuntime.start(assetId, CastOriginResolver.toVfxAnchor(player, originSpec),
-                                null, false, Map.of(), life);
-                    }
-                    if (!spec.vfx().chargeParam().isBlank() && inst.vfxInstanceId > 0L) {
-                        VfxServerRuntime.setParam(inst.vfxInstanceId, spec.vfx().chargeParam(),
-                                spec.vfx().scaleForCharge(inst.chargeRatio));
-                    }
-                }
-                inst.posX = desiredOrigin.x; inst.posY = desiredOrigin.y; inst.posZ = desiredOrigin.z;
-                inst.dirX = launchAim.x; inst.dirY = launchAim.y; inst.dirZ = launchAim.z;
-                inst.straightKinematics = ProjectileKinematics.launch(
-                        desiredOrigin.x, desiredOrigin.y, desiredOrigin.z,
-                        launchAim.x, launchAim.y, launchAim.z, straight);
-
-                if (initialCast) {
-                    var hit = inst.probeHit;
-                    inst.straightKinematics.sweep(stageProbe(st, inst, straight), hit,
-                            eyes.x, eyes.y, eyes.z, desiredOrigin.x, desiredOrigin.y, desiredOrigin.z,
-                            straight.hitRadius() * TelegraphMath.MUZZLE_CHECK_RADIUS_SCALE);
-                    if (inst.straightKinematics.tryBounce(hit)) {
-                        inst.posX = hit.x; inst.posY = hit.y; inst.posZ = hit.z;
-                        inst.dirX = inst.straightKinematics.dirX();
-                        inst.dirY = inst.straightKinematics.dirY();
-                        inst.dirZ = inst.straightKinematics.dirZ();
-                    } else if (hit.hit) {
-                        Vec3 hitPos = new Vec3(hit.x, hit.y, hit.z);
-                        double backoff = Math.max(0.15, eyes.distanceTo(hitPos) * 0.85);
-                        Vec3 muzzle = eyes.add(launchAim.scale(backoff));
-                        VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().releaseSignal(), muzzle, launchAim);
-                        VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().hitSignal(), hitPos, launchAim);
-                        StageDetectorRunner.resolveImpact(st, level, inst.casterUuid, player, spec, stage,
-                                inst.chargeRatio, hitPos, launchAim, hit.isBlock ? -1 : hit.entityId, inst, LOGGER);
-                        if (trySwitchOnKill(st, inst, player, now)) return true;
-                        if (!initialCast) st.activeStages.remove(inst);
-                        return true;
-                    }
-                    VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().releaseSignal(), desiredOrigin, launchAim);
-                    StageDetectorRunner.playCue(level, desiredOrigin.x, desiredOrigin.y, desiredOrigin.z,
-                            stage.effects().sounds().castSound(), SoundEvents.WIND_CHARGE_THROW, 0.9f, 1.15f);
-                }
-            }
-            case SkillMotionSpec.GravityBallistic grav -> {
-                Vec3 origin = initialCast
-                        ? (originSpec.isPlainEyeForward() ? eyes.add(aim.scale(grav.launchForwardOffset()))
-                        : CastOriginResolver.resolveSafeWorldOrigin(level, player, originSpec, aim))
-                        : new Vec3(inst.posX, inst.posY, inst.posZ);
-                Vec3 dir = initialCast ? aim : new Vec3(inst.dirX, inst.dirY, inst.dirZ);
-                inst.posX = origin.x; inst.posY = origin.y; inst.posZ = origin.z;
-                inst.dirX = dir.x; inst.dirY = dir.y; inst.dirZ = dir.z;
-                inst.velX = dir.x * grav.speedPerTick();
-                inst.velY = dir.y * grav.speedPerTick();
-                inst.velZ = dir.z * grav.speedPerTick();
-                if (initialCast && inst.vfxInstanceId < 0L && assetId != null) {
-                    double life = grav.flightDurationSeconds(stage.cadence().totalTicks()) + spec.vfx().tailSeconds() + 2.0;
-                    inst.vfxInstanceId = VfxServerRuntime.startMoving(assetId,
-                            VfxAnchor.world(level, origin.x, origin.y, origin.z,
-                                    CombatResolver.yawDegFromAim(dir), CombatResolver.pitchDegFromAim(dir)),
-                            Map.of(), life);
-                }
-                if (initialCast) {
-                    StageDetectorRunner.playCue(level, origin.x, origin.y, origin.z,
-                            stage.effects().sounds().castSound(), SoundEvents.WIND_CHARGE_THROW, 0.9f, 1.0f);
-                }
-            }
-            case SkillMotionSpec.ArcBezier arc -> {
-                Vec3 origin = initialCast
-                        ? (originSpec.isPlainEyeForward() ? eyes.add(aim.scale(arc.launchForwardOffset()))
-                        : CastOriginResolver.resolveSafeWorldOrigin(level, player, originSpec, aim))
-                        : new Vec3(inst.posX, inst.posY, inst.posZ);
-                Vec3 aimTarget = initialCast
-                        ? SkillAimQueries.pullCenter(level, eyes, aim, arc.maxRange(), arc.ground().snapDownRange(), lockedTarget)
-                        : origin.add(inst.dirX * arc.maxRange(), 0.0, inst.dirZ * arc.maxRange());
-                inst.posX = origin.x; inst.posY = origin.y; inst.posZ = origin.z;
-                inst.arcOriginX = origin.x; inst.arcOriginY = origin.y; inst.arcOriginZ = origin.z;
-                inst.arcTargetX = aimTarget.x; inst.arcTargetY = aimTarget.y + arc.ground().hoverHeight(); inst.arcTargetZ = aimTarget.z;
-                inst.arcLength = BallisticMotionMath.approximateArcLength(
-                        inst.arcOriginX, inst.arcOriginY, inst.arcOriginZ,
-                        inst.arcTargetX, inst.arcTargetY, inst.arcTargetZ, arc.arcHeight());
-                inst.arcProgress = 0.0;
-                if (initialCast && inst.vfxInstanceId < 0L && assetId != null) {
-                    double life = arc.flightDurationSeconds(stage.cadence().totalTicks()) + spec.vfx().tailSeconds() + 2.0;
-                    inst.vfxInstanceId = VfxServerRuntime.startMoving(assetId,
-                            VfxAnchor.world(level, origin.x, origin.y, origin.z, CombatResolver.yawDegFromAim(aim), 0.0f),
-                            Map.of(), life);
-                }
-                if (initialCast) {
-                    StageDetectorRunner.playCue(level, origin.x, origin.y, origin.z,
-                            stage.effects().sounds().castSound(), SoundEvents.WIND_CHARGE_THROW, 0.9f, 1.05f);
-                }
-            }
-            case SkillMotionSpec.TerrainFollow tf -> {
-                Vec3 hAim = SkillAimQueries.horizontalAim(initialCast ? aim : new Vec3(inst.dirX, 0, inst.dirZ),
-                        player != null ? Math.toRadians(player.getYRot()) : 0.0);
-                float yaw = CombatResolver.yawDegFromAim(hAim);
-                double curX = initialCast && player != null ? player.getX() : inst.posX;
-                double curZ = initialCast && player != null ? player.getZ() : inst.posZ;
-                double curY = initialCast && player != null
-                        ? SkillAimQueries.terrainFollowLaunchY(level, curX, player.getY(), curZ, tf.ground(), st.terrainPosScratch)
-                        : inst.posY;
-                Map<String, Double> params = Map.of("diameter", tf.hitRadius() * 2.0);
-                double life = stage.cadence().totalTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND + spec.vfx().tailSeconds();
-
-                if (initialCast && tf.launchForwardOffset() > 0.0) {
-                    double walked = 0.0;
-                    while (walked < tf.launchForwardOffset() - 1.0e-9) {
-                        double chunk = Math.min(SkillAimQueries.TERRAIN_STEP_SIZE, tf.launchForwardOffset() - walked);
-                        if (!SkillAimQueries.advanceTerrainFollowStep(level, curX, curY, curZ, hAim, chunk,
-                                tf.hitRadius(), tf.ground(), st.terrainSweepScratch)) {
-                            Vec3 hitPos = new Vec3(st.terrainSweepScratch.x, st.terrainSweepScratch.y, st.terrainSweepScratch.z);
-                            if (assetId != null) {
-                                inst.vfxInstanceId = VfxServerRuntime.start(assetId,
-                                        VfxAnchor.world(level, curX, curY, curZ, yaw, 0.0f),
-                                        null, false, params, Math.max(0.8, life));
-                            }
-                            inst.posX = hitPos.x; inst.posY = hitPos.y; inst.posZ = hitPos.z;
-                            StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, player, now, true, LOGGER);
-                            if (inst.vfxInstanceId > 0L) VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().hitSignal(), hitPos, hAim);
-                            if (!initialCast) st.activeStages.remove(inst);
-                            return true;
-                        }
-                        curX = st.terrainSweepScratch.x;
-                        curY = st.terrainSweepScratch.y;
-                        curZ = st.terrainSweepScratch.z;
-                        walked += chunk;
-                    }
-                }
-                inst.posX = curX; inst.posY = curY; inst.posZ = curZ;
-                inst.dirX = hAim.x; inst.dirY = 0.0; inst.dirZ = hAim.z;
-                if (initialCast && inst.vfxInstanceId < 0L && assetId != null) {
-                    inst.vfxInstanceId = VfxServerRuntime.startMoving(assetId,
-                            VfxAnchor.world(level, curX, curY, curZ, yaw, 0.0f), params, Math.max(0.8, life));
-                }
-                if (initialCast) {
-                    StageDetectorRunner.playCue(level, curX, curY, curZ,
-                            stage.effects().sounds().castSound(), SoundEvents.BREEZE_SHOOT, 0.9f, 1.35f);
-                }
-            }
-            case SkillMotionSpec.Stationary s -> {
-                if (initialCast) {
-                    Vec3 center = s.ground().anchorToSurface()
-                            ? SkillAimQueries.pullCenter(level, eyes, aim, s.castRange(), s.ground().snapDownRange(), lockedTarget)
-                            : eyes.add(aim.scale(s.castRange()));
-                    inst.posX = center.x;
-                    inst.posY = center.y + s.ground().hoverHeight();
-                    inst.posZ = center.z;
-                }
-                initTimedField(st, inst, player, initialCast, assetId, now);
-            }
-            case SkillMotionSpec.WallFrame wf -> {
-                Vec3 forward = sweepAim != null ? sweepAim
-                        : SkillAimQueries.horizontalAim(player.getLookAngle(), Math.toRadians(player.getYRot()));
-                Vec3 basePoint = SkillAimQueries.pullCenter(level, player.position().add(0, 1.0, 0),
-                        forward, wf.castDistance(), wf.ground().snapDownRange(), null);
-                inst.wallFrame = NormalWallFrame.fromAim(player.getX(), basePoint.y + wf.ground().hoverHeight(), player.getZ(),
-                        forward.x, forward.z, wf.castDistance(), wf.wallWidth(), wf.wallHeight());
-                inst.posX = inst.wallFrame.centerX();
-                inst.posY = inst.wallFrame.baseY();
-                inst.posZ = inst.wallFrame.centerZ();
-                initTimedField(st, inst, player, initialCast, assetId, now);
-            }
-            case SkillMotionSpec.CasterAttached ca -> {
-                if (stage.detector().shape() == DetectorSpec.Shape.CONE_SWEEP) {
-                    Vec3 dir = sweepAim != null ? sweepAim : SkillAimQueries.horizontalAim(aim, Math.toRadians(player.getYRot()));
-                    inst.dirX = dir.x; inst.dirY = dir.y; inst.dirZ = dir.z;
-                    double vfxDuration = Math.max(0.8,
-                            (stage.cadence().delayTicks() + 12) / ThreeBeatEnvelope.TICKS_PER_SECOND + spec.vfx().tailSeconds());
-                    if (initialCast && assetId != null) {
-                        inst.vfxInstanceId = VfxServerRuntime.start(assetId,
-                                VfxAnchor.entityFacing(player, CombatResolver.yawDegFromAim(dir)),
-                                null, false, Map.of(), vfxDuration);
-                    }
-                    StageDetectorRunner.playCue(level, player.getX(), player.getEyeY(), player.getZ(),
-                            stage.effects().sounds().castSound(), SoundEvents.PLAYER_ATTACK_SWEEP, 1.0f, 0.95f);
-                    if (stage.cadence().delayTicks() <= 0) {
-                        StageDetectorRunner.stepConeSweep(st, level, player, inst.casterUuid, spec, stage,
-                                inst.chargeRatio, dir, now, inst);
-                        if (trySwitchOnKill(st, inst, player, now)) return true;
-                        if (!initialCast) st.activeStages.remove(inst);
-                        return true;
-                    }
-                    inst.endTick = now + stage.cadence().delayTicks();
-                } else {
-                    // Beam-style caster-attached ray
-                    Vec3 muzzle;
-                    Vec3 beamDir;
-                    double initialLen;
-                    if (originSpec.isPlainEyeForward()) {
-                        muzzle = eyes.add(aim.scale(ca.launchForwardOffset()));
-                        beamDir = aim;
-                        initialLen = SkillAimQueries.beamLength(eyes,
-                                SkillAimQueries.traceBeam(level, eyes, aim, ca.launchForwardOffset(), ca.range()),
-                                ca.launchForwardOffset(), ca.range());
-                    } else {
-                        muzzle = CastOriginResolver.resolveSafeWorldOrigin(level, player, originSpec, aim);
-                        Vec3 aimPoint = CastOriginResolver.resolveAimTargetPoint(level, player, eyes, aim,
-                                ca.range() + Math.max(0.0, originSpec.forwardOffset()), spec.targetFilter(), lockedTarget);
-                        beamDir = CastOriginResolver.convergeDirection(muzzle, aimPoint, aim);
-                        var hit = SkillAimQueries.clipBlocks(level, muzzle, muzzle.add(beamDir.scale(ca.range())));
-                        initialLen = hit.getType() == HitResult.Type.MISS ? ca.range() : muzzle.distanceTo(hit.getLocation());
-                    }
-                    inst.posX = muzzle.x; inst.posY = muzzle.y; inst.posZ = muzzle.z;
-                    inst.dirX = beamDir.x; inst.dirY = beamDir.y; inst.dirZ = beamDir.z;
-                    inst.travelled = initialLen;
-
-                    String lp = stage.effects().lengthParam().isBlank() ? "beamLength" : stage.effects().lengthParam();
-                    double life = stage.cadence().totalTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND + spec.vfx().tailSeconds();
-                    if (initialCast && assetId != null) {
-                        inst.vfxInstanceId = VfxServerRuntime.startBeam(assetId,
-                                CastOriginResolver.toVfxAnchor(player, originSpec), life,
-                                muzzle, (lockedTarget != null || !originSpec.isPlainEyeForward()) ? beamDir : null,
-                                lp, initialLen);
-                    }
-                    StageDetectorRunner.playCue(level, player.getX(), player.getEyeY(), player.getZ(),
-                            stage.effects().sounds().castSound(), SoundEvents.BEACON_ACTIVATE, 0.95f, 1.35f);
-                }
-            }
-            case SkillMotionSpec.LinkedTether lt -> {
-                LivingEntity target = lockedTarget;
-                if (target == null) {
-                    var hit = inst.probeHit;
-                    SkillAimQueries.sweepProjectile(level, player, eyes, eyes.add(aim.scale(lt.castRange())),
-                            lt.hitRadius(), hit, false, false, spec.targetFilter());
-                    if (hit.hit && !hit.isBlock && level.getEntity(hit.entityId) instanceof LivingEntity found
-                            && SkillAimQueries.canTarget(player, inst.casterUuid, found, spec.targetFilter())) {
-                        target = found;
-                    }
-                }
-                if (target == null || !target.isAlive() || target.isRemoved()) return false;
-                inst.tetheredTargetUuid = target.getUUID();
-                Vec3 tc = target.getBoundingBox().getCenter();
-                double dist = eyes.distanceTo(tc);
-                Vec3 aimToCenter = dist > 1.0e-5 ? tc.subtract(eyes).scale(1.0 / dist) : aim;
-                Vec3 origin = originSpec.isPlainEyeForward()
-                        ? eyes.add(aimToCenter.scale(originSpec.forwardOffset()))
-                        : CastOriginResolver.resolveSafeWorldOrigin(level, player, originSpec, aimToCenter);
-                Vec3 surface = EntityVfxFit.frontSurfaceContact(origin, target);
-                Vec3 beamDir = CastOriginResolver.convergeDirection(origin, surface, aimToCenter);
-                double reach = Math.max(0.25, origin.distanceTo(surface));
-                String lp = stage.effects().lengthParam().isBlank() ? "reach" : stage.effects().lengthParam();
-                double life = stage.cadence().totalTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND + spec.vfx().tailSeconds();
-                if (initialCast && assetId != null) {
-                    inst.vfxInstanceId = VfxServerRuntime.startBeam(assetId,
-                            CastOriginResolver.toVfxAnchor(player, originSpec), life, origin, beamDir, lp, reach,
-                            Map.of("collarRadius", EntityVfxFit.tetherCollarRadius(target)));
-                }
-                StageDetectorRunner.playCue(level, tc.x, tc.y, tc.z,
-                        stage.effects().sounds().castSound(), SoundEvents.CHAIN_PLACE, 0.95f, 1.25f);
-            }
-            case SkillMotionSpec.Orbit orbit -> {
-                LivingEntity anchorTarget = null;
-                if (orbit.anchor() == SkillMotionSpec.Orbit.AnchorMode.CASTER && player != null) {
-                    anchorTarget = player;
-                } else if (orbit.anchor() == SkillMotionSpec.Orbit.AnchorMode.LOCKED_TARGET) {
-                    anchorTarget = lockedTarget;
-                }
-
-                if (anchorTarget != null && anchorTarget.isAlive() && !anchorTarget.isRemoved()) {
-                    inst.orbitAnchorUuid = anchorTarget.getUUID();
-                    inst.orbitCenterX = anchorTarget.getX();
-                    inst.orbitCenterY = anchorTarget.getY();
-                    inst.orbitCenterZ = anchorTarget.getZ();
-                    inst.orbitAnchorLost = false;
-                } else if (orbit.anchor() == SkillMotionSpec.Orbit.AnchorMode.LOCKED_TARGET
-                        && orbit.onAnchorLost() == SkillMotionSpec.Orbit.OnAnchorLost.EXPIRE && initialCast) {
-                    return false;
-                } else {
-                    inst.orbitAnchorUuid = null;
-                    Vec3 fixedCenter = initialCast
-                            ? new Vec3(eyes.x, player != null ? player.getY() : eyes.y, eyes.z)
-                            : new Vec3(inst.posX, inst.posY, inst.posZ);
-                    inst.orbitCenterX = fixedCenter.x;
-                    inst.orbitCenterY = fixedCenter.y;
-                    inst.orbitCenterZ = fixedCenter.z;
-                    inst.orbitAnchorLost = true;
-                }
-
-                inst.orbitBaseAngleDeg = OrbitMotionMath.baseYawDegFromDir(aim.x, aim.z)
-                        + orbit.initialAngleDeg() + inst.phaseAngleDeg;
-                double durSec = orbit.flightDurationSeconds(stage.cadence().totalTicks());
-                OrbitMotionMath.computePose(
-                        inst.orbitCenterX, inst.orbitCenterY, inst.orbitCenterZ,
-                        inst.orbitBaseAngleDeg, orbit.startRadius(), orbit.endRadius(),
-                        orbit.angularSpeedDegPerSec() * inst.context.speedMultiplier(), orbit.heightOffset(),
-                        0.0, durSec, st.orbitPoseScratch);
-                inst.posX = st.orbitPoseScratch[0];
-                inst.posY = st.orbitPoseScratch[1];
-                inst.posZ = st.orbitPoseScratch[2];
-                inst.dirX = st.orbitPoseScratch[3];
-                inst.dirY = st.orbitPoseScratch[4];
-                inst.dirZ = st.orbitPoseScratch[5];
-                inst.capturePrevPos();
-
-                if (initialCast && inst.vfxInstanceId < 0L && assetId != null) {
-                    double life = durSec + spec.vfx().tailSeconds();
-                    VfxAnchor vfxAnchor = (anchorTarget != null && orbit.anchor() != SkillMotionSpec.Orbit.AnchorMode.FIXED_POINT)
-                            ? VfxAnchor.entity(anchorTarget)
-                            : VfxAnchor.world(level, inst.orbitCenterX, inst.orbitCenterY, inst.orbitCenterZ, 0.0f, 0.0f);
-                    double hitR = orbit.hitRadius() * inst.context.radiusMultiplier();
-                    VfxPayloads.OrbitMotion orbitMsg = new VfxPayloads.OrbitMotion(
-                            orbit.startRadius(), orbit.endRadius(),
-                            orbit.angularSpeedDegPerSec() * inst.context.speedMultiplier(),
-                            inst.orbitBaseAngleDeg, orbit.heightOffset(), durSec);
-                    inst.vfxInstanceId = VfxServerRuntime.startOrbit(assetId, vfxAnchor, orbitMsg,
-                            Map.of("radius", hitR, "diameter", hitR * 2.0), life);
-                }
-                if (initialCast) {
-                    StageDetectorRunner.playCue(level, inst.posX, inst.posY, inst.posZ,
-                            stage.effects().sounds().castSound(), SoundEvents.BEACON_ACTIVATE, 0.85f, 1.35f);
-                }
-            }
-        }
-
-        configureCadenceAndRecast(st, inst, player, stage, now);
-        if (initialCast) {
-            st.activeStages.add(inst);
-        }
-        if (motion instanceof SkillMotionSpec.CasterAttached && stage.detector().shape() == DetectorSpec.Shape.RAY_CAPSULE) {
-            if (inst.cadence != null && inst.cadence.tryPulse(now)) {
-                StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, player, now, true, LOGGER);
-                if (trySwitchOnKill(st, inst, player, now)) return true;
-            }
-        }
-        return true;
-    }
-
-    private static void initTimedField(
-            EngineServerState st, StageInstance inst, ServerPlayer player, boolean initialCast, Identifier assetId, long now
-    ) {
-        SkillSpec spec = inst.spec;
-        SkillStageSpec stage = inst.stage();
-        CadenceSpec cad = stage.cadence();
-        double life = Math.max(1, cad.totalTicks()) / ThreeBeatEnvelope.TICKS_PER_SECOND + spec.vfx().tailSeconds();
-        if (initialCast && inst.vfxInstanceId < 0L && assetId != null) {
-            Map<String, Double> params;
-            float yaw = player != null ? player.getYRot() : 0.0f;
-            if (inst.wallFrame != null) {
-                yaw = CombatResolver.yawDegFromAim(new Vec3(inst.wallFrame.normalX(), 0, inst.wallFrame.normalZ()));
-                params = Map.of("width", inst.wallFrame.wallWidth(), "height", inst.wallFrame.wallHeight());
-            } else {
-                double r = inst.resolvedDetectorRadius;
-                params = r > 0.0 ? Map.of("radius", r, "diameter", r * 2.0) : Map.of();
-            }
-            inst.vfxInstanceId = VfxServerRuntime.start(assetId,
-                    VfxAnchor.world(inst.level, inst.posX, inst.posY, inst.posZ, yaw, 0.0f),
-                    null, false, params, life);
-        }
-        if (initialCast) {
-            var fallback = inst.wallFrame != null ? SoundEvents.SHIELD_BLOCK.value() : SoundEvents.BEACON_ACTIVATE;
-            StageDetectorRunner.playCue(inst.level, inst.posX, inst.posY, inst.posZ,
-                    stage.effects().sounds().castSound(), fallback, 0.95f, 1.0f);
-        }
-    }
-
-    private static void configureCadenceAndRecast(
-            EngineServerState st, StageInstance inst, ServerPlayer player, SkillStageSpec stage, long now
-    ) {
-        CadenceSpec cad = stage.cadence();
-        boolean continuousSustain = inst.sustainSessionId > 0L && inst.spec.sustain().repeatIntervalTicks() == 0;
-        int duration = continuousSustain
-                ? (inst.spec.sustain().maxDurationTicks() > 0 ? inst.spec.sustain().maxDurationTicks() : 20 * 60 * 60)
-                : Math.max(1, cad.totalTicks());
-        if (cad.mode() == CadenceSpec.Mode.THREE_BEAT) {
-            inst.envelope = cad.envelope();
-            int initDelay = cad.initialPulseDelayTicks() > 0 ? cad.initialPulseDelayTicks() : Math.max(0, cad.riseTicks() / 2);
-            inst.cadence = new SkillArchetypeMath.PulseCadence(now + initDelay, duration, cad.intervalTicks());
-            inst.endTick = now + duration;
-        } else if (cad.mode() == CadenceSpec.Mode.PERIODIC) {
-            inst.envelope = null;
-            int initDelay = cad.initialPulseDelayTicks();
-            inst.cadence = new SkillArchetypeMath.PulseCadence(now + initDelay, duration, cad.intervalTicks());
-            inst.endTick = now + duration;
-        } else {
-            inst.envelope = null;
-            inst.cadence = null;
-            if (continuousSustain) {
-                inst.endTick = now + duration;
-            } else if (cad.mode() == CadenceSpec.Mode.DELAYED_CONTACT) {
-                inst.endTick = now + cad.delayTicks();
-            } else if (stage.motion() instanceof SkillMotionSpec.Orbit) {
-                inst.endTick = now + 40L;
-            } else {
-                inst.endTick = Long.MAX_VALUE;
-            }
-        }
-
-        if (player != null && inst.spec.recast().enabled()) {
-            RecastSpec r = inst.spec.recast();
-            boolean eligibleStage = stage.transitions().onRecast().isPresent()
-                    || stage.effects().recastDamage() > 0.0 || stage.effects().recastForceStrength() > 0.0
-                    || !r.recastVfxAsset().isBlank() || !stage.effects().recastVfxAsset().isBlank();
-            if (eligibleStage) {
-                st.recasts.arm(player.getUUID(), inst.spec.id(), inst.activeId,
-                        now + r.minDelayTicks(), now + r.resolveWindowTicks(cad.defaultRecastWindowTicks()), r);
-            }
-        }
-    }
-
     static void stepAll(MinecraftServer server, EngineServerState st, long now) {
         drainPendingSalvos(st, now);
         for (int i = st.activeStages.size() - 1; i >= 0; i--) {
+            if (i >= st.activeStages.size()) {
+                i = st.activeStages.size() - 1;
+                if (i < 0) break;
+            }
             StageInstance inst = st.activeStages.get(i);
             try {
                 inst.capturePrevPos();
-                if (!stepSingle(server, st, inst, i, now)) {
+                if (!StageMotionStepper.stepSingle(server, st, inst, i, now)) {
                     st.stageInteractions.clearStage(inst.activeId);
                     st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
                 }
@@ -767,479 +355,36 @@ final class StageRunner {
             LivingEntity locked = salvo.lockedTargetUuid() != null
                     && salvo.level().getEntity(salvo.lockedTargetUuid()) instanceof LivingEntity le
                     && le.isAlive() && !le.isRemoved() ? le : null;
-            Vec3 origin = caster instanceof ServerPlayer sp ? sp.getEyePosition() : salvo.eyes();
-            Vec3 aim = caster instanceof ServerPlayer sp
+            Vec3 origin = (salvo.trackCasterEyes() && caster instanceof ServerPlayer sp)
+                    ? sp.getEyePosition() : salvo.eyes();
+            Vec3 aim = (salvo.trackCasterEyes() && caster instanceof ServerPlayer sp)
                     ? SkillAimQueries.resolveAim(origin, sp.getViewVector(1.0F), locked, st.vecScratch)
                     : salvo.baseAim();
             var rawSlot = salvo.slot();
+            Vec3 slotDir;
+            if (salvo.trackCasterEyes()) {
+                double baseYaw = Math.atan2(-salvo.baseAim().x, salvo.baseAim().z);
+                double liveYaw = Math.atan2(-aim.x, aim.z);
+                double dYaw = liveYaw - baseYaw;
+                double c = Math.cos(dYaw), s = Math.sin(dYaw);
+                double rx = rawSlot.dirX() * c - rawSlot.dirZ() * s;
+                double rz = rawSlot.dirX() * s + rawSlot.dirZ() * c;
+                double ry = rawSlot.dirY() + (aim.y - salvo.baseAim().y);
+                Vec3 rotated = new Vec3(rx, ry, rz);
+                slotDir = rotated.lengthSqr() > 1.0e-8 ? rotated.normalize() : aim;
+            } else {
+                slotDir = new Vec3(rawSlot.dirX(), rawSlot.dirY(), rawSlot.dirZ());
+            }
             var liveSlot = new SpawnPatternCalculator.SpawnSlot(
                     rawSlot.index(), rawSlot.total(),
                     rawSlot.offsetX(), rawSlot.offsetY(), rawSlot.offsetZ(),
-                    aim.x, aim.y, aim.z, rawSlot.phaseAngleDeg(), 0);
+                    slotDir.x, slotDir.y, slotDir.z, rawSlot.phaseAngleDeg(), 0);
             launchSlotInstance(st, salvo.level(), caster, salvo.spec(), salvo.stageIndex(), salvo.context(),
-                    liveSlot, -1L, 0L, salvo.comboStepIndex(), now, origin, aim, salvo.sweepAim(), locked);
+                    liveSlot, -1L, salvo.sustainSessionId(), salvo.comboStepIndex(), now, origin, aim, salvo.sweepAim(), locked);
         }
     }
 
-    /** Returns {@code true} if the stage instance remains active after this tick. */
-    private static boolean stepSingle(
-            MinecraftServer server, EngineServerState st, StageInstance inst, int listIndex, long now
-    ) {
-        inst.resetStepOutcome();
-        SkillStageSpec stage = inst.stage();
-        SkillMotionSpec motion = stage.motion();
-        Entity caster = CombatResolver.resolveCasterEntity(inst.level, inst.casterUuid, inst.casterRef);
-        if (inst.sustainSessionId > 0L && inst.vfxInstanceId > 0L && (now - inst.stageStartTick) % 40L == 0L) {
-            VfxServerRuntime.extendMinimumSeconds(inst.vfxInstanceId, 8.0);
-        }
-
-        switch (motion) {
-            case SkillMotionSpec.Straight straight -> {
-                if (straight.maxBounces() > 0 && inst.level.getGameTime() == inst.launchTick) return true;
-                applyHomingIfEnabled(st, inst, caster, straight.homing(), now);
-                if (straight.homing().active()) {
-                    inst.straightKinematics.steerDirection(inst.dirX, inst.dirY, inst.dirZ);
-                }
-                ProjectileKinematics.Event term = inst.straightKinematics.step(
-                        stageProbe(st, inst, straight), inst.probeHit, inst.context.speedMultiplier());
-                inst.posX = inst.straightKinematics.x();
-                inst.posY = inst.straightKinematics.y();
-                inst.posZ = inst.straightKinematics.z();
-                inst.dirX = inst.straightKinematics.dirX();
-                inst.dirY = inst.straightKinematics.dirY();
-                inst.dirZ = inst.straightKinematics.dirZ();
-                if ((straight.homing().active() || inst.vfxServerWorldDriven) && inst.vfxInstanceId > 0L) {
-                    VfxServerRuntime.moveWorld(inst.vfxInstanceId, new Vec3(inst.posX, inst.posY, inst.posZ));
-                }
-                if (term != null) {
-                    if (StageInteractionRunner.checkIncomingTerminalInteraction(st, inst, now)) {
-                        if (inst.pendingCancel) {
-                            st.activeStages.remove(listIndex);
-                            VfxServerRuntime.stop(inst.vfxInstanceId);
-                            return false;
-                        }
-                        return true;
-                    }
-                    return finishMovingTerminal(st, inst, caster, listIndex, now,
-                            switch (term.kind()) {
-                                case BLOCK -> BallisticMotionMath.Outcome.BLOCK_HIT;
-                                case ENTITY -> BallisticMotionMath.Outcome.ENTITY_HIT;
-                                case UNLOADED -> BallisticMotionMath.Outcome.UNLOADED;
-                                default -> BallisticMotionMath.Outcome.EXPIRED;
-                            }, term.targetEntityId());
-                }
-                tickPeriodicDetectorIfArmed(st, inst, caster, now);
-                if (trySwitchOnKill(st, inst, caster, now)) return true;
-                return true;
-            }
-            case SkillMotionSpec.GravityBallistic grav -> {
-                applyHomingIfEnabled(st, inst, caster, grav.homing(), now);
-                if (grav.homing().active()) {
-                    double curSpeed = Math.hypot(Math.hypot(inst.velX, inst.velY), inst.velZ);
-                    inst.velX = inst.dirX * curSpeed;
-                    inst.velY = inst.dirY * curSpeed;
-                    inst.velZ = inst.dirZ * curSpeed;
-                }
-                BallisticMotionMath.GroundProbe gp = (wx, refY, wz, su, md) ->
-                        SkillAimQueries.sampleTerrainSurfaceY(inst.level, wx, refY, wz, su, md, st.terrainPosScratch);
-                BallisticMotionMath.SegmentSweepProbe sp = SkillAimQueries.segmentProbe(
-                        inst.level, caster, grav.maxBounces() > 0, inst.spec.targetFilter());
-                BallisticMotionMath.stepGravity(inst.posX, inst.posY, inst.posZ,
-                        inst.velX, inst.velY, inst.velZ, grav.gravityPerTick(), grav.hitRadius(),
-                        grav.ground(), gp, sp, inst.probeHit, st.motionStepScratch);
-                var step = st.motionStepScratch;
-                inst.posX = step.x; inst.posY = step.y; inst.posZ = step.z;
-                inst.velX = step.vx; inst.velY = step.vy; inst.velZ = step.vz;
-                inst.travelled += step.segmentTravelled;
-                double vLen = Math.hypot(Math.hypot(inst.velX, inst.velY), inst.velZ);
-                if (vLen > 1.0e-6) {
-                    inst.dirX = inst.velX / vLen; inst.dirY = inst.velY / vLen; inst.dirZ = inst.velZ / vLen;
-                }
-                VfxServerRuntime.moveWorld(inst.vfxInstanceId, new Vec3(inst.posX, inst.posY, inst.posZ));
-                BallisticMotionMath.Outcome outcome = step.outcome;
-                if (outcome == BallisticMotionMath.Outcome.CONTINUE && inst.travelled >= grav.maxRange() - 1.0e-9) {
-                    outcome = BallisticMotionMath.Outcome.EXPIRED;
-                }
-                if (outcome != BallisticMotionMath.Outcome.CONTINUE) {
-                    if (StageInteractionRunner.checkIncomingTerminalInteraction(st, inst, now)) {
-                        if (inst.pendingCancel) {
-                            st.activeStages.remove(listIndex);
-                            VfxServerRuntime.stop(inst.vfxInstanceId);
-                            return false;
-                        }
-                        return true;
-                    }
-                    return finishMovingTerminal(st, inst, caster, listIndex, now, outcome, step.targetEntityId);
-                }
-                tickPeriodicDetectorIfArmed(st, inst, caster, now);
-                if (trySwitchOnKill(st, inst, caster, now)) return true;
-                return true;
-            }
-            case SkillMotionSpec.ArcBezier arc -> {
-                double ds = (arc.speedPerTick() * inst.context.speedMultiplier()) / Math.max(1.0e-4, inst.arcLength);
-                double nextS = Math.min(1.0, inst.arcProgress + ds);
-                BallisticMotionMath.GroundProbe gp = (wx, refY, wz, su, md) ->
-                        SkillAimQueries.sampleTerrainSurfaceY(inst.level, wx, refY, wz, su, md, st.terrainPosScratch);
-                BallisticMotionMath.SegmentSweepProbe sp = SkillAimQueries.segmentProbe(
-                        inst.level, caster, false, inst.spec.targetFilter());
-                BallisticMotionMath.stepArcSegment(
-                        inst.posX, inst.posY, inst.posZ,
-                        inst.arcOriginX, inst.arcOriginY, inst.arcOriginZ,
-                        inst.arcTargetX, inst.arcTargetY, inst.arcTargetZ,
-                        arc.arcHeight(), inst.arcProgress, nextS, arc.hitRadius(),
-                        arc.ground(), gp, sp, inst.probeHit, st.motionPosScratch, st.motionStepScratch);
-                var step = st.motionStepScratch;
-                inst.arcProgress = nextS;
-                inst.posX = step.x; inst.posY = step.y; inst.posZ = step.z;
-                inst.travelled += step.segmentTravelled;
-                VfxServerRuntime.moveWorld(inst.vfxInstanceId, new Vec3(inst.posX, inst.posY, inst.posZ));
-                if (step.outcome != BallisticMotionMath.Outcome.CONTINUE) {
-                    if (StageInteractionRunner.checkIncomingTerminalInteraction(st, inst, now)) {
-                        if (inst.pendingCancel) {
-                            st.activeStages.remove(listIndex);
-                            VfxServerRuntime.stop(inst.vfxInstanceId);
-                            return false;
-                        }
-                        return true;
-                    }
-                    return finishMovingTerminal(st, inst, caster, listIndex, now, step.outcome, step.targetEntityId);
-                }
-                tickPeriodicDetectorIfArmed(st, inst, caster, now);
-                if (trySwitchOnKill(st, inst, caster, now)) return true;
-                return true;
-            }
-            case SkillMotionSpec.TerrainFollow tf -> {
-                applyHomingIfEnabled(st, inst, caster, tf.homing(), now);
-                Vec3 hAim = SkillAimQueries.horizontalAim(new Vec3(inst.dirX, 0.0, inst.dirZ), 0.0);
-                inst.dirX = hAim.x; inst.dirY = 0.0; inst.dirZ = hAim.z;
-                double remaining = Math.max(0.0, tf.maxRange() - inst.travelled);
-                double advance = Math.min(tf.speedPerTick() * inst.context.speedMultiplier(), remaining);
-                double checkX = inst.posX + inst.dirX * advance;
-                double checkZ = inst.posZ + inst.dirZ * advance;
-                if (!inst.level.isLoaded(st.terrainPosScratch.set((int) Math.floor(checkX), (int) Math.floor(inst.posY), (int) Math.floor(checkZ)))) {
-                    st.activeStages.remove(listIndex);
-                    VfxServerRuntime.stop(inst.vfxInstanceId);
-                    return false;
-                }
-                double moved = 0.0;
-                boolean clear = true;
-                while (moved < advance - 1.0e-9 && clear) {
-                    double chunk = Math.min(SkillAimQueries.TERRAIN_STEP_SIZE, advance - moved);
-                    clear = SkillAimQueries.advanceTerrainFollowStep(
-                            inst.level, inst.posX, inst.posY, inst.posZ, hAim, chunk,
-                            tf.hitRadius(), tf.ground(), st.terrainSweepScratch);
-                    inst.posX = st.terrainSweepScratch.x;
-                    inst.posY = st.terrainSweepScratch.y;
-                    inst.posZ = st.terrainSweepScratch.z;
-                    moved += chunk;
-                }
-                Vec3 curPos = new Vec3(inst.posX, inst.posY, inst.posZ);
-                VfxServerRuntime.moveWorld(inst.vfxInstanceId, curPos);
-                if (!clear) {
-                    if (inst.cadence != null && inst.cadence.tryPulse(now)) {
-                        StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, caster, now, true, LOGGER);
-                    }
-                    return finishMovingTerminal(st, inst, caster, listIndex, now, BallisticMotionMath.Outcome.BLOCK_HIT, -1);
-                }
-                inst.travelled += advance;
-                tickPeriodicDetectorIfArmed(st, inst, caster, now);
-                if (trySwitchOnKill(st, inst, caster, now)) return true;
-                if (now >= inst.endTick || inst.travelled >= tf.maxRange() - 1.0e-9) {
-                    return finishMovingTerminal(st, inst, caster, listIndex, now, BallisticMotionMath.Outcome.EXPIRED, -1);
-                }
-                return true;
-            }
-            case SkillMotionSpec.Stationary ignored -> {
-                if (now >= inst.endTick) {
-                    boolean hasEndPop = !stage.effects().endPopDamageExpr().isConstant()
-                            || stage.effects().endPopDamage() > 0.0
-                            || stage.effects().endPopKnockback() > 0.0;
-                    if (hasEndPop) {
-                        VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(),
-                                new Vec3(inst.posX, inst.posY + 0.6, inst.posZ), new Vec3(0, 0, 1));
-                        StageDetectorRunner.resolveEndOrRecastBurst(st, inst, caster,
-                                stage.effects().endPopDamageExpr(), stage.effects().endPopKnockback(),
-                                "", SoundEvents.WIND_CHARGE_BURST.value(), LOGGER);
-                        if (stage.transitions().onKill().isPresent() && inst.consumeKillAnchor()) {
-                            return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onKill(), true);
-                        }
-                    }
-                    return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onExpire(), false);
-                }
-                boolean active = inst.envelope == null
-                        || (inst.sustainSessionId > 0L && inst.spec.sustain().repeatIntervalTicks() == 0)
-                        || inst.envelope.isGameplayActive(now - inst.stageStartTick);
-                if (active) {
-                    boolean pulse = inst.cadence != null && inst.cadence.tryPulse(now);
-                    StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, caster, now, pulse, LOGGER);
-                    if (trySwitchOnKill(st, inst, caster, now)) return true;
-                }
-                return true;
-            }
-            case SkillMotionSpec.WallFrame ignored -> {
-                if (now >= inst.endTick) {
-                    return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onExpire(), false);
-                }
-                boolean active = inst.envelope == null
-                        || (inst.sustainSessionId > 0L && inst.spec.sustain().repeatIntervalTicks() == 0)
-                        || inst.envelope.isGameplayActive(now - inst.stageStartTick);
-                if (active) {
-                    boolean pulse = inst.cadence != null && inst.cadence.tryPulse(now);
-                    StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, caster, now, pulse, LOGGER);
-                    if (trySwitchOnKill(st, inst, caster, now)) return true;
-                }
-                return true;
-            }
-            case SkillMotionSpec.CasterAttached ca -> {
-                if (stage.detector().shape() == DetectorSpec.Shape.CONE_SWEEP) {
-                    if (now < inst.endTick) return true;
-                    if (caster instanceof ServerPlayer sp && sp.level() == inst.level && EngineHudSync.canCast(sp)) {
-                        StageDetectorRunner.stepConeSweep(st, inst.level, sp, inst.casterUuid, inst.spec, stage,
-                                inst.chargeRatio, new Vec3(inst.dirX, inst.dirY, inst.dirZ), now, inst);
-                        if (trySwitchOnKill(st, inst, sp, now)) return true;
-                    }
-                    st.activeStages.remove(listIndex);
-                    return false;
-                }
-                // Beam tracking caster aim
-                ServerPlayer sp = server.getPlayerList().getPlayer(inst.casterUuid);
-                if (sp == null && inst.casterRef != null && inst.casterRef.get() instanceof ServerPlayer cached) sp = cached;
-                if (sp == null || sp.level() != inst.level || !EngineHudSync.canCast(sp)) {
-                    st.activeStages.remove(listIndex);
-                    VfxServerRuntime.stop(inst.vfxInstanceId);
-                    return false;
-                }
-                if (inst.cadence != null && inst.cadence.isExpired(now)) {
-                    return handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().onExpire(), true);
-                }
-                Vec3 eyes = sp.getEyePosition();
-                LivingEntity target = TargetLockService.resolveLockedTargetForCast(st, sp, inst.spec, eyes);
-                Vec3 aim = SkillAimQueries.resolveAim(eyes, sp.getLookAngle(), target, st.vecScratch);
-                CastOriginSpec originSpec = inst.spec.resolvedCastOrigin();
-                Vec3 muzzle;
-                Vec3 beamDir;
-                double len;
-                boolean sendPose;
-                if (originSpec.isPlainEyeForward()) {
-                    muzzle = eyes.add(aim.scale(ca.launchForwardOffset()));
-                    beamDir = aim;
-                    len = SkillAimQueries.beamLength(eyes,
-                            SkillAimQueries.traceBeam(inst.level, eyes, aim, ca.launchForwardOffset(), ca.range()),
-                            ca.launchForwardOffset(), ca.range());
-                    sendPose = target != null;
-                } else {
-                    muzzle = CastOriginResolver.resolveSafeWorldOrigin(inst.level, sp, originSpec, aim);
-                    Vec3 aimPoint = CastOriginResolver.resolveAimTargetPoint(inst.level, sp, eyes, aim,
-                            ca.range() + Math.max(0.0, originSpec.forwardOffset()), inst.spec.targetFilter(), target);
-                    beamDir = CastOriginResolver.convergeDirection(muzzle, aimPoint, aim);
-                    var hit = SkillAimQueries.clipBlocks(inst.level, muzzle, muzzle.add(beamDir.scale(ca.range())));
-                    len = hit.getType() == HitResult.Type.MISS ? ca.range() : muzzle.distanceTo(hit.getLocation());
-                    sendPose = true;
-                }
-                inst.posX = muzzle.x; inst.posY = muzzle.y; inst.posZ = muzzle.z;
-                inst.dirX = beamDir.x; inst.dirY = beamDir.y; inst.dirZ = beamDir.z;
-                inst.travelled = len;
-                String lp = stage.effects().lengthParam().isBlank() ? "beamLength" : stage.effects().lengthParam();
-                VfxServerRuntime.updateBeamAnchor(inst.vfxInstanceId, muzzle, sendPose ? beamDir : null, lp, len);
-                boolean pulse = inst.cadence != null && inst.cadence.tryPulse(now);
-                if (pulse) {
-                    StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, sp, now, true, LOGGER);
-                    if (trySwitchOnKill(st, inst, sp, now)) return true;
-                }
-                return true;
-            }
-            case SkillMotionSpec.LinkedTether lt -> {
-                ServerPlayer sp = server.getPlayerList().getPlayer(inst.casterUuid);
-                if (sp == null && inst.casterRef != null && inst.casterRef.get() instanceof ServerPlayer cached) sp = cached;
-                Entity te = inst.tetheredTargetUuid == null ? null : inst.level.getEntity(inst.tetheredTargetUuid);
-                if (sp == null || sp.level() != inst.level || !EngineHudSync.canCast(sp)
-                        || !(te instanceof LivingEntity target) || !target.isAlive() || target.isRemoved()) {
-                    st.activeStages.remove(listIndex);
-                    VfxServerRuntime.stop(inst.vfxInstanceId);
-                    return false;
-                }
-                Vec3 eyes = sp.getEyePosition();
-                Vec3 tc = target.getBoundingBox().getCenter();
-                double dist = eyes.distanceTo(tc);
-                if (dist > lt.breakRange()) {
-                    if (stage.effects().breakDamage() > 0.0) {
-                        var src = CombatResolver.bypassCooldownMagicSource(inst.level, sp);
-                        var outcome = CombatResolver.applyHitDamage(inst.level, src, target, stage.effects().breakDamage());
-                        CombatResolver.applySkillHitEffects(st, inst.level, sp, inst.casterUuid, target, inst.spec, tc, outcome);
-                        CombatResolver.recordKillIfDead(inst, outcome, target);
-                    }
-                    if (trySwitchOnKill(st, inst, sp, now)) return true;
-                    Identifier breakId = EngineHudSync.resolveAssetId(st, LOGGER, stage.effects().secondaryVfxAsset());
-                    if (breakId != null) {
-                        VfxServerRuntime.start(breakId, VfxAnchor.world(inst.level, tc.x, tc.y, tc.z, 0, 0),
-                                null, false, Map.of(), 0.8);
-                    }
-                    StageDetectorRunner.playCue(inst.level, tc.x, tc.y, tc.z,
-                            stage.effects().sounds().endSound(), SoundEvents.CHAIN_BREAK, 0.95f, 1.1f);
-                    st.activeStages.remove(listIndex);
-                    VfxServerRuntime.stop(inst.vfxInstanceId);
-                    return false;
-                }
-                if (now >= inst.endTick) {
-                    return handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().onExpire(), false);
-                }
-                Vec3 aimToCenter = dist > 1.0e-5 ? tc.subtract(eyes).scale(1.0 / dist) : sp.getLookAngle();
-                CastOriginSpec originSpec = inst.spec.resolvedCastOrigin();
-                Vec3 origin = originSpec.isPlainEyeForward()
-                        ? eyes.add(aimToCenter.scale(originSpec.forwardOffset()))
-                        : CastOriginResolver.resolveSafeWorldOrigin(inst.level, sp, originSpec, aimToCenter);
-                Vec3 surface = EntityVfxFit.frontSurfaceContact(origin, target);
-                Vec3 beamDir = CastOriginResolver.convergeDirection(origin, surface, aimToCenter);
-                String lp = stage.effects().lengthParam().isBlank() ? "reach" : stage.effects().lengthParam();
-                VfxServerRuntime.updateBeamAnchor(inst.vfxInstanceId, origin, beamDir, lp, Math.max(0.25, origin.distanceTo(surface)));
-                boolean pulse = inst.cadence != null && inst.cadence.tryPulse(now);
-                if (pulse) {
-                    StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, sp, now, true, LOGGER);
-                    if (trySwitchOnKill(st, inst, sp, now)) return true;
-                }
-                return true;
-            }
-            case SkillMotionSpec.Orbit orbit -> {
-                if (now >= inst.endTick) {
-                    if (stage.effects().endPopDamage() > 0.0 || stage.effects().endPopKnockback() > 0.0) {
-                        VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(),
-                                new Vec3(inst.posX, inst.posY, inst.posZ), new Vec3(inst.dirX, 0, inst.dirZ));
-                        StageDetectorRunner.resolveEndOrRecastBurst(st, inst, caster,
-                                stage.effects().endPopDamage(), stage.effects().endPopKnockback(),
-                                "", SoundEvents.WIND_CHARGE_BURST.value(), LOGGER);
-                        if (stage.transitions().onKill().isPresent() && inst.consumeKillAnchor()) {
-                            return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onKill(), true);
-                        }
-                    }
-                    return handleTransitionOrStop(st, inst, caster, listIndex, now, stage.transitions().onExpire(), false);
-                }
-                if (!inst.orbitAnchorLost && orbit.anchor() != SkillMotionSpec.Orbit.AnchorMode.FIXED_POINT) {
-                    Entity anchor = orbit.anchor() == SkillMotionSpec.Orbit.AnchorMode.CASTER
-                            ? caster
-                            : (inst.orbitAnchorUuid == null ? null : inst.level.getEntity(inst.orbitAnchorUuid));
-                    if (anchor == null || !anchor.isAlive() || anchor.isRemoved() || anchor.level() != inst.level) {
-                        if (orbit.onAnchorLost() == SkillMotionSpec.Orbit.OnAnchorLost.EXPIRE) {
-                            st.activeStages.remove(listIndex);
-                            VfxServerRuntime.stop(inst.vfxInstanceId);
-                            return false;
-                        }
-                        inst.orbitAnchorLost = true;
-                        if (inst.vfxInstanceId > 0L) {
-                            VfxServerRuntime.freezeWorldPosition(inst.vfxInstanceId,
-                                    new Vec3(inst.orbitCenterX, inst.orbitCenterY, inst.orbitCenterZ));
-                        }
-                    } else {
-                        inst.orbitCenterX = anchor.getX();
-                        inst.orbitCenterY = anchor.getY();
-                        inst.orbitCenterZ = anchor.getZ();
-                    }
-                }
-                double elapsedSec = (now - inst.stageStartTick) / ThreeBeatEnvelope.TICKS_PER_SECOND;
-                double durSec = orbit.flightDurationSeconds(stage.cadence().totalTicks());
-                OrbitMotionMath.computePose(
-                        inst.orbitCenterX, inst.orbitCenterY, inst.orbitCenterZ,
-                        inst.orbitBaseAngleDeg, orbit.startRadius(), orbit.endRadius(),
-                        orbit.angularSpeedDegPerSec() * inst.context.speedMultiplier(), orbit.heightOffset(),
-                        elapsedSec, durSec, st.orbitPoseScratch);
-                inst.posX = st.orbitPoseScratch[0];
-                inst.posY = st.orbitPoseScratch[1];
-                inst.posZ = st.orbitPoseScratch[2];
-                inst.dirX = st.orbitPoseScratch[3];
-                inst.dirY = st.orbitPoseScratch[4];
-                inst.dirZ = st.orbitPoseScratch[5];
-
-                boolean active = inst.envelope == null
-                        || (inst.sustainSessionId > 0L && inst.spec.sustain().repeatIntervalTicks() == 0)
-                        || inst.envelope.isGameplayActive(now - inst.stageStartTick);
-                if (active) {
-                    boolean pulse = inst.cadence != null
-                            ? inst.cadence.tryPulse(now)
-                            : stage.detector().shape() == DetectorSpec.Shape.POINT_SPHERE;
-                    StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, caster, now, pulse, LOGGER);
-                    if (trySwitchOnKill(st, inst, caster, now)) return true;
-                }
-                return true;
-            }
-        }
-    }
-
-    private static void tickPeriodicDetectorIfArmed(EngineServerState st, StageInstance inst, Entity caster, long now) {
-        if (inst.cadence == null) return;
-        CadenceSpec.Mode m = inst.stage().cadence().mode();
-        if ((m == CadenceSpec.Mode.PERIODIC || m == CadenceSpec.Mode.THREE_BEAT) && inst.cadence.tryPulse(now)) {
-            StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, caster, now, true, LOGGER);
-        }
-    }
-
-    private static boolean finishMovingTerminal(
-            EngineServerState st, StageInstance inst, Entity caster, int listIndex, long now,
-            BallisticMotionMath.Outcome outcome, int targetEntityId
-    ) {
-        SkillStageSpec stage = inst.stage();
-        StageTransitions tr = stage.transitions();
-        Vec3 pos = new Vec3(inst.posX, inst.posY, inst.posZ);
-        Vec3 aim = new Vec3(inst.dirX, inst.dirY, inst.dirZ);
-
-        if (outcome == BallisticMotionMath.Outcome.UNLOADED) {
-            st.activeStages.remove(listIndex);
-            VfxServerRuntime.stop(inst.vfxInstanceId);
-            return false;
-        }
-
-        // 1. New hover_height stop semantics: do NOT detonate block impact; hover cleanly & follow on_ground_hover!
-        if (outcome == BallisticMotionMath.Outcome.HOVER_LANDED) {
-            if (tr.onGroundHover().isPresent()) {
-                return handleTransitionOrStop(st, inst, caster, listIndex, now, tr.onGroundHover(), false);
-            }
-            if (stage.effects().explodeOnExpire()) {
-                VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(), pos, aim);
-                StageDetectorRunner.resolveImpact(st, inst.level, inst.casterUuid, caster, inst.spec, stage,
-                        inst.chargeRatio, pos, aim, -1, inst, LOGGER);
-                if (tr.onKill().isPresent() && inst.consumeKillAnchor()) {
-                    return handleTransitionOrStop(st, inst, caster, listIndex, now, tr.onKill(), true);
-                }
-            } else {
-                VfxServerRuntime.stop(inst.vfxInstanceId);
-            }
-            st.activeStages.remove(listIndex);
-            return false;
-        }
-
-        // 2. Block/Entity/Expire transitions & impacts
-        StageTransitions.Target next = switch (outcome) {
-            case BLOCK_HIT -> tr.onBlockHit();
-            case ENTITY_HIT -> tr.onEntityHit();
-            case EXPIRED -> tr.onExpire();
-            default -> StageTransitions.Target.NONE;
-        };
-
-        boolean shouldExplode = outcome == BallisticMotionMath.Outcome.BLOCK_HIT
-                || outcome == BallisticMotionMath.Outcome.ENTITY_HIT
-                || (outcome == BallisticMotionMath.Outcome.EXPIRED && stage.effects().explodeOnExpire());
-        if (shouldExplode && !(stage.motion() instanceof SkillMotionSpec.TerrainFollow)) {
-            VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(), pos, aim);
-            StageDetectorRunner.resolveImpact(st, inst.level, inst.casterUuid, caster, inst.spec, stage,
-                    inst.chargeRatio, pos, aim, targetEntityId, inst, LOGGER);
-        } else if (stage.motion() instanceof SkillMotionSpec.TerrainFollow) {
-            VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(), pos, aim);
-            StageDetectorRunner.playCue(inst.level, pos.x, pos.y, pos.z,
-                    stage.effects().sounds().endSound(), SoundEvents.WIND_CHARGE_BURST.value(), 0.85f, 1.3f);
-        }
-
-        if (tr.onKill().isPresent() && inst.consumeKillAnchor()) {
-            return handleTransitionOrStop(st, inst, caster, listIndex, now, tr.onKill(), true);
-        }
-        if (next.isPresent()) {
-            return handleTransitionOrStop(st, inst, caster, listIndex, now, next, true);
-        }
-        if (!shouldExplode && !(stage.motion() instanceof SkillMotionSpec.TerrainFollow)) {
-            VfxServerRuntime.stop(inst.vfxInstanceId);
-        }
-        st.activeStages.remove(listIndex);
-        return false;
-    }
-
-    private static boolean trySwitchOnKill(
+    static boolean trySwitchOnKill(
             EngineServerState st, StageInstance inst, Entity caster, long now
     ) {
         StageTransitions.Target killTarget = inst.stage().transitions().onKill();
@@ -1253,7 +398,7 @@ final class StageRunner {
             StageTransitions.Target target, boolean keepVfxIfNone
     ) {
         if (target == null || !target.isPresent()) {
-            st.activeStages.remove(listIndex);
+            removeSameElement(st.activeStages, listIndex, inst);
             if (!keepVfxIfNone) VfxServerRuntime.stop(inst.vfxInstanceId);
             return false;
         }
@@ -1284,6 +429,7 @@ final class StageRunner {
         SkillStageSpec nextStage = inst.stage();
         inst.resolvedDetectorRadius = EngineExprSupport.evalDetectorRadius(
                 st, inst.spec, nextStage, caster, inst.comboStepIndex, nextContext, now);
+        Vec3 baseOrigin = new Vec3(inst.posX, inst.posY, inst.posZ);
         Vec3 baseDir = new Vec3(inst.dirX, inst.dirY, inst.dirZ);
         List<SpawnPatternCalculator.SpawnSlot> patternSlots = List.of();
         if (nextStage.spawnPattern().effectiveCount() > 1) {
@@ -1318,21 +464,21 @@ final class StageRunner {
             }
         }
         ServerPlayer sp = caster instanceof ServerPlayer pCaster ? pCaster : null;
-        if (!initStage(st, inst, sp, false, p, new Vec3(inst.dirX, inst.dirY, inst.dirZ),
+        if (!StageInitializer.initStage(st, inst, sp, false, p, new Vec3(inst.dirX, inst.dirY, inst.dirZ),
                 new Vec3(inst.dirX, 0.0, inst.dirZ), null, now)) {
             st.activeStages.remove(inst);
             VfxServerRuntime.stop(inst.vfxInstanceId);
             return false;
         }
         if (patternSlots.size() > 1) {
-            Vec3 baseOrigin = new Vec3(inst.posX, inst.posY, inst.posZ);
             for (int s = 1; s < patternSlots.size(); s++) {
                 SpawnPatternCalculator.SpawnSlot extra = patternSlots.get(s);
                 if (extra.delayTicks() > 0) {
                     st.pendingSalvos.add(new EngineServerState.PendingSalvo(
                             inst.level, inst.casterUuid, inst.casterRef, inst.spec,
                             nextIdx, nextContext, extra, baseOrigin, baseDir,
-                            new Vec3(baseDir.x, 0.0, baseDir.z), null, now + extra.delayTicks()));
+                            new Vec3(baseDir.x, 0.0, baseDir.z), null, now + extra.delayTicks(),
+                            inst.comboStepIndex, inst.sustainSessionId, false));
                 } else {
                     launchSlotInstance(st, inst.level, caster, inst.spec, nextIdx, nextContext,
                             extra, -1L, inst.sustainSessionId, inst.comboStepIndex, now, baseOrigin, baseDir,
@@ -1344,13 +490,16 @@ final class StageRunner {
     }
 
     static void stopSustainedStages(EngineServerState st, UUID casterUuid, long sessionId) {
+        st.pendingSalvos.removeIf(p -> sessionId > 0L
+                ? p.sustainSessionId() == sessionId
+                : (casterUuid != null && casterUuid.equals(p.casterUuid()) && p.sustainSessionId() > 0L));
         for (int i = st.activeStages.size() - 1; i >= 0; i--) {
             StageInstance inst = st.activeStages.get(i);
             boolean matchesSession = sessionId > 0L
                     ? inst.sustainSessionId == sessionId
                     : (casterUuid != null && casterUuid.equals(inst.casterUuid) && inst.sustainSessionId > 0L);
             if (!matchesSession) continue;
-            st.activeStages.remove(i);
+            removeSameElement(st.activeStages, i, inst);
             st.stageInteractions.clearStage(inst.activeId);
             st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
             VfxServerRuntime.stop(inst.vfxInstanceId);
@@ -1367,85 +516,13 @@ final class StageRunner {
         return raw.lengthSqr() > 1.0e-8 ? raw.normalize() : new Vec3(0.0, 0.0, 1.0);
     }
 
-    private static void applyHomingIfEnabled(
-            EngineServerState st, StageInstance inst, Entity caster, HomingSpec homing, long now
-    ) {
-        if (homing == null || !homing.active()) return;
-        double r = homing.seekRadius();
-        AABB box = new AABB(inst.posX - r, inst.posY - r, inst.posZ - r,
-                inst.posX + r, inst.posY + r, inst.posZ + r);
-        List<Entity> nearby = inst.level.getEntities(caster, box,
-                e -> SkillAimQueries.canTarget(caster, inst.casterUuid, e, inst.spec.targetFilter()));
-        if (nearby.isEmpty()) return;
-
-        UUID locked = homing.preferLockedTarget() ? StageDetectorRunner.lockedUuid(st, inst.casterUuid) : null;
-        StageDetectorRunner.collectCandidates(st, inst.level, inst.casterUuid, caster,
-                inst.spec, homing.selector(), nearby, now, locked);
-        double minCos = homing.maxConeDeg() >= 179.9 ? -1.0 : Math.cos(Math.toRadians(homing.maxConeDeg()));
-        TargetSelector.LosProbe los = (x0, y0, z0, x1, y1, z1) ->
-                SkillAimQueries.hasLineOfSight(inst.level, new Vec3(x0, y0, z0), new Vec3(x1, y1, z1));
-
-        int idx = TargetSelector.pickBestIndex(inst.posX, inst.posY, inst.posZ,
-                inst.dirX, inst.dirY, inst.dirZ, minCos, r, homing.selector(),
-                st.selectorCandidatesScratch, los);
-        if (idx < 0) return;
-
-        var chosen = st.selectorCandidatesScratch.get(idx);
-        BallisticMotionMath.steerDirection(inst.dirX, inst.dirY, inst.dirZ,
-                chosen.centerX() - inst.posX, chosen.centerY() - inst.posY, chosen.centerZ() - inst.posZ,
-                homing.turnRateDegPerTick(), st.vecScratch);
-        inst.dirX = st.vecScratch[0];
-        inst.dirY = st.vecScratch[1];
-        inst.dirZ = st.vecScratch[2];
-    }
-
-    private static ProjectileKinematics.HitProbe stageProbe(
-            EngineServerState st, StageInstance inst, SkillMotionSpec.Straight straight
-    ) {
-        return new ProjectileKinematics.HitProbe() {
-            @Override
-            public boolean isLoaded(double x, double y, double z) {
-                return inst.level.isLoaded(st.terrainPosScratch.set((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z)));
-            }
-
-            @Override
-            public void sweepSegment(double x0, double y0, double z0, double x1, double y1, double z1,
-                                     double radius, ProjectileKinematics.ProbeHit out) {
-                SkillAimQueries.sweepProjectile(inst.level, inst.level.getEntity(inst.casterUuid),
-                        new Vec3(x0, y0, z0), new Vec3(x1, y1, z1), radius, out, false,
-                        straight.maxBounces() > 0, inst.spec.targetFilter());
-            }
-
-            @Override
-            public void onPierce(int entityId, double x, double y, double z) {
-                CombatResolver.handleStageProjectileContact(
-                        st, inst.level, inst.casterUuid, inst.spec, inst.stage(), inst.chargeRatio,
-                        inst.straightKinematics, entityId, x, z, false, inst);
-            }
-
-            @Override
-            public void onBounce(ProjectileKinematics flight) {
-                Vec3 direction = new Vec3(flight.dirX(), flight.dirY(), flight.dirZ());
-                Vec3 origin = new Vec3(flight.x(), flight.y(), flight.z()).subtract(direction.scale(flight.travelled()));
-                double fraction = Math.clamp(flight.travelled() / straight.speedPerTick() - (flight.steps() - 1), 0, 1);
-                VfxServerRuntime.redirectFlight(inst.vfxInstanceId, inst.level.getGameTime() - 1, fraction, origin, direction);
-            }
-
-            @Override
-            public void onReentry(int entityId, double x, double y, double z) {
-                CombatResolver.handleStageProjectileContact(
-                        st, inst.level, inst.casterUuid, inst.spec, inst.stage(), inst.chargeRatio,
-                        inst.straightKinematics, entityId, x, z, true, inst);
-            }
-        };
-    }
-
     static boolean executeRecast(
             EngineServerState st, ServerPlayer player, SkillSpec spec, long activeId, RecastSpec rSpec, long now
     ) {
         for (int i = st.activeStages.size() - 1; i >= 0; i--) {
             StageInstance inst = st.activeStages.get(i);
             if (inst.activeId != activeId) continue;
+            if (inst.casterUuid != null && !inst.casterUuid.equals(player.getUUID())) continue;
 
             inst.resetStepOutcome();
             SkillStageSpec stage = inst.stage();
@@ -1477,7 +554,7 @@ final class StageRunner {
                 return switchToStage(st, inst, player, recastTarget, now);
             }
             if (rSpec.endOnRecast()) {
-                st.activeStages.remove(i);
+                removeSameElement(st.activeStages, i, inst);
                 st.stageInteractions.clearStage(inst.activeId);
                 boolean hasOverride = !rSpec.recastVfxAsset().isBlank() || !fx.recastVfxAsset().isBlank();
                 if (inst.vfxInstanceId > 0L) {
@@ -1509,27 +586,9 @@ final class StageRunner {
         if (spec == null || context == null || context.exceedsMaxDepth(StageContext.DEFAULT_MAX_SPAWN_DEPTH)) return;
         int idx = spec.indexOfStage(stageId);
         if (idx < 0) return;
-        SkillStageSpec targetStage = spec.stages().get(idx);
-        if (!hasStageCapacity(st, casterUuid, spec, targetStage, 1)) return;
-        StageInstance inst = new StageInstance(
-                st.allocateInstanceId(), level, caster, spec, context.chargeRatio(), now, -1L);
-        if (casterUuid != null) {
-            inst.casterUuid = casterUuid;
-            inst.casterRef = casterRef;
-        }
-        inst.stageIndex = idx;
-        inst.context = context;
-        inst.posX = hitPos.x;
-        inst.posY = hitPos.y;
-        inst.posZ = hitPos.z;
-        inst.dirX = 0.0;
-        inst.dirY = 0.0;
-        inst.dirZ = 1.0;
-        inst.capturePrevPos();
-        ServerPlayer sp = caster instanceof ServerPlayer pCaster ? pCaster : null;
-        if (initStage(st, inst, sp, false, hitPos, new Vec3(0, 0, 1), new Vec3(0, 0, 1), null, now)) {
-            st.activeStages.add(inst);
-        }
+        Entity resolvedCaster = caster != null ? caster : CombatResolver.resolveCasterEntity(level, casterUuid, casterRef);
+        Vec3 aim = resolvedCaster != null ? resolvedCaster.getLookAngle() : new Vec3(0.0, 0.0, 1.0);
+        spawnExternalStage(st, level, resolvedCaster, casterUuid, spec, idx, context, hitPos, aim, null, 0, now, false);
     }
 
     static boolean spawnExternalStage(
@@ -1546,6 +605,25 @@ final class StageRunner {
             int comboStepIndex,
             long now
     ) {
+        return spawnExternalStage(st, level, caster, casterUuid, spec, stageIndex, context,
+                origin, aim, target, comboStepIndex, now, true);
+    }
+
+    static boolean spawnExternalStage(
+            EngineServerState st,
+            ServerLevel level,
+            Entity caster,
+            UUID casterUuid,
+            SkillSpec spec,
+            int stageIndex,
+            StageContext context,
+            Vec3 origin,
+            Vec3 aim,
+            LivingEntity target,
+            int comboStepIndex,
+            long now,
+            boolean projectFromOrigin
+    ) {
         if (st == null || level == null || spec == null || context == null
                 || context.exceedsMaxDepth(StageContext.DEFAULT_MAX_SPAWN_DEPTH)
                 || stageIndex < 0 || stageIndex >= spec.stages().size()) {
@@ -1559,31 +637,38 @@ final class StageRunner {
         Vec3 safeOrigin = origin != null ? origin : (caster != null ? caster.getEyePosition() : Vec3.ZERO);
         Vec3 safeAim = (aim != null && aim.lengthSqr() > 1.0e-8) ? aim.normalize() : new Vec3(0.0, 0.0, 1.0);
         Vec3 sweepAim = SkillAimQueries.horizontalAim(safeAim, 0.0);
-        SpawnPatternCalculator.generateInto(
-                targetStage.spawnPattern(), safeAim.x, safeAim.y, safeAim.z,
-                now ^ st.allocateInstanceId(), st.spawnSlotsScratch);
-        if (st.spawnSlotsScratch.isEmpty()) return false;
-
+        List<SpawnPatternCalculator.SpawnSlot> slots = st.acquireSpawnSlots();
         boolean anyStarted = false;
-        int total = st.spawnSlotsScratch.size();
-        for (int i = 0; i < total; i++) {
-            SpawnPatternCalculator.SpawnSlot slot = st.spawnSlotsScratch.get(i);
-            if (slot.delayTicks() > 0) {
-                st.pendingSalvos.add(new EngineServerState.PendingSalvo(
-                        level, casterUuid,
-                        caster != null ? new WeakReference<>(caster) : null,
-                        spec, stageIndex, context, slot,
-                        safeOrigin, safeAim, sweepAim,
-                        target != null ? target.getUUID() : null,
-                        now + slot.delayTicks(),
-                        comboStepIndex));
-                anyStarted = true;
-            } else {
-                if (launchSlotInstance(st, level, caster, spec, stageIndex, context, slot,
-                        -1L, 0L, comboStepIndex, now, safeOrigin, safeAim, sweepAim, target)) {
+        try {
+            SpawnPatternCalculator.generateInto(
+                    targetStage.spawnPattern(), safeAim.x, safeAim.y, safeAim.z,
+                    now ^ st.allocateInstanceId(), slots);
+            if (slots.isEmpty()) return false;
+
+            int total = slots.size();
+            for (int i = 0; i < total; i++) {
+                SpawnPatternCalculator.SpawnSlot slot = slots.get(i);
+                if (slot.delayTicks() > 0) {
+                    st.pendingSalvos.add(new EngineServerState.PendingSalvo(
+                            level, casterUuid,
+                            caster != null ? new WeakReference<>(caster) : null,
+                            spec, stageIndex, context, slot,
+                            safeOrigin, safeAim, sweepAim,
+                            target != null ? target.getUUID() : null,
+                            now + slot.delayTicks(),
+                            comboStepIndex,
+                            0L,
+                            false));
                     anyStarted = true;
+                } else {
+                    if (launchSlotInstance(st, level, caster, spec, stageIndex, context, slot,
+                            -1L, 0L, comboStepIndex, now, safeOrigin, safeAim, sweepAim, target, projectFromOrigin)) {
+                        anyStarted = true;
+                    }
                 }
             }
+        } finally {
+            st.releaseSpawnSlots();
         }
         return anyStarted;
     }

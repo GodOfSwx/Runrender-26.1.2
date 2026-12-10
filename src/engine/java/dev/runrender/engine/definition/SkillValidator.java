@@ -298,6 +298,16 @@ public final class SkillValidator {
             }
         }
 
+        for (DisplacementSpec d : spec.displacements()) {
+            DisplacementSpec.SlamSpec slam = d.onWallSlam();
+            if (slam != null && slam.enabled() && !slam.followUpStage().isBlank()) {
+                Integer idx = stageIndices.get(slam.followUpStage());
+                if (idx != null && visited.add(idx)) {
+                    queue.add(idx);
+                }
+            }
+        }
+
         while (!queue.isEmpty()) {
             int cur = queue.poll();
             SkillStageSpec st = stages.get(cur);
@@ -316,27 +326,16 @@ public final class SkillValidator {
                     }
                 }
             }
-        }
-
-        for (DisplacementSpec d : spec.displacements()) {
-            DisplacementSpec.SlamSpec slam = d.onWallSlam();
-            if (slam != null && slam.enabled() && !slam.followUpStage().isBlank()) {
-                Integer idx = stageIndices.get(slam.followUpStage());
-                if (idx != null && visited.add(idx)) {
-                    queue.add(idx);
+            for (EffectSpec ef : st.extraEffects()) {
+                if (ef.kind() == EffectSpec.Kind.SPAWN_STAGE
+                        && ef.spawnSkillId().equals(spec.id())
+                        && !ef.spawnStageId().isEmpty()) {
+                    Integer idx = stageIndices.get(ef.spawnStageId());
+                    if (idx != null && visited.add(idx)) {
+                        queue.add(idx);
+                    }
                 }
             }
-        }
-        while (!queue.isEmpty()) {
-            int cur = queue.poll();
-            SkillStageSpec st = stages.get(cur);
-            StageTransitions tr = st.transitions();
-            enqueueTransition(tr.onGroundHover(), stageIndices, visited, queue);
-            enqueueTransition(tr.onBlockHit(), stageIndices, visited, queue);
-            enqueueTransition(tr.onEntityHit(), stageIndices, visited, queue);
-            enqueueTransition(tr.onExpire(), stageIndices, visited, queue);
-            enqueueTransition(tr.onRecast(), stageIndices, visited, queue);
-            enqueueTransition(tr.onKill(), stageIndices, visited, queue);
         }
 
         for (int i = 1; i < stages.size(); i++) {

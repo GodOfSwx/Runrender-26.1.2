@@ -265,7 +265,8 @@ public final class FrameInterpolator {
             if (len < 2) continue;
 
             int outStrip = out.beginStrip(slot, visit, arcId, pulseIdx,
-                    curr.additive(s), curr.fork(s), curr.texture(s), curr.coreRatio(s));
+                    curr.additive(s), curr.fork(s), curr.texture(s), curr.coreRatio(s),
+                    curr.glowRatio(s), curr.branchDepth(s));
             int cStart = curr.nodeStart(s);
             int prevStrip = prev.findMatchingStrip(slot, visit, arcId, pulseIdx);
             boolean canLerp = prevStrip >= 0 && prev.nodeCount(prevStrip) == len;
@@ -283,11 +284,13 @@ public final class FrameInterpolator {
                             lerpF(prev.r(pp), curr.r(cp), t),
                             lerpF(prev.g(pp), curr.g(cp), t),
                             lerpF(prev.b(pp), curr.b(cp), t),
-                            lerpF(prev.a(pp), curr.a(cp), t));
+                            lerpF(prev.a(pp), curr.a(cp), t),
+                            lerpF(prev.heat(pp), curr.heat(cp), t));
                 } else {
                     out.appendNode(outStrip,
                             curr.x(cp), curr.y(cp), curr.z(cp),
-                            curr.width(cp), curr.r(cp), curr.g(cp), curr.b(cp), curr.a(cp));
+                            curr.width(cp), curr.r(cp), curr.g(cp), curr.b(cp), curr.a(cp),
+                            curr.heat(cp));
                 }
             }
         }

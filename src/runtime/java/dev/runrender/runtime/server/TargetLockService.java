@@ -15,6 +15,8 @@ import net.neoforged.neoforge.network.PacketDistributor;
  * Manages server-authoritative target locks, LOS hysteresis pruning, and cast target resolution.
  */
 final class TargetLockService {
+    private static final double SOFT_TARGET_MIN_COS = Math.cos(Math.toRadians(14.0));
+
     private TargetLockService() {}
 
     static void setLockTarget(EngineServerState st, ServerPlayer player, int entityId) {
@@ -30,7 +32,9 @@ final class TargetLockService {
                         look.x, look.y, look.z, TargetingRules.selectRange(selected.summaryRange())) >= 0
                         && SkillAimQueries.hasLineOfSight(player.level(), eyes, center)) {
                     st.lockedTargets.put(player.getUUID(), new EngineServerRuntime.LockedTarget((LivingEntity) entity));
-                    PacketDistributor.sendToPlayer(player, new EnginePayloads.LockTargetAck(entityId));
+                    if (player.connection != null) {
+                        PacketDistributor.sendToPlayer(player, new EnginePayloads.LockTargetAck(entityId));
+                    }
                     return;
                 }
             }
@@ -71,13 +75,51 @@ final class TargetLockService {
     }
 
     static LivingEntity resolveLockedTargetForCast(EngineServerState st, ServerPlayer player, SkillSpec spec, Vec3 eyes) {
-        if (!spec.allowLockOn()) return null;
+        if (!spec.allowLockOn() || player == null) return null;
+        double range = spec.summaryRange() > 1.0 ? spec.summaryRange() : 18.0;
         var lockState = st.lockedTargets.get(player.getUUID());
-        LivingEntity target = lockState == null ? null : lockState.resolve(player, spec.targetFilter());
-        if (target == null) return null;
-        Vec3 center = target.getBoundingBox().getCenter();
-        double range = spec.summaryRange();
-        return eyes.distanceToSqr(center) <= range * range && SkillAimQueries.hasLineOfSight(player.level(), eyes, center)
-                ? target : null;
+        LivingEntity explicit = lockState == null ? null : lockState.resolve(player, spec.targetFilter());
+        if (explicit != null) {
+            Vec3 center = explicit.getBoundingBox().getCenter();
+            if (eyes.distanceToSqr(center) <= range * range
+                    && SkillAimQueries.hasLineOfSight(player.level(), eyes, center)) {
+                return explicit;
+            }
+            return null;
+        }
+        if (!spec.usesTargetLock()) return null;
+        return pickCrosshairSoftTarget(player, spec, eyes, range);
+    }
+
+    /** Automatic crosshair soft-target within a tight 14-degree reticle cone and line of sight. */
+    private static LivingEntity pickCrosshairSoftTarget(
+            ServerPlayer player, SkillSpec spec, Vec3 eyes, double range
+    ) {
+        Vec3 look = player.getLookAngle();
+        var nearby = player.level().getEntities(player, player.getBoundingBox().inflate(range),
+                candidate -> SkillAimQueries.canTarget(player, player.getUUID(), candidate, spec.targetFilter()));
+        double maxDistSq = range * range;
+        double bestScore = Double.POSITIVE_INFINITY;
+        double bestDistSq = Double.POSITIVE_INFINITY;
+        LivingEntity best = null;
+        for (int i = 0; i < nearby.size(); i++) {
+            Entity candidate = nearby.get(i);
+            if (!(candidate instanceof LivingEntity living)) continue;
+            Vec3 center = living.getBoundingBox().getCenter();
+            double dx = center.x - eyes.x;
+            double dy = center.y - eyes.y;
+            double dz = center.z - eyes.z;
+            double distSq = dx * dx + dy * dy + dz * dz;
+            if (!(distSq > 1e-12) || distSq > maxDistSq) continue;
+            double cos = (dx * look.x + dy * look.y + dz * look.z) / Math.sqrt(distSq);
+            if (cos < SOFT_TARGET_MIN_COS) continue;
+            double score = 1.0 - Math.min(1.0, cos);
+            if (score > bestScore || (score == bestScore && distSq >= bestDistSq)) continue;
+            if (!SkillAimQueries.hasLineOfSight(player.level(), eyes, center)) continue;
+            bestScore = score;
+            bestDistSq = distSq;
+            best = living;
+        }
+        return best;
     }
 }

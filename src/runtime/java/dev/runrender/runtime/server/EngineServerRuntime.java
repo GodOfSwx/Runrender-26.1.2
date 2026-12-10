@@ -23,6 +23,7 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.common.damagesource.DamageContainer;
 import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDamageEvent;
+import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.living.LivingHealEvent;
 import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -30,6 +31,7 @@ import net.neoforged.neoforge.event.server.ServerStartingEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
+import java.lang.ref.WeakReference;
 import java.util.List;
 import java.util.UUID;
 
@@ -97,6 +99,7 @@ public final class EngineServerRuntime {
         st.exprWarnedKeys.clear();
         st.sentPreviews.clear();
         st.sentHuds.clear();
+        st.sentDocks.clear();
         long reloadNow = server != null ? server.overworld().getGameTime() : 0L;
         CastCoordinator.onCatalogReloaded(server, st, reloadNow);
         if (server == null) return;
@@ -216,6 +219,9 @@ public final class EngineServerRuntime {
         StageRunner.runIsolated("immunity-and-locks", () -> {
             st.immunity.expire(now);
             TargetLockService.tickLocks(server, st);
+            if ((now & 63L) == 0L) {
+                st.triggers.pruneExpired(now);
+            }
         });
         StageRunner.runIsolated("control-locks", () -> CastCoordinator.stepControlLocks(server, st, now));
         StageRunner.runIsolated("windups", () -> CastCoordinator.stepWindups(server, st, now));
@@ -320,15 +326,18 @@ public final class EngineServerRuntime {
                     EngineHudSync.notifyRejection(st, player, "skill.runrender.feedback.interrupted", 0L);
                 }
             }
+            var windup = st.pendingWindups.get(player.getUUID());
             var sus = st.sustains.active(player.getUUID());
-            if (sus != null && sus.spec().interruptOn().contains(SustainSpec.InterruptCondition.DAMAGE)) {
+            boolean lockedByNonCancelableWindup = windup != null && !windup.cancelable()
+                    && sus != null && windup.sustainSessionId() == sus.sessionId();
+            if (sus != null && !lockedByNonCancelableWindup
+                    && sus.spec().interruptOn().contains(SustainSpec.InterruptCondition.DAMAGE)) {
                 SkillSpec spec = SkillCatalog.get(sus.skillId());
                 if (spec != null && event.getHealthDamage() >= spec.interruptDamage()) {
                     CastCoordinator.stopSustain(st, player, spec, SustainTracker.StopReason.INTERRUPTED, now);
                     EngineHudSync.notifyRejection(st, player, "skill.runrender.feedback.interrupted", 0L);
                 }
             }
-            var windup = st.pendingWindups.get(player.getUUID());
             if (windup != null && windup.cancelable() && event.getHealthDamage() >= windup.spec().interruptDamage()) {
                 CastCoordinator.cancelWindupOnCc(st, player);
                 EngineHudSync.notifyRejection(st, player, "skill.runrender.feedback.interrupted", 0L);
@@ -360,13 +369,47 @@ public final class EngineServerRuntime {
         }
         if (!living.isAlive() || living.isRemoved()) {
             st.clearPreHitHp(living.getUUID());
+            if (!(living instanceof ServerPlayer)) {
+                st.triggers.clearActor(living.getUUID());
+            }
         }
+    }
+
+    @SubscribeEvent
+    public static void onLivingDeath(LivingDeathEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) return;
+        EngineServerState st = state(player);
+        UUID deathId = player.getUUID();
+        long now = player.level().getGameTime();
+        st.immunity.endWindows(deathId);
+        st.recasts.clearCaster(deathId);
+        st.pendingSalvos.removeIf(p -> deathId.equals(p.casterUuid()));
+        st.forcedMotions.remove(deathId);
+        CastCoordinator.clearPlayerCastState(st, player, now);
+        CombatResolver.clearStatusTarget(st, deathId);
+        TargetLockService.clearLock(st, player);
+        var held = st.charges.forceClearHold(deathId);
+        if (held != null) VfxServerRuntime.stop(held.vfxInstanceId());
+        EngineHudSync.syncHud(st, player, "");
     }
 
     @SubscribeEvent
     public static void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
         if (event.getLevel() instanceof ServerLevel sl && event.getEntity() instanceof LivingEntity living) {
-            state(sl).clearPreHitHp(living.getUUID());
+            EngineServerState st = state(sl);
+            st.clearPreHitHp(living.getUUID());
+            if (!(living instanceof ServerPlayer)) {
+                st.triggers.clearActor(living.getUUID());
+                st.sentEntityStatusMasks.remove(living.getUUID());
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public static void onStartTracking(PlayerEvent.StartTracking event) {
+        if (event.getEntity() instanceof ServerPlayer watcher && event.getTarget() instanceof LivingEntity target
+                && target.level() instanceof ServerLevel sl) {
+            CombatResolver.sendStatusVisualToTracker(state(sl), watcher, target);
         }
     }
 
@@ -374,10 +417,12 @@ public final class EngineServerRuntime {
     public static void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
         EngineServerState st = state(player);
+        st.knownPlayers.put(player.getUUID(), new WeakReference<>(player));
         GrantedPassivesSavedData.ensureLoaded(player.level().getServer(), st);
         st.energy.unfreeze(player.getUUID(), player.level().getGameTime());
         st.sentPreviews.remove(player.getUUID());
         st.sentHuds.remove(player.getUUID());
+        st.sentDocks.remove(player.getUUID());
         var held = st.charges.forceClearHold(player.getUUID());
         if (held != null) VfxServerRuntime.stop(held.vfxInstanceId());
         EngineHudSync.syncCatalog(player);
@@ -402,6 +447,7 @@ public final class EngineServerRuntime {
         st.lockedTargets.remove(player.getUUID());
         st.sentPreviews.remove(player.getUUID());
         st.sentHuds.remove(player.getUUID());
+        st.sentDocks.remove(player.getUUID());
         st.selectedSkills.remove(player.getUUID());
         var held = st.charges.forceClearHold(player.getUUID());
         if (held != null) VfxServerRuntime.stop(held.vfxInstanceId());
@@ -421,9 +467,8 @@ public final class EngineServerRuntime {
         CombatResolver.clearStatusTarget(st, player.getUUID());
         st.sentPreviews.remove(player.getUUID());
         st.sentHuds.remove(player.getUUID());
+        st.sentDocks.remove(player.getUUID());
         TargetLockService.clearLock(st, player);
-        st.sentPreviews.remove(player.getUUID());
-        st.sentHuds.remove(player.getUUID());
         var held = st.charges.forceClearHold(player.getUUID());
         if (held != null) VfxServerRuntime.stop(held.vfxInstanceId());
         EngineHudSync.syncCatalog(player);
@@ -441,8 +486,8 @@ public final class EngineServerRuntime {
             CastCoordinator.clearPlayerCastState(st, player, player.level().getGameTime());
             CombatResolver.clearStatusTarget(st, player.getUUID());
             st.sentPreviews.remove(player.getUUID());
-        st.sentHuds.remove(player.getUUID());
-        TargetLockService.clearLock(st, player);
+            st.sentHuds.remove(player.getUUID());
+            TargetLockService.clearLock(st, player);
             var held = st.charges.forceClearHold(player.getUUID());
             if (held != null) VfxServerRuntime.stop(held.vfxInstanceId());
             EngineHudSync.syncHud(st, player, "");

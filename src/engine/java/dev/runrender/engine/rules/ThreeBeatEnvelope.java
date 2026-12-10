@@ -1,5 +1,7 @@
 package dev.runrender.engine.rules;
 
+import dev.runrender.engine.model.CadenceSpec;
+
 /**
  * Deterministic three-beat lifecycle envelope ({@code rise -> hold -> fall}) for barriers and
  * ground zones. Pure JVM math with zero allocations.
@@ -14,6 +16,10 @@ public record ThreeBeatEnvelope(
     public static final double TICKS_PER_SECOND = 20.0;
     public static final ThreeBeatEnvelope DEFAULT_WALL = new ThreeBeatEnvelope(10, 80, 20, 0.5, 0.55);
     public static final ThreeBeatEnvelope DEFAULT_ZONE = new ThreeBeatEnvelope(6, 60, 12, 0.25, 0.2);
+
+    public static ThreeBeatEnvelope fromCadence(CadenceSpec cad) {
+        return new ThreeBeatEnvelope(cad.riseTicks(), Math.max(1, cad.holdTicks()), cad.fallTicks(), 0.25, 0.2);
+    }
 
     public enum Phase {
         IDLE,

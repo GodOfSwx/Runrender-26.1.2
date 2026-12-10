@@ -49,7 +49,7 @@ import java.util.UUID;
  * via {@link ServerSessionStore}.
  */
 final class EngineServerState {
-    final EnergyPool energy = new EnergyPool(SkillSpec.EngineResourceConfig.DEFAULT);
+    final EnergyPool energy = new EnergyPool(SkillCatalog.config());
     final ChargeSessionManager charges = new ChargeSessionManager();
     final SkillChargeTracker skillCharges = new SkillChargeTracker();
     final RecastTracker recasts = new RecastTracker();
@@ -60,6 +60,7 @@ final class EngineServerState {
     final StatusTracker status = new StatusTracker();
     final Map<UUID, ServerLevel> statusLevels = new HashMap<>();
     final Map<UUID, WeakReference<LivingEntity>> statusEntities = new HashMap<>();
+    final Map<UUID, Integer> sentEntityStatusMasks = new HashMap<>();
     final Map<String, TagKey<DamageType>> damageTags = new HashMap<>();
     final Map<String, Identifier> parsedAssets = new HashMap<>();
     final Set<String> invalidAssets = new HashSet<>();
@@ -67,6 +68,8 @@ final class EngineServerState {
     final Map<UUID, SkillSpec> sentPreviews = new HashMap<>();
     final Map<UUID, WeakReference<ServerPlayer>> knownPlayers = new HashMap<>();
     final Map<UUID, EnginePayloads.HudSync> sentHuds = new HashMap<>();
+    final Map<UUID, EnginePayloads.DockSync> sentDocks = new HashMap<>();
+    final List<String> hudPassivesScratch = new ArrayList<>(12);
     final Map<UUID, EngineServerRuntime.LockedTarget> lockedTargets = new HashMap<>();
     final Map<UUID, BufferedPress> bufferedPresses = new HashMap<>();
     final Map<UUID, ControlLockState> controlLocks = new HashMap<>();
@@ -78,24 +81,27 @@ final class EngineServerState {
     final List<PendingWindup> windupReadyScratch = new ArrayList<>();
     final List<BufferedPress> bufferCheckScratch = new ArrayList<>();
     final List<StageInstance> activeStages = new ArrayList<>();
+    final List<StageInstance> interactionActiveScratch = new ArrayList<>();
     final StageInteractionResolver.PairTracker stageInteractions = new StageInteractionResolver.PairTracker();
     final List<StageInteractionResolver.MatchedInteraction> stageMatchScratch = new ArrayList<>();
     final List<PendingSalvo> pendingSalvos = new ArrayList<>();
-    final List<SpawnPatternCalculator.SpawnSlot> spawnSlotsScratch = new ArrayList<>();
+    final List<List<SpawnPatternCalculator.SpawnSlot>> spawnSlotsPool = createSpawnSlotsPool();
+    int spawnSlotsDepth = 0;
     final List<ChainResolver.StageRelayNode> chainStageRelaysScratch = new ArrayList<>();
     final Map<UUID, DisplacementService.ForcedMotionEntry> forcedMotions = new HashMap<>();
     final List<UUID> forcedMotionPruneScratch = new ArrayList<>();
+    final List<DisplacementService.ForcedMotionEntry> forcedMotionStepScratch = new ArrayList<>();
     final List<StatusTracker.StatusSnapshot> statusSnapshotsScratch = new ArrayList<>();
     final List<UUID> rechargeSyncScratch = new ArrayList<>();
     final List<StatusTracker.PulseEvent> statusPulsesScratch = new ArrayList<>();
     final List<StatusTracker.ExpiredEvent> statusExpiredScratch = new ArrayList<>();
+    final List<StatusTracker.ExpiredEvent> shieldBrokenScratch = new ArrayList<>();
     final List<StatusTracker.VfxRenewal> statusVfxRenewalsScratch = new ArrayList<>();
     final List<DetonationScratchFrame> detonationScratchPool = createDetonationScratchPool();
     int detonationDepth = 0;
     final List<UUID> statusPruneIdsScratch = new ArrayList<>();
-    final List<TargetSelector.Candidate> selectorCandidatesScratch = new ArrayList<>();
-    final List<ChainResolver.StrikeEvent> chainStrikesScratch = new ArrayList<>();
-    final int[] selectorIndicesScratch = new int[256];
+    final List<DetectorScratchFrame> detectorScratchPool = createDetectorScratchPool();
+    int detectorScratchDepth = 0;
     final BallisticMotionMath.StepResult motionStepScratch = new BallisticMotionMath.StepResult();
     final double[] motionPosScratch = new double[3];
     final double[] orbitPoseScratch = new double[6];
@@ -163,8 +169,29 @@ final class EngineServerState {
             Vec3 sweepAim,
             UUID lockedTargetUuid,
             long releaseTick,
-            int comboStepIndex
+            int comboStepIndex,
+            long sustainSessionId,
+            boolean trackCasterEyes
     ) {
+        PendingSalvo(
+                ServerLevel level,
+                UUID casterUuid,
+                WeakReference<Entity> casterRef,
+                SkillSpec spec,
+                int stageIndex,
+                StageContext context,
+                SpawnPatternCalculator.SpawnSlot slot,
+                Vec3 eyes,
+                Vec3 baseAim,
+                Vec3 sweepAim,
+                UUID lockedTargetUuid,
+                long releaseTick,
+                int comboStepIndex
+        ) {
+            this(level, casterUuid, casterRef, spec, stageIndex, context, slot, eyes, baseAim, sweepAim,
+                    lockedTargetUuid, releaseTick, comboStepIndex, 0L, false);
+        }
+
         PendingSalvo(
                 ServerLevel level,
                 UUID casterUuid,
@@ -180,7 +207,18 @@ final class EngineServerState {
                 long releaseTick
         ) {
             this(level, casterUuid, casterRef, spec, stageIndex, context, slot, eyes, baseAim, sweepAim,
-                    lockedTargetUuid, releaseTick, 0);
+                    lockedTargetUuid, releaseTick, 0, 0L, false);
+        }
+    }
+
+    static final class DetectorScratchFrame {
+        final List<TargetSelector.Candidate> candidates = new ArrayList<>();
+        final List<ChainResolver.StrikeEvent> chainStrikes = new ArrayList<>();
+        final int[] indices = new int[256];
+
+        void clear() {
+            candidates.clear();
+            chainStrikes.clear();
         }
     }
 
@@ -191,6 +229,54 @@ final class EngineServerState {
         void clear() {
             results.clear();
             rules.clear();
+        }
+    }
+
+    private static List<List<SpawnPatternCalculator.SpawnSlot>> createSpawnSlotsPool() {
+        List<List<SpawnPatternCalculator.SpawnSlot>> pool = new ArrayList<>(4);
+        for (int i = 0; i < 4; i++) {
+            pool.add(new ArrayList<>(8));
+        }
+        return pool;
+    }
+
+    List<SpawnPatternCalculator.SpawnSlot> acquireSpawnSlots() {
+        if (spawnSlotsDepth >= spawnSlotsPool.size()) {
+            spawnSlotsPool.add(new ArrayList<>(8));
+        }
+        List<SpawnPatternCalculator.SpawnSlot> slots = spawnSlotsPool.get(spawnSlotsDepth++);
+        slots.clear();
+        return slots;
+    }
+
+    void releaseSpawnSlots() {
+        if (spawnSlotsDepth > 0) {
+            spawnSlotsDepth--;
+            spawnSlotsPool.get(spawnSlotsDepth).clear();
+        }
+    }
+
+    private static List<DetectorScratchFrame> createDetectorScratchPool() {
+        List<DetectorScratchFrame> pool = new ArrayList<>(4);
+        for (int i = 0; i < 4; i++) {
+            pool.add(new DetectorScratchFrame());
+        }
+        return pool;
+    }
+
+    DetectorScratchFrame acquireDetectorScratch() {
+        if (detectorScratchDepth >= detectorScratchPool.size()) {
+            detectorScratchPool.add(new DetectorScratchFrame());
+        }
+        DetectorScratchFrame frame = detectorScratchPool.get(detectorScratchDepth++);
+        frame.clear();
+        return frame;
+    }
+
+    void releaseDetectorScratch() {
+        if (detectorScratchDepth > 0) {
+            detectorScratchDepth--;
+            detectorScratchPool.get(detectorScratchDepth).clear();
         }
     }
 
@@ -235,10 +321,15 @@ final class EngineServerState {
         stageInteractions.clearAll();
         stageMatchScratch.clear();
         pendingSalvos.clear();
-        spawnSlotsScratch.clear();
+        for (int i = 0; i < spawnSlotsPool.size(); i++) spawnSlotsPool.get(i).clear();
+        spawnSlotsDepth = 0;
+        for (int i = 0; i < detectorScratchPool.size(); i++) detectorScratchPool.get(i).clear();
+        detectorScratchDepth = 0;
         chainStageRelaysScratch.clear();
         forcedMotions.clear();
         forcedMotionPruneScratch.clear();
+        forcedMotionStepScratch.clear();
+        shieldBrokenScratch.clear();
         statusSnapshotsScratch.clear();
         charges.clearAll();
         skillCharges.clearAll();
@@ -259,6 +350,7 @@ final class EngineServerState {
         status.clearAll();
         statusLevels.clear();
         statusEntities.clear();
+        sentEntityStatusMasks.clear();
         damageTags.clear();
         parsedAssets.clear();
         invalidAssets.clear();
@@ -267,6 +359,8 @@ final class EngineServerState {
         sentPreviews.clear();
         knownPlayers.clear();
         sentHuds.clear();
+        sentDocks.clear();
+        hudPassivesScratch.clear();
         lockedTargets.clear();
         rechargeSyncScratch.clear();
         statusPulsesScratch.clear();
@@ -277,8 +371,6 @@ final class EngineServerState {
             frame.clear();
         }
         statusPruneIdsScratch.clear();
-        selectorCandidatesScratch.clear();
-        chainStrikesScratch.clear();
         exprScratch.reset();
         envScratch.reset();
         cleanseScratch.clear();

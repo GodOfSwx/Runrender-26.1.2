@@ -103,6 +103,55 @@ final class VolumeSmokeSlicerTest {
         assertTrue(out.vz((out.quadCount() - 1) * 4) > 0.0f, "Nearest volume should be emitted last");
     }
 
+    @Test
+    void sculpturalVolumeShapesTorusGalaxyAndShockShellEmitValidHollowAndSpiralQuads() {
+        VisualSpec.VolumeSmoke torus = new VisualSpec.VolumeSmoke(
+                VisualSpec.VolumeSmoke.Shape.TORUS, 3.0, 2.0, 1.5, 1.8, 0.9, 1.5,
+                10, 9, new Vec3(0, 0.3, 0), 0.9, Curve.ONE, Curve.ONE,
+                new Vec3(1.0, 0.55, 0.15), new Vec3(0.16, 0.14, 0.18), 4.0);
+        VisualSpec.VolumeSmoke galaxy = new VisualSpec.VolumeSmoke(
+                VisualSpec.VolumeSmoke.Shape.GALAXY, 4.2, 1.6, 1.4, 1.8, 0.9, 1.6,
+                10, 9, Vec3.ZERO, 0.8, Curve.ONE, Curve.ONE,
+                new Vec3(1.0, 0.9, 0.7), new Vec3(0.22, 0.34, 0.8), 1.6);
+        VisualSpec.VolumeSmoke shell = new VisualSpec.VolumeSmoke(
+                VisualSpec.VolumeSmoke.Shape.SHOCK_SHELL, 3.4, 6.8, 1.7, 1.7, 0.85, 1.7,
+                10, 9, new Vec3(0, 0.4, 0), 1.0, Curve.ONE, Curve.ONE,
+                new Vec3(0.75, 0.98, 1.0), new Vec3(0.15, 0.28, 0.55), 1.4);
+        VisualSpec.VolumeSmoke aura = new VisualSpec.VolumeSmoke(
+                VisualSpec.VolumeSmoke.Shape.AURA, 1.45, 3.2, 1.6, 1.85, 0.72, 1.95,
+                10, 9, new Vec3(0, 3.6, 0), 1.05, Curve.ONE, Curve.ONE,
+                new Vec3(0.68, 0.97, 1.0), new Vec3(0.05, 0.34, 0.98), 1.55);
+
+        double[] id = new double[9];
+        Orientation.setIdentity(id, 0);
+        VolumeSlicer slicer = new VolumeSlicer();
+        VolumeSlicer.QuadOutput out = new VolumeSlicer.QuadOutput(1024);
+
+        for (VisualSpec.VolumeSmoke spec : new VisualSpec.VolumeSmoke[]{torus, galaxy, shell, aura}) {
+            VolumeBuffer buf = new VolumeBuffer(1);
+            buf.add(0, 1, spec, 0, 2, 0, 1, 1, 1, id, 0, 0.5, 1.2);
+            slicer.sliceInto(buf, 0, 3, -10, out);
+            assertTrue(out.quadCount() > 30, "Shape " + spec.shape() + " should emit rich volumetric quads");
+            for (int v = 0; v < out.quadCount() * 4; v++) {
+                assertTrue(Float.isFinite(out.vx(v)) && Float.isFinite(out.vy(v)) && Float.isFinite(out.vz(v)));
+                assertTrue(out.va(v) >= 0f && out.va(v) <= 1f);
+            }
+        }
+
+        // Verify world-space slice rigidity: shifting camera laterally within same dominant axis
+        // produces the exact same world-space slice vertex positions (no billboard rotation!)
+        VolumeBuffer galBuf = new VolumeBuffer(1);
+        galBuf.add(0, 1, galaxy, 0, 2, 0, 1, 1, 1, id, 0, 0.5, 1.2);
+        VolumeSlicer.QuadOutput outA = new VolumeSlicer.QuadOutput(1024);
+        VolumeSlicer.QuadOutput outB = new VolumeSlicer.QuadOutput(1024);
+        slicer.sliceInto(galBuf, -2.0, 3.0, -10.0, outA);
+        slicer.sliceInto(galBuf,  2.5, 3.5, -10.0, outB);
+        assertEquals(outA.quadCount(), outB.quadCount());
+        assertEquals(outA.vx(0), outB.vx(0), 1e-6f);
+        assertEquals(outA.vy(0), outB.vy(0), 1e-6f);
+        assertEquals(outA.vz(0), outB.vz(0), 1e-6f);
+    }
+
     private static double quadCenterDistSq(VolumeSlicer.QuadOutput out, int quadIdx, double cx, double cy, double cz) {
         int v = quadIdx * 4;
         double mx = (out.vx(v) + out.vx(v + 2)) * 0.5 - cx;

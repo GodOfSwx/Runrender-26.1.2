@@ -25,6 +25,8 @@ public final class VfxPayloads {
     public static final byte ANCHOR_ENTITY = 1;
     public static final byte ANCHOR_ENTITY_EYES = 2;
     public static final byte ANCHOR_ENTITY_FIXED_YAW = 3;
+    public static final byte ANCHOR_ENTITY_HAND = 4;
+    public static final byte ANCHOR_ENTITY_OFFHAND = 5;
 
     private static final int MAX_PARAMS = 32;
     public static final int MAX_HISTORY = 64;
@@ -99,7 +101,13 @@ public final class VfxPayloads {
             params = params == null || params.isEmpty()
                     ? Map.of()
                     : Collections.unmodifiableMap(new LinkedHashMap<>(params));
-            history = List.copyOf(history);
+            history = history == null ? List.of() : List.copyOf(history);
+            if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)
+                    || !Float.isFinite(yawDeg) || !Float.isFinite(pitchDeg)
+                    || !Double.isFinite(forwardOffset) || !Double.isFinite(rightOffset)
+                    || !Double.isFinite(upOffset)) {
+                throw new IllegalArgumentException("Non-finite VFX transform for instance " + instanceId);
+            }
             for (Control input : history) {
                 if (input.instanceId() != instanceId || input.action() == ControlAction.STOP
                         || input.action() == ControlAction.ANCHOR_POSE
@@ -178,8 +186,10 @@ public final class VfxPayloads {
                 buf.writeUtf(entry.getKey(), 64);
                 buf.writeDouble(entry.getValue());
             }
-            buf.writeVarInt(msg.history.size());
-            for (Control control : msg.history) Control.encode(buf, control);
+            int historyCount = Math.min(MAX_HISTORY, msg.history.size());
+            buf.writeVarInt(historyCount);
+            int startIdx = msg.history.size() - historyCount;
+            for (int i = startIdx; i < msg.history.size(); i++) Control.encode(buf, msg.history.get(i));
             buf.writeDouble(msg.forwardOffset);
             buf.writeBoolean(msg.holdAtEnd);
             buf.writeBoolean(msg.anchorPose != null);

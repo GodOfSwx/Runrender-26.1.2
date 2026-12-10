@@ -257,42 +257,44 @@ final class Package3BTest {
         StatusReactionSpec rSpec = SkillJsonReader.parseReaction(reactionJson, "runrender:test_react");
         assertEquals(2, rSpec.effects().extraEffects().size());
 
-        // Validate ALL built-in skills + reactions + engine config cleanly produce 0 errors
-        Path dataRoot = Path.of("src/runtime/resources/data/runrender");
-        if (!Files.isDirectory(dataRoot)) {
-            dataRoot = Path.of("../src/runtime/resources/data/runrender");
-        }
-        Path skillDir = dataRoot.resolve("skills");
-        Path reactDir = dataRoot.resolve("skill_reactions");
-        Path cfgPath = dataRoot.resolve("skill_engine.json");
-        Map<String, String> builtinSkills = new LinkedHashMap<>();
-        try (var stream = Files.list(skillDir)) {
-            for (Path p : stream.toList()) {
-                if (p.toString().endsWith(".json")) {
-                    String fname = p.getFileName().toString();
-                    String id = "runrender:" + fname.substring(0, fname.length() - 5);
-                    builtinSkills.put(id, Files.readString(p));
+        // Validate bundle compiler cross-references cleanly on an inline skill + reaction + passive bundle
+        Map<String, String> inlineSkills = Map.of("runrender:test_bolt", """
+                {
+                  "schema_version": 2,
+                  "id": "runrender:test_bolt",
+                  "cooldown_ticks": 20,
+                  "stage": {
+                    "motion": { "mode": "STRAIGHT", "speed_per_tick": 1.8, "max_range": 16.0, "hit_radius": 0.4 },
+                    "detector": { "shape": "POINT_SPHERE", "radius": 0.4 },
+                    "effects": { "damage": 6.0 }
+                  },
+                  "vfx": { "asset": "runrender:nebula_vortex/galaxy" }
                 }
-            }
-        }
-        Map<String, String> builtinReacts = new LinkedHashMap<>();
-        if (Files.isDirectory(reactDir)) {
-            try (var stream = Files.list(reactDir)) {
-                for (Path p : stream.toList()) {
-                    if (p.toString().endsWith(".json")) {
-                        String fname = p.getFileName().toString();
-                        String id = "runrender:" + fname.substring(0, fname.length() - 5);
-                        builtinReacts.put(id, Files.readString(p));
+                """);
+        Map<String, String> inlineReacts = Map.of("runrender:test_react", reactionJson);
+        Map<String, String> inlinePassives = Map.of("runrender:test_passive", """
+                {
+                  "schema_version": 2,
+                  "id": "runrender:test_passive",
+                  "display_name": "Test Passive",
+                  "enabled": true,
+                  "rules": [
+                    {
+                      "hook": "ON_HIT",
+                      "icd_ticks": 20,
+                      "effects": [
+                        { "kind": "HEAL", "target": "SELF", "amount": 2.0 }
+                      ]
                     }
+                  ]
                 }
-            }
-        }
-        SkillSpec.EngineResourceConfig builtinCfg = Files.exists(cfgPath)
-                ? SkillJsonReader.parseEngineConfig(Files.readString(cfgPath))
-                : SkillSpec.EngineResourceConfig.DEFAULT;
-        var builtinBundle = SkillPreprocessor.compileBundle(builtinSkills, builtinReacts, Map.of(), builtinCfg);
-        assertFalse(builtinBundle.hasErrors(), "Built-in datapack validation errors: " + builtinBundle.diagnostics());
-        assertEquals(builtinSkills.size(), builtinBundle.compiledSkills().size());
+                """);
+        var bundle = SkillPreprocessor.compileBundle(inlineSkills, inlineReacts, inlinePassives, SkillSpec.EngineResourceConfig.DEFAULT);
+        assertFalse(bundle.hasErrors(), "Inline bundle validation errors: " + bundle.diagnostics());
+        assertTrue(bundle.diagnostics().isEmpty(), "Inline bundle diagnostics: " + bundle.diagnostics());
+        assertEquals(1, bundle.compiledSkills().size());
+        assertEquals(1, bundle.reactions().size());
+        assertEquals(1, bundle.passives().size());
     }
 
     @Test
@@ -367,5 +369,92 @@ final class Package3BTest {
         assertTrue(res.diagnostics().stream().anyMatch(d -> d.isError()
                 && d.skillId().equals("runrender:legacy_stage_extra")
                 && d.message().contains("extra_effects")));
+    }
+
+    @Test
+    void validatorMarksSpawnStageAndWallSlamInteractionReachableAndDetectsGravityZeroHoverCycle() {
+        String reachableSkill = """
+                {
+                  "schema_version": 2,
+                  "id": "runrender:reach_check",
+                  "displacements": [
+                    {
+                      "mode": "PUSH",
+                      "strength": 1.0,
+                      "on_wall_slam": { "enabled": true, "follow_up_stage": "slam_stage" }
+                    }
+                  ],
+                  "stages": [
+                    {
+                      "id": "entry",
+                      "motion": { "mode": "STATIONARY", "cast_range": 0.0 },
+                      "on_hit_effects": [
+                        { "kind": "SPAWN_STAGE", "skill_id": "runrender:reach_check", "stage_id": "spawned_stage" }
+                      ]
+                    },
+                    {
+                      "id": "spawned_stage",
+                      "motion": { "mode": "STATIONARY", "cast_range": 0.0 }
+                    },
+                    {
+                      "id": "slam_stage",
+                      "motion": { "mode": "STATIONARY", "cast_range": 0.0 },
+                      "interactions": [
+                        { "action": "TRIGGER_TRANSITION", "target_tags": ["projectile"], "next_stage": "after_inter" }
+                      ]
+                    },
+                    {
+                      "id": "after_inter",
+                      "motion": { "mode": "STATIONARY", "cast_range": 0.0 }
+                    }
+                  ],
+                  "vfx": { "asset": "runrender:arcane_lance" }
+                }
+                """;
+        var res = SkillPreprocessor.compileBundle(
+                Map.of("runrender:reach_check", reachableSkill),
+                Map.of(),
+                Map.of(),
+                SkillSpec.EngineResourceConfig.DEFAULT
+        );
+        assertFalse(res.diagnostics().stream().anyMatch(d -> d.message().contains("unreachable")),
+                "Stages reached via SPAWN_STAGE and wall-slam -> interaction must not warn unreachable");
+
+        String gravityZeroHoverCycle = """
+                {
+                  "schema_version": 2,
+                  "id": "runrender:gravity_cycle",
+                  "stages": [
+                    {
+                      "id": "a",
+                      "motion": {
+                        "mode": "GRAVITY",
+                        "speed_per_tick": 0.5,
+                        "gravity_per_tick": 0.05,
+                        "max_range": 20.0,
+                        "ground": { "stop_at_hover": true, "hover_height": 0.0 }
+                      },
+                      "cadence": { "mode": "PERIODIC", "duration_ticks": 40, "interval_ticks": 10 },
+                      "transitions": { "on_ground_hover": "b" }
+                    },
+                    {
+                      "id": "b",
+                      "motion": {
+                        "mode": "GRAVITY",
+                        "speed_per_tick": 0.5,
+                        "gravity_per_tick": 0.05,
+                        "max_range": 20.0,
+                        "ground": { "stop_at_hover": true, "hover_height": 0.0 }
+                      },
+                      "cadence": { "mode": "PERIODIC", "duration_ticks": 40, "interval_ticks": 10 },
+                      "transitions": { "on_ground_hover": "a" }
+                    }
+                  ],
+                  "vfx": { "asset": "runrender:arcane_lance" }
+                }
+                """;
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+                () -> SkillJsonReader.parseSkill(gravityZeroHoverCycle, "runrender:gravity_cycle"));
+        assertTrue(ex.getMessage().contains("Zero-tick stage transition cycle"));
     }
 }

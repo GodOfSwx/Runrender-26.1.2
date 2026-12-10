@@ -62,6 +62,7 @@ public final class SkillSimulator {
     private double[] anchorX, anchorY, anchorZ;
     private boolean[] anchorValid;
     private int anchorCount;
+    private int lastPhaseVisit = -1;
 
     public SkillSimulator(SkillDefinition def, SpaceTransform space) {
         this.space = space != null ? space : SpaceTransform.IDENTITY;
@@ -105,6 +106,7 @@ public final class SkillSimulator {
         particles.resetAll();
         ribbons.resetAll();
         anchorCount = 0;
+        lastPhaseVisit = -1;
         Arrays.fill(anchorValid, false);
     }
 
@@ -141,10 +143,16 @@ public final class SkillSimulator {
 
         List<SkillDefinition.ElementSpec> elements = phase.elements();
         ensureAnchorCapacity(elements.size());
+        if (phaseVisit != lastPhaseVisit) {
+            Arrays.fill(anchorValid, false);
+            lastPhaseVisit = phaseVisit;
+        }
         anchorCount = elements.size();
 
+        int nextEmitterSlot = 0;
         for (int i = 0; i < elements.size(); i++) {
             SkillDefinition.ElementSpec el = elements.get(i);
+            int emitterSlot = el.emitter() != null ? nextEmitterSlot++ : -1;
             anchorIds[i] = el.id();
             double elAge = phaseTime - el.startDelay();
             boolean isActive = phaseTime + 1e-9 >= el.startDelay() && elAge <= el.duration() + 1e-9;
@@ -193,7 +201,9 @@ public final class SkillSimulator {
             } else {
                 resolveWorldPointWithOffset(el, tmpPos, tmpOffset, errorTag);
                 space.resolveBasis(el.orientationSpace(), tmpBasis, 0);
-                double refY = (i < anchorValid.length && anchorValid[i]) ? anchorY[i] : tmpPos[1];
+                double refY = (i < anchorValid.length && anchorValid[i])
+                        ? (anchorY[i] - ground.offsetY())
+                        : tmpPos[1];
                 if (space.sampleTerrain(tmpPos[0], refY, tmpPos[2], ground.stepUp(), ground.maxDrop(), terrainTmp)) {
                     tmpPos[1] = terrainTmp.surfaceY + ground.offsetY();
                     surfNx = (float) terrainTmp.normalX;
@@ -267,7 +277,8 @@ public final class SkillSimulator {
             } else if (el.visual() instanceof VisualSpec.Arc arc) {
                 kind = FrameBuffer.KIND_ARC;
                 arcs.appendArcs(i, phaseVisit, arc, mat, tmpPos[0], tmpPos[1], tmpPos[2],
-                        tmpScale[0], tmpScale[1], tmpScale[2], tmpBasis, clampedAge, rr, gg, bb, aa, ab);
+                        tmpScale[0], tmpScale[1], tmpScale[2], tmpBasis, clampedAge, rr, gg, bb, aa,
+                        ground, space, terrainTmp, ab);
             } else if (el.visual() instanceof VisualSpec.Distortion dist) {
                 kind = FrameBuffer.KIND_DISTORTION;
                 axialBeam = dist.cameraFacing();
@@ -295,7 +306,7 @@ public final class SkillSimulator {
                 EmitterSpec.Spec em = el.emitter();
                 double rate = em.rate().eval(evalCtx, errorTag);
                 double uniScale = (Math.abs(tmpScale[0]) + Math.abs(tmpScale[1]) + Math.abs(tmpScale[2])) / 3.0;
-                particles.emitForElement(i, phaseVisit, em, mat,
+                particles.emitForElement(emitterSlot, phaseVisit, em, mat,
                         tmpPos[0], tmpPos[1], tmpPos[2], uniScale, rr, gg, bb, aa, rate, dt, space);
             }
         }

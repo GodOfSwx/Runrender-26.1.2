@@ -75,8 +75,8 @@ public final class StatusReactionResolver {
                 }
             }
         }
-        // Reverse order (only when unordered): existing matches spec.incoming (with spec.existing.minStacks!) AND incoming matches spec.existing
-        if (!spec.ordered() && spec.existing().matches(incoming.id(), incoming.tags(), 1)) {
+        // Reverse order (only when unordered): existing matches spec.incoming (with spec.existing.minStacks!) AND incoming matches spec.existing identity
+        if (!spec.ordered() && spec.existing().matchesIdentity(incoming.id(), incoming.tags())) {
             int requiredStacks = spec.existing().minStacks();
             for (int j = 0; j < existingStatuses.size(); j++) {
                 StatusTracker.StatusSnapshot snap = existingStatuses.get(j);

@@ -40,6 +40,9 @@ public record SkillDefinition(
             if (trigger == TransitionTrigger.SIGNAL && (signal == null || signal.isBlank())) {
                 throw new VdfException("MODEL_TRANSITION", "signal", "SIGNAL transition requires non-blank signal name");
             }
+            if (targetPhase == null || targetPhase.isBlank()) {
+                throw new VdfException("MODEL_TRANSITION", "targetPhase", "Transition requires non-blank targetPhase");
+            }
         }
     }
 

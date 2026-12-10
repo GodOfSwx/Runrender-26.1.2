@@ -128,11 +128,30 @@ final class ServerLifecycleRegressionTest {
     }
 
     @Test
-    void stageVfxForwardFlattensDownwardVelocityForGroundStages() throws Exception {
-        String json = new String(
-                ServerLifecycleRegressionTest.class.getResourceAsStream("/data/runrender/skills/void_orb_drop.json").readAllBytes(),
-                java.nio.charset.StandardCharsets.UTF_8);
-        SkillSpec spec = SkillJsonReader.parseSkill(json, "runrender:void_orb_drop");
+    void stageVfxForwardFlattensDownwardVelocityForGroundStages() {
+        String json = """
+                {
+                  "schema_version": 2,
+                  "id": "runrender:inline_drop_test",
+                  "cooldown_ticks": 40,
+                  "stages": [
+                    {
+                      "id": "flight",
+                      "motion": { "mode": "GRAVITY", "speed_per_tick": 0.85, "gravity_per_tick": 0.045, "max_range": 16.0, "hit_radius": 0.45 },
+                      "detector": { "shape": "NONE" },
+                      "transitions": { "on_expire": { "to": "pull" } }
+                    },
+                    {
+                      "id": "pull",
+                      "motion": { "mode": "STATIONARY" },
+                      "detector": { "shape": "POINT_SPHERE", "radius": 3.0 },
+                      "cadence": { "mode": "PERIODIC", "duration_ticks": 40, "interval_ticks": 20 }
+                    }
+                  ],
+                  "vfx": { "asset": "runrender:nebula_vortex/galaxy" }
+                }
+                """;
+        SkillSpec spec = SkillJsonReader.parseSkill(json, "runrender:inline_drop_test");
         var flightStage = spec.stages().get(0);
         var pullStage = spec.stages().get(1);
 

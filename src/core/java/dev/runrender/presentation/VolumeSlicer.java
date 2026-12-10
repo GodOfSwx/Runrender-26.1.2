@@ -6,9 +6,9 @@ import dev.runrender.model.VisualSpec;
 import java.util.Arrays;
 
 /**
- * Pure-JVM 3D volumetric smoke slicer rendering camera-aligned back-to-front translucent quads
- * with 3-octave value FBM noise, turbulence domain warp, directional absorption, and hot inner emission.
- * Zero heap allocation on steady-state slice calls.
+ * Pure-JVM 3D volumetric smoke slicer rendering rigid world-space (local-axis) back-to-front
+ * translucent quads with 3-octave value FBM noise, turbulence domain warp, Beer-Powder directional
+ * absorption, and incandescent core/vein emission. Zero heap allocation on steady-state slice calls.
  */
 public final class VolumeSlicer {
     private static final int MAX_GRID = 17;
@@ -147,24 +147,10 @@ public final class VolumeSlicer {
             fwdX /= dist; fwdY /= dist; fwdZ /= dist;
         }
 
-        double refX = Math.abs(fwdY) > 0.96 ? 1.0 : 0.0;
-        double refY = Math.abs(fwdY) > 0.96 ? 0.0 : 1.0;
-        double refZ = 0.0;
-        double rightX = refY * fwdZ - refZ * fwdY;
-        double rightY = refZ * fwdX - refX * fwdZ;
-        double rightZ = refX * fwdY - refY * fwdX;
-        double rLen = Math.hypot(Math.hypot(rightX, rightY), rightZ);
-        rightX /= rLen; rightY /= rLen; rightZ /= rLen;
-
-        double upX = fwdY * rightZ - fwdZ * rightY;
-        double upY = fwdZ * rightX - fwdX * rightZ;
-        double upZ = fwdX * rightY - fwdY * rightX;
-
         double rad = spec.radius();
         double halfH = spec.height() * 0.5;
-        double maxHalfX = rad * sx;
-        double maxHalfY = (spec.shape() == VisualSpec.VolumeSmoke.Shape.SPHERE ? rad : halfH) * sy;
-        double maxHalfZ = rad * sz;
+        double localHalfY = (spec.shape() == VisualSpec.VolumeSmoke.Shape.SPHERE
+                || spec.shape() == VisualSpec.VolumeSmoke.Shape.SHOCK_SHELL) ? rad : halfH;
 
         double[] rawBasis = volumes.rawBasis();
         int bo = i * 9;
@@ -172,18 +158,61 @@ public final class VolumeSlicer {
         double b10 = rawBasis[bo + 3], b11 = rawBasis[bo + 4], b12 = rawBasis[bo + 5];
         double b20 = rawBasis[bo + 6], b21 = rawBasis[bo + 7], b22 = rawBasis[bo + 8];
 
+        // Choose primary & runner-up fixed local axes (X, Y, or Z):
+        // slices stay rigidly locked in world/local space and cross-fade smoothly across 45-degree
+        // diagonals so vanilla/Iris CPU fallback never exhibits a sudden 90-degree snap.
         double fwdLocalX = fwdX * b00 + fwdY * b01 + fwdZ * b02;
         double fwdLocalY = fwdX * b10 + fwdY * b11 + fwdZ * b12;
         double fwdLocalZ = fwdX * b20 + fwdY * b21 + fwdZ * b22;
-        double depthExtent = spec.shape() == VisualSpec.VolumeSmoke.Shape.SPHERE
-                ? Math.max(maxHalfX, Math.max(maxHalfY, maxHalfZ)) * 0.92
-                : Math.min(Math.max(maxHalfX, Math.max(maxHalfY, maxHalfZ)),
-                        Math.abs(fwdLocalX) * maxHalfX + Math.abs(fwdLocalY) * maxHalfY + Math.abs(fwdLocalZ) * maxHalfZ) * 0.90;
-        double lateralMax = Math.max(maxHalfX, Math.max(maxHalfY, maxHalfZ)) * 1.05;
+        double absFx = Math.abs(fwdLocalX);
+        double absFy = Math.abs(fwdLocalY);
+        double absFz = Math.abs(fwdLocalZ);
+
+        int axis1, axis2;
+        double abs1, abs2, sign1, sign2;
+        if (absFy >= absFx && absFy >= absFz) {
+            axis1 = 1; abs1 = absFy; sign1 = fwdLocalY >= 0.0 ? 1.0 : -1.0;
+            if (absFx >= absFz) { axis2 = 0; abs2 = absFx; sign2 = fwdLocalX >= 0.0 ? 1.0 : -1.0; }
+            else { axis2 = 2; abs2 = absFz; sign2 = fwdLocalZ >= 0.0 ? 1.0 : -1.0; }
+        } else if (absFx >= absFz) {
+            axis1 = 0; abs1 = absFx; sign1 = fwdLocalX >= 0.0 ? 1.0 : -1.0;
+            if (absFy >= absFz) { axis2 = 1; abs2 = absFy; sign2 = fwdLocalY >= 0.0 ? 1.0 : -1.0; }
+            else { axis2 = 2; abs2 = absFz; sign2 = fwdLocalZ >= 0.0 ? 1.0 : -1.0; }
+        } else {
+            axis1 = 2; abs1 = absFz; sign1 = fwdLocalZ >= 0.0 ? 1.0 : -1.0;
+            if (absFx >= absFy) { axis2 = 0; abs2 = absFx; sign2 = fwdLocalX >= 0.0 ? 1.0 : -1.0; }
+            else { axis2 = 1; abs2 = absFy; sign2 = fwdLocalY >= 0.0 ? 1.0 : -1.0; }
+        }
+
+        double ratio = abs1 > 1e-6 ? abs2 / abs1 : 0.0;
+        double crossBlend = ratio > 0.78 ? smooth((ratio - 0.78) / 0.22) * 0.5 : 0.0;
 
         int slices = spec.slices();
         int grid = Math.min(MAX_GRID, spec.gridResolution());
         double t = volumes.time(i);
+        double densityGain = (spec.density() * lifeDensity) / Math.max(1.0, slices * 0.34);
+
+        if (crossBlend > 0.01) {
+            int subSlices = Math.max(4, (slices * 2) / 3);
+            emitAxisStack(spec, rad, halfH, localHalfY, cx, cy, cz, sx, sy, sz,
+                    b00, b01, b02, b10, b11, b12, b20, b21, b22,
+                    axis2, sign2, subSlices, grid, t, densityGain * crossBlend * (slices / (double) subSlices), out);
+            emitAxisStack(spec, rad, halfH, localHalfY, cx, cy, cz, sx, sy, sz,
+                    b00, b01, b02, b10, b11, b12, b20, b21, b22,
+                    axis1, sign1, subSlices, grid, t, densityGain * (1.0 - crossBlend) * (slices / (double) subSlices), out);
+        } else {
+            emitAxisStack(spec, rad, halfH, localHalfY, cx, cy, cz, sx, sy, sz,
+                    b00, b01, b02, b10, b11, b12, b20, b21, b22,
+                    axis1, sign1, slices, grid, t, densityGain, out);
+        }
+    }
+
+    private void emitAxisStack(
+            VisualSpec.VolumeSmoke spec, double rad, double halfH, double localHalfY,
+            double cx, double cy, double cz, double sx, double sy, double sz,
+            double b00, double b01, double b02, double b10, double b11, double b12, double b20, double b21, double b22,
+            int sliceAxis, double axisSign, int slices, int grid, double t, double densityGain, QuadOutput out
+    ) {
         Vec3 drift = spec.drift();
         Vec3 coreColor = spec.coreColor();
         Vec3 smokeColor = spec.smokeColor();
@@ -191,45 +220,48 @@ public final class VolumeSlicer {
         double turbulence = spec.turbulence();
         double absorption = spec.absorption();
         double emission = spec.emission();
-        double densityGain = (spec.density() * lifeDensity) / Math.max(1.0, slices * 0.34);
-        double invSx = 1.0 / sx, invSy = 1.0 / sy, invSz = 1.0 / sz;
-        double lb00 = b00 * invSx, lb01 = b01 * invSx, lb02 = b02 * invSx;
-        double lb10 = b10 * invSy, lb11 = b11 * invSy, lb12 = b12 * invSy;
-        double lb20 = b20 * invSz, lb21 = b21 * invSz, lb22 = b22 * invSz;
-        double rightLx = rightX * lb00 + rightY * lb01 + rightZ * lb02;
-        double rightLy = rightX * lb10 + rightY * lb11 + rightZ * lb12;
-        double rightLz = rightX * lb20 + rightY * lb21 + rightZ * lb22;
-        double upLx = upX * lb00 + upY * lb01 + upZ * lb02;
-        double upLy = upX * lb10 + upY * lb11 + upZ * lb12;
-        double upLz = upX * lb20 + upY * lb21 + upZ * lb22;
-        double fwdLx = fwdX * lb00 + fwdY * lb01 + fwdZ * lb02;
-        double fwdLy = fwdX * lb10 + fwdY * lb11 + fwdZ * lb12;
-        double fwdLz = fwdX * lb20 + fwdY * lb21 + fwdZ * lb22;
+
+        double uExtent = rad;
+        double vExtent = sliceAxis == 1 ? rad : localHalfY;
+        double wExtent = (sliceAxis == 1 ? localHalfY : rad) * 0.94;
+        boolean sphericalSpan = spec.shape() == VisualSpec.VolumeSmoke.Shape.SPHERE
+                || spec.shape() == VisualSpec.VolumeSmoke.Shape.SHOCK_SHELL;
 
         for (int sl = 0; sl < slices; sl++) {
             double sliceFrac = slices == 1 ? 0.0 : (sl / (double) (slices - 1)) * 2.0 - 1.0;
-            // Farthest (+depthExtent * fwd) -> closest (-depthExtent * fwd)
-            double depth = slices == 1 ? 0.0 : -sliceFrac * depthExtent;
-            double sliceSpan = spec.shape() == VisualSpec.VolumeSmoke.Shape.SPHERE
-                    ? lateralMax * Math.sqrt(Math.max(0.2, 1.0 - sliceFrac * sliceFrac * 0.75))
-                    : lateralMax * Math.sqrt(Math.max(0.35, 1.0 - sliceFrac * sliceFrac * 0.35));
+            // Farthest (+axisSign * wExtent) -> closest (-axisSign * wExtent) in fixed local space
+            double wCoord = slices == 1 ? 0.0 : -sliceFrac * axisSign * wExtent;
+            double spanMul = sphericalSpan
+                    ? Math.sqrt(Math.max(0.22, 1.0 - sliceFrac * sliceFrac * 0.78))
+                    : 1.0;
+            double sliceU = uExtent * spanMul;
+            double sliceV = vExtent * spanMul;
 
             for (int gy = 0; gy < grid; gy++) {
-                double v = ((gy / (double) (grid - 1)) * 2.0 - 1.0) * sliceSpan;
+                double vCoord = ((gy / (double) (grid - 1)) * 2.0 - 1.0) * sliceV;
                 for (int gx = 0; gx < grid; gx++) {
-                    double u = ((gx / (double) (grid - 1)) * 2.0 - 1.0) * sliceSpan;
+                    double uCoord = ((gx / (double) (grid - 1)) * 2.0 - 1.0) * sliceU;
                     int idx = gy * grid + gx;
 
-                    double relX = rightX * u + upX * v + fwdX * depth;
-                    double relY = rightY * u + upY * v + fwdY * depth;
-                    double relZ = rightZ * u + upZ * v + fwdZ * depth;
-                    double wx = cx + relX;
-                    double wy = cy + relY;
-                    double wz = cz + relZ;
+                    double lx, ly, lz;
+                    if (sliceAxis == 1) {
+                        lx = uCoord;
+                        ly = wCoord;
+                        lz = vCoord;
+                    } else if (sliceAxis == 0) {
+                        lx = wCoord;
+                        ly = vCoord;
+                        lz = uCoord;
+                    } else {
+                        lx = uCoord;
+                        ly = vCoord;
+                        lz = wCoord;
+                    }
 
-                    double lx = rightLx * u + upLx * v + fwdLx * depth;
-                    double ly = rightLy * u + upLy * v + fwdLy * depth;
-                    double lz = rightLz * u + upLz * v + fwdLz * depth;
+                    double wsx = lx * sx, wsy = ly * sy, wsz = lz * sz;
+                    double wx = cx + b00 * wsx + b10 * wsy + b20 * wsz;
+                    double wy = cy + b01 * wsx + b11 * wsy + b21 * wsz;
+                    double wz = cz + b02 * wsx + b12 * wsy + b22 * wsz;
 
                     double sampleDensity = evaluateDensity(
                             spec.shape(), rad, halfH, noiseScale, turbulence, spec.swirl(), drift, t, lx, ly, lz);
@@ -239,23 +271,24 @@ public final class VolumeSlicer {
                     if (alpha > 0.01f && absorption > 0.0) {
                         double sunD = evaluateDensity(
                                 spec.shape(), rad, halfH, noiseScale, turbulence, spec.swirl(), drift, t,
-                                lx + rad * 0.28, ly + halfH * 0.35, lz + rad * 0.22);
-                        lit = Math.exp(-absorption * sunD * 1.45);
+                                lx + rad * 0.26, ly + halfH * 0.34, lz + rad * 0.20);
+                        double beer = Math.exp(-absorption * sunD * 1.55);
+                        double powder = 1.0 - Math.exp(-sampleDensity * 2.4);
+                        lit = beer * (0.48 + 0.52 * powder);
                     }
 
-                    double radialNorm = Math.hypot(Math.hypot(lx / rad, ly / Math.max(0.1, halfH)), lz / rad);
-                    double hotFactor = Math.max(0.0, 1.0 - radialNorm * 1.25);
-                    if (spec.shape() == VisualSpec.VolumeSmoke.Shape.PLUME
-                            || spec.shape() == VisualSpec.VolumeSmoke.Shape.FUNNEL) {
-                        double baseHeat = Math.clamp(1.0 - (ly + halfH) / Math.max(0.1, spec.height()), 0.0, 1.0);
-                        hotFactor = Math.max(hotFactor, baseHeat * (1.0 - Math.min(1.0, Math.hypot(lx, lz) / rad)));
-                    }
-                    double emitBlend = Math.clamp(hotFactor * (emission / (1.0 + emission * 0.65)), 0.0, 1.0);
-                    double shade = 0.32 + 0.68 * lit;
+                    double hotFactor = evaluateHeatFactor(spec.shape(), rad, halfH, spec.swirl(), t, lx, ly, lz, sampleDensity);
+                    double emitBlend = Math.clamp(hotFactor * (emission / (1.0 + emission * 0.55)), 0.0, 1.0);
+                    double shade = 0.24 + 0.76 * lit;
 
-                    double cr = smokeColor.x() * shade * (1.0 - emitBlend) + coreColor.x() * emitBlend;
-                    double cg = smokeColor.y() * shade * (1.0 - emitBlend) + coreColor.y() * emitBlend;
-                    double cb = smokeColor.z() * shade * (1.0 - emitBlend) + coreColor.z() * emitBlend;
+                    // 3-stop shading: shadowed dark folds -> mid translucent tint -> incandescent hot core/veins
+                    double midR = smokeColor.x() * shade;
+                    double midG = smokeColor.y() * shade;
+                    double midB = smokeColor.z() * shade;
+                    double hotBoost = emitBlend * emitBlend * Math.min(0.45, Math.max(0.0, emission - 0.7) * 0.35);
+                    double cr = midR * (1.0 - emitBlend) + coreColor.x() * emitBlend + hotBoost;
+                    double cg = midG * (1.0 - emitBlend) + coreColor.y() * emitBlend + hotBoost;
+                    double cb = midB * (1.0 - emitBlend) + coreColor.z() * emitBlend + hotBoost;
 
                     latX[idx] = (float) wx;
                     latY[idx] = (float) wy;
@@ -305,8 +338,34 @@ public final class VolumeSlicer {
         double shapeWeight = shapeField(shape, rad, halfH, lx, ly, lz);
         if (shapeWeight <= 1e-4) return 0.0;
 
-        double sx = lx, sz = lz;
-        if (Math.abs(swirl) > 1e-5 || shape == VisualSpec.VolumeSmoke.Shape.FUNNEL) {
+        double sx = lx, sy = ly, sz = lz;
+        if (shape == VisualSpec.VolumeSmoke.Shape.TORUS) {
+            // Poloidal rolling coordinates around the torus tube cross-section (true smoke-ring fluid roll)
+            double majorR = rad * 0.64;
+            double rXZ = Math.hypot(lx, lz);
+            double theta = Math.atan2(lz, lx);
+            double dr = rXZ - majorR;
+            double roll = -swirl * t;
+            double cr = Math.cos(roll), sr = Math.sin(roll);
+            double rolledR = dr * cr - ly * sr;
+            double rolledY = dr * sr + ly * cr;
+            double newR = Math.max(0.01, majorR + rolledR);
+            sx = Math.cos(theta) * newR;
+            sy = rolledY;
+            sz = Math.sin(theta) * newR;
+        } else if (shape == VisualSpec.VolumeSmoke.Shape.GALAXY) {
+            double rNorm = Math.hypot(lx, lz) / Math.max(0.05, rad);
+            double twist = swirl * t - Math.log(1.0 + rNorm * 3.8) * 2.4;
+            double ct = Math.cos(twist), st = Math.sin(twist);
+            sx = lx * ct - lz * st;
+            sz = lx * st + lz * ct;
+        } else if (shape == VisualSpec.VolumeSmoke.Shape.AURA) {
+            double yFrac = Math.clamp((ly + halfH) / Math.max(0.1, halfH * 2.0), 0.0, 1.0);
+            double twist = swirl * t - yFrac * (Math.PI * 1.15);
+            double ct = Math.cos(twist), st = Math.sin(twist);
+            sx = lx * ct - lz * st;
+            sz = lx * st + lz * ct;
+        } else if (Math.abs(swirl) > 1e-5 || shape == VisualSpec.VolumeSmoke.Shape.FUNNEL) {
             double yFrac = Math.clamp((ly + halfH) / Math.max(0.1, halfH * 2.0), 0.0, 1.0);
             double twist = swirl * t - yFrac * (Math.PI * 2.4);
             double ct = Math.cos(twist), st = Math.sin(twist);
@@ -314,20 +373,25 @@ public final class VolumeSlicer {
             sz = lx * st + lz * ct;
         }
 
-        double nx = sx * noiseScale - drift.x() * t;
-        double ny = ly * noiseScale - drift.y() * t;
-        double nz = sz * noiseScale - drift.z() * t;
+        // Vertically stretch noise for rising plasma flame tongues on AURA
+        double yNoiseMul = shape == VisualSpec.VolumeSmoke.Shape.AURA ? 0.42 : 1.0;
+        double xzNoiseMul = shape == VisualSpec.VolumeSmoke.Shape.AURA ? 1.15 : 1.0;
+        double nx = sx * noiseScale * xzNoiseMul - drift.x() * t;
+        double ny = sy * noiseScale * yNoiseMul - drift.y() * t;
+        double nz = sz * noiseScale * xzNoiseMul - drift.z() * t;
 
         int octaves = turbulence < 0.5 ? 2 : 3;
         if (turbulence > 1e-4) {
             double warpX = fbm(nx * 0.8 + 11.3, ny * 0.8 + 5.7, nz * 0.8 - 3.1, octaves) * 2.0 - 1.0;
+            double warpY = fbm(nx * 0.8 + 3.9, ny * 0.8 - 9.2, nz * 0.8 + 13.7, octaves) * 2.0 - 1.0;
             double warpZ = fbm(nx * 0.8 - 7.1, ny * 0.8 + 19.4, nz * 0.8 + 2.3, octaves) * 2.0 - 1.0;
             nx += warpX * turbulence;
+            ny += warpY * turbulence * 0.65;
             nz += warpZ * turbulence;
         }
 
         double noise = fbm(nx, ny, nz, octaves);
-        double sculpted = Math.clamp((noise - 0.18) / 0.82, 0.0, 1.0);
+        double sculpted = Math.clamp((noise - 0.16) / 0.84, 0.0, 1.0);
         if (shape == VisualSpec.VolumeSmoke.Shape.FUNNEL) {
             double yFrac = Math.clamp((ly + halfH) / Math.max(0.1, halfH * 2.0), 0.0, 1.0);
             double funnelRad = funnelRadius(rad, yFrac);
@@ -342,11 +406,107 @@ public final class VolumeSlicer {
             double tierMask = 0.58 + 0.42 * (0.5 + 0.5 * Math.sin(yFrac * 16.0 + theta - swirl * t * 0.45 + (sculpted - 0.5) * 3.2));
             return shapeWeight * eyewall * spiralRib * tierMask * (0.30 + 0.70 * sculpted);
         }
+        if (shape == VisualSpec.VolumeSmoke.Shape.TORUS) {
+            double majorR = rad * 0.64;
+            double rXZ = Math.hypot(lx, lz);
+            double phi = Math.atan2(ly, rXZ - majorR);
+            double theta = Math.atan2(lz, lx);
+            double billow = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(phi * 3.0 + theta * 5.0 - swirl * t * 1.4 + noise * 4.2));
+            return shapeWeight * billow * (0.24 + 0.76 * sculpted);
+        }
+        if (shape == VisualSpec.VolumeSmoke.Shape.GALAXY) {
+            double rXZ = Math.hypot(lx, lz);
+            double rNorm = rXZ / Math.max(0.05, rad);
+            double theta = Math.atan2(lz, lx);
+            double bulge = Math.exp(-(rNorm * rNorm * 11.0 + (ly * ly) / Math.max(0.04, halfH * halfH * 0.42)));
+            double armPhase = 3.0 * theta - 5.2 * Math.log(1.0 + rNorm * 3.8) + swirl * t * 1.2 + (noise - 0.5) * 1.9;
+            double armWave = 0.5 + 0.5 * Math.cos(armPhase);
+            double armMask = Math.pow(armWave, 2.3) * Math.exp(-rNorm * 0.85) * Math.clamp(rNorm * 3.5, 0.0, 1.0);
+            double discHeight = Math.exp(-(ly * ly) / Math.max(0.02, halfH * halfH * (0.22 + 0.25 * (1.0 - rNorm))));
+            double field = Math.clamp(bulge * 1.15 + armMask * discHeight * 1.15, 0.0, 1.0);
+            return shapeWeight * field * (0.32 + 0.68 * sculpted);
+        }
+        if (shape == VisualSpec.VolumeSmoke.Shape.SHOCK_SHELL) {
+            double rNorm = Math.hypot(Math.hypot(lx, ly), lz) / Math.max(0.05, rad);
+            // Rayleigh-Taylor outward fingers warping the thin hollow shockfront shell
+            double targetR = 0.74 + (noise - 0.5) * 0.24;
+            double shellDist = Math.abs(rNorm - targetR) / 0.22;
+            if (shellDist >= 1.0) return 0.0;
+            double shellProfile = (1.0 - shellDist);
+            shellProfile = shellProfile * shellProfile * (3.0 - 2.0 * shellProfile);
+            double ridge = 1.0 - Math.abs(noise * 2.0 - 1.0);
+            return shellProfile * (0.30 + 0.70 * Math.pow(ridge, 1.6));
+        }
+        if (shape == VisualSpec.VolumeSmoke.Shape.AURA) {
+            double yFrac = Math.clamp((ly + halfH) / Math.max(0.1, halfH * 2.0), 0.0, 1.0);
+            double outerRad = auraOuterRadius(rad, yFrac);
+            double rFrac = Math.min(1.2, Math.hypot(lx, lz) / Math.max(0.05, outerRad));
+            // Hollow eye around character body so entity/camera stays clearly visible inside
+            double eyeFactor = 1.0 - Math.clamp((yFrac - 0.68) / 0.28, 0.0, 1.0);
+            double innerWall = Math.clamp((rFrac - 0.26 * eyeFactor) / Math.max(0.16, 0.28), 0.0, 1.0);
+            innerWall = innerWall * innerWall * (3.0 - 2.0 * innerWall);
+            double innerMask = 1.0 - eyeFactor * (1.0 - innerWall);
+            double theta = Math.atan2(lz, lx);
+            double flutes = 0.36 + 0.64 * (0.5 + 0.5 * Math.sin(
+                    6.0 * theta - yFrac * 5.2 - swirl * t * 1.3 + (noise - 0.5) * 4.2));
+            double tipErode = Math.clamp((noise - 0.16 - yFrac * 0.32) * 1.85, 0.0, 1.0);
+            return shapeWeight * innerMask * flutes * (0.22 + 0.78 * tipErode);
+        }
         return shapeWeight * (0.28 + 0.72 * sculpted);
+    }
+
+    private static double evaluateHeatFactor(
+            VisualSpec.VolumeSmoke.Shape shape, double rad, double halfH,
+            double swirl, double t, double lx, double ly, double lz, double sampleDensity
+    ) {
+        return switch (shape) {
+            case TORUS -> {
+                double majorR = rad * 0.64;
+                double tubeR = Math.min(rad * 0.36, Math.max(0.1, halfH));
+                double tubeDist = Math.hypot(Math.hypot(lx, lz) - majorR, ly) / Math.max(0.05, tubeR);
+                double innerCore = Math.max(0.0, 1.0 - tubeDist * 1.28);
+                double vein = Math.pow(Math.clamp(1.0 - Math.abs(sampleDensity * 1.8 - 0.65), 0.0, 1.0), 3.0) * 0.65;
+                yield Math.clamp(innerCore + vein * innerCore, 0.0, 1.0);
+            }
+            case GALAXY -> {
+                double rNorm = Math.hypot(lx, lz) / Math.max(0.05, rad);
+                double core = Math.exp(-(rNorm * rNorm * 14.0 + (ly * ly) / Math.max(0.03, halfH * halfH * 0.35)));
+                double theta = Math.atan2(lz, lx);
+                double armRidge = Math.pow(0.5 + 0.5 * Math.cos(3.0 * theta - 5.2 * Math.log(1.0 + rNorm * 3.8) + swirl * t * 1.2), 5.0);
+                yield Math.clamp(core * 1.25 + armRidge * (1.0 - rNorm * 0.65) * 0.58, 0.0, 1.0);
+            }
+            case SHOCK_SHELL -> {
+                double rNorm = Math.hypot(Math.hypot(lx, ly), lz) / Math.max(0.05, rad);
+                double shockRim = Math.exp(-Math.pow((rNorm - 0.74) / 0.14, 2.0));
+                yield Math.clamp(shockRim * (0.45 + 0.55 * sampleDensity), 0.0, 1.0);
+            }
+            case AURA -> {
+                double yFrac = Math.clamp((ly + halfH) / Math.max(0.1, halfH * 2.0), 0.0, 1.0);
+                double outerRad = auraOuterRadius(rad, yFrac);
+                double rFrac = Math.hypot(lx, lz) / Math.max(0.05, outerRad);
+                double innerSheath = Math.exp(-Math.pow((rFrac - 0.44) / 0.22, 2.0));
+                double footSurge = Math.exp(-yFrac * 5.2) * (1.0 - Math.min(1.0, rFrac * 0.85));
+                yield Math.clamp(innerSheath * (0.55 + 0.55 * sampleDensity) + footSurge * 0.85, 0.0, 1.0);
+            }
+            default -> {
+                double radialNorm = Math.hypot(Math.hypot(lx / rad, ly / Math.max(0.1, halfH)), lz / rad);
+                double hot = Math.max(0.0, 1.0 - radialNorm * 1.25);
+                if (shape == VisualSpec.VolumeSmoke.Shape.PLUME || shape == VisualSpec.VolumeSmoke.Shape.FUNNEL) {
+                    double baseHeat = Math.clamp(1.0 - (ly + halfH) / Math.max(0.1, halfH * 2.0), 0.0, 1.0);
+                    hot = Math.max(hot, baseHeat * (1.0 - Math.min(1.0, Math.hypot(lx, lz) / rad)));
+                }
+                yield hot;
+            }
+        };
     }
 
     private static double funnelRadius(double rad, double yFrac) {
         return rad * (0.11 + 0.91 * Math.pow(yFrac, 1.85));
+    }
+
+    private static double auraOuterRadius(double rad, double yFrac) {
+        double y = Math.clamp(yFrac, 0.0, 1.0);
+        return rad * (0.84 * (1.0 - 0.56 * y * y) + 0.20 * Math.exp(-y * 7.0));
     }
 
     private static double shapeField(VisualSpec.VolumeSmoke.Shape shape, double rad, double halfH,
@@ -377,6 +537,29 @@ public final class VolumeSlicer {
                 double rNorm = Math.hypot(lx, lz) / Math.max(0.05, localRad);
                 double endCap = Math.pow(Math.abs(ly) / Math.max(0.05, halfH), 2.5);
                 yield Math.max(rNorm, endCap);
+            }
+            case TORUS -> {
+                double majorR = rad * 0.64;
+                double tubeR = Math.min(rad * 0.36, Math.max(0.1, halfH));
+                double dr = Math.hypot(lx, lz) - majorR;
+                yield Math.hypot(dr, ly) / Math.max(0.05, tubeR);
+            }
+            case GALAXY -> {
+                double rNorm = Math.hypot(lx, lz) / rad;
+                double hNorm = Math.abs(ly) / Math.max(0.05, halfH);
+                yield Math.hypot(rNorm, hNorm * 0.85);
+            }
+            case SHOCK_SHELL -> {
+                double rNorm = Math.hypot(Math.hypot(lx, ly), lz) / rad;
+                yield rNorm > 1.02 ? 1.0 : Math.abs(rNorm - 0.74) / 0.34;
+            }
+            case AURA -> {
+                double yFrac = Math.clamp((ly + halfH) / Math.max(0.1, halfH * 2.0), 0.0, 1.0);
+                double localRad = auraOuterRadius(rad, yFrac);
+                double rNorm = Math.hypot(lx, lz) / Math.max(0.05, localRad);
+                double botCap = yFrac < 0.08 ? (1.0 - yFrac / 0.08) : 0.0;
+                double topCap = yFrac > 0.74 ? ((yFrac - 0.74) / 0.26) : 0.0;
+                yield Math.max(rNorm, Math.max(botCap, topCap));
             }
         };
         if (dNorm >= 1.0) return 0.0;

@@ -508,7 +508,13 @@ public final class SkillSession {
             anchorListener.onAnchorHandoff(fromPhaseId, tr.targetPhase(), anchorEl,
                     anchorTmp[0], anchorTmp[1], anchorTmp[2]);
         }
-        currentPhase = definition.phase(tr.targetPhase());
+        SkillDefinition.PhaseSpec nextPhase = definition.phase(tr.targetPhase());
+        if (nextPhase == null) {
+            fail(new VdfException("PLAYBACK_UNKNOWN_PHASE", fromPhaseId,
+                    "Transition targets unknown phase: " + tr.targetPhase()));
+            return;
+        }
+        currentPhase = nextPhase;
         clock.enterPhase(currentPhase.effectiveDuration(), true);
         evaluateCurrentTick(0.0);
     }

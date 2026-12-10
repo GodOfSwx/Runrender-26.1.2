@@ -7,10 +7,14 @@ import dev.runrender.runtime.network.EnginePayloads;
 /** Client-side snapshot of active skill, slot index, charge gauge, cooldown, energy, and control locks synced from the server. */
 public final class EngineClientState {
     private static EnginePayloads.HudSync current = defaultSync();
+    private static EnginePayloads.DockSync dock = emptyDock();
     private static java.util.List<EnginePayloads.SkillOption> catalog = java.util.List.of();
     private static boolean hasSync;
     private static String feedbackKey = "";
     private static long feedbackExpiresAtMs;
+    private static EnginePayloads.CombatToast activeToast;
+    private static long toastExpiresAtMs;
+    private static final java.util.Map<String, Long> passiveFlashUntilMs = new java.util.HashMap<>();
     private static AimPreviewSpec preview;
     private static int lockedEntityId = -1;
     private static boolean alwaysPreview;
@@ -18,23 +22,28 @@ public final class EngineClientState {
     private static int localLockRemainingTicks;
     private static long localLockExpiresMs;
     private static long lastLockExpiresServerTick;
+    private static long lastClearedLockServerTick;
 
     private EngineClientState() {}
 
     public static void applySync(EnginePayloads.HudSync msg) {
         if (msg == null) return;
+        EnginePayloads.HudSync prev = current;
         current = msg;
         hasSync = true;
         if (!msg.feedbackKey().isEmpty()) {
             feedbackKey = msg.feedbackKey();
             feedbackExpiresAtMs = System.currentTimeMillis() + 1_600L;
         }
-        if (!msg.charging() && !msg.channeling()) {
+        boolean wasServerHeld = prev != null && (prev.charging() || prev.channeling());
+        boolean serverHeldNow = msg.charging() || msg.channeling();
+        if (!serverHeldNow && (wasServerHeld || !msg.feedbackKey().isEmpty())) {
             EngineClientInput.onServerHoldEnded();
         }
         if (msg.controlLockMask() == 0 || msg.controlLockDurationTicks() <= 0 || msg.controlLockExpiresServerTick() <= 0L) {
-            clearControlLock();
-        } else if (msg.controlLockExpiresServerTick() != lastLockExpiresServerTick || msg.controlLockMask() != activeLockMask) {
+            clearControlLock(false);
+        } else if (msg.controlLockExpiresServerTick() != lastClearedLockServerTick
+                && (msg.controlLockExpiresServerTick() != lastLockExpiresServerTick || msg.controlLockMask() != activeLockMask)) {
             activeLockMask = msg.controlLockMask();
             localLockRemainingTicks = msg.controlLockDurationTicks();
             localLockExpiresMs = System.currentTimeMillis() + msg.controlLockDurationTicks() * 50L + 150L;
@@ -51,7 +60,7 @@ public final class EngineClientState {
         boolean expiredByClock = System.currentTimeMillis() >= localLockExpiresMs;
         boolean expiredByServerTick = lastLockExpiresServerTick > 0L && levelGameTime >= lastLockExpiresServerTick;
         if (expiredByTicks || expiredByClock || expiredByServerTick) {
-            clearControlLock();
+            clearControlLock(true);
         }
     }
 
@@ -72,6 +81,15 @@ public final class EngineClientState {
     }
 
     static void clearControlLock() {
+        clearControlLock(false);
+    }
+
+    private static void clearControlLock(boolean rememberExpiry) {
+        if (rememberExpiry && lastLockExpiresServerTick > 0L) {
+            lastClearedLockServerTick = lastLockExpiresServerTick;
+        } else if (!rememberExpiry) {
+            lastClearedLockServerTick = 0L;
+        }
         activeLockMask = 0;
         localLockRemainingTicks = 0;
         localLockExpiresMs = 0L;
@@ -93,6 +111,53 @@ public final class EngineClientState {
 
     public static EnginePayloads.HudSync current() {
         return current;
+    }
+
+    public static void applyDock(EnginePayloads.DockSync msg) {
+        if (msg == null) return;
+        dock = msg;
+        hasSync = true;
+    }
+
+    public static EnginePayloads.DockSync dock() {
+        return dock;
+    }
+
+    public static void applyCombatToast(EnginePayloads.CombatToast msg) {
+        if (msg == null || msg.idOrKey().isEmpty()) return;
+        ClientScreenJuice.onCombatToast(msg);
+        long nowMs = System.currentTimeMillis();
+        if (msg.kind() == EnginePayloads.TOAST_PASSIVE) {
+            passiveFlashUntilMs.put(msg.idOrKey(), nowMs + 650L);
+            // Don't overwrite a higher-priority reaction toast that just fired.
+            if (activeToast != null && activeToast.kind() == EnginePayloads.TOAST_REACTION
+                    && nowMs < toastExpiresAtMs) {
+                return;
+            }
+        }
+        activeToast = msg;
+        toastExpiresAtMs = nowMs + 1_800L;
+    }
+
+    public static EnginePayloads.CombatToast activeToast() {
+        if (activeToast == null) return null;
+        if (System.currentTimeMillis() >= toastExpiresAtMs) {
+            activeToast = null;
+            return null;
+        }
+        return activeToast;
+    }
+
+    static float passiveFlashAlpha(String passiveId, long nowMs) {
+        if (passiveId == null || passiveId.isEmpty()) return 0.0f;
+        Long until = passiveFlashUntilMs.get(passiveId);
+        if (until == null) return 0.0f;
+        long rem = until - nowMs;
+        if (rem <= 0L) {
+            passiveFlashUntilMs.remove(passiveId);
+            return 0.0f;
+        }
+        return Math.clamp(rem / 650.0f, 0.0f, 1.0f);
     }
 
     public static void applyCatalog(java.util.List<EnginePayloads.SkillOption> options) {
@@ -140,11 +205,20 @@ public final class EngineClientState {
         catalog = java.util.List.of();
         feedbackKey = "";
         feedbackExpiresAtMs = 0L;
+        activeToast = null;
+        toastExpiresAtMs = 0L;
+        passiveFlashUntilMs.clear();
         current = defaultSync();
+        dock = emptyDock();
         preview = null;
         lockedEntityId = -1;
+        TargetLockController.clearSoftTarget();
         alwaysPreview = false;
         clearControlLock();
+    }
+
+    private static EnginePayloads.DockSync emptyDock() {
+        return new EnginePayloads.DockSync(java.util.List.of(), 0, 0, 0, java.util.List.of(), 0);
     }
 
     private static EnginePayloads.HudSync defaultSync() {

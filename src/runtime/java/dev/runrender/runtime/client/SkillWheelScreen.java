@@ -210,10 +210,11 @@ public final class SkillWheelScreen extends Screen {
     }
 
     private int activeSector(double mx, double my, List<EnginePayloads.SkillOption> options) {
-        int pointer = SkillWheelMath.sectorIndex(
+        if (scrollSelected >= 0 && scrollSelected < options.size()) {
+            return scrollSelected;
+        }
+        return SkillWheelMath.sectorIndex(
                 mx - this.width * 0.5, my - this.height * 0.5, options.size(), INNER_DEADZONE);
-        if (pointer >= 0) return pointer;
-        return scrollSelected >= 0 && scrollSelected < options.size() ? scrollSelected : -1;
     }
 
     private static int currentEquippedIndex(List<EnginePayloads.SkillOption> options) {
@@ -296,6 +297,18 @@ public final class SkillWheelScreen extends Screen {
                 awaitingHoldRelease ? "screen.runrender.skill_wheel.hint_hold" : "screen.runrender.skill_wheel.hint_tap",
                 keyName);
         g.centeredText(this.font, hint, (int) cx, (int) (cy + outerR + 14), 0xCCB6CCE2);
+
+        var passives = EngineClientState.dock().passives();
+        if (!passives.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < passives.size(); i++) {
+                if (i > 0) sb.append(" · ");
+                sb.append(Component.translatable(passives.get(i).displayName()).getString());
+            }
+            String line = Component.translatable("hud.runrender.passives_label", sb.toString()).getString();
+            String fittedPassives = this.font.plainSubstrByWidth(line, Math.max(120, this.width - 32));
+            g.centeredText(this.font, fittedPassives, (int) cx, (int) (cy + outerR + 27), 0xFF99F6E4);
+        }
     }
 
     private record WheelRenderState(

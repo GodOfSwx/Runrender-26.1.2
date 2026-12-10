@@ -64,4 +64,20 @@ final class TargetSelectorTest {
         assertEquals(10, out.getFirst().sourceTargetId());
         assertEquals(4.0, out.getFirst().damage(), 1.0e-9);
     }
+
+    @Test
+    void collectOrderedScansAllCandidatesEvenWhenOutputBufferIsSmallerThanPool() {
+        List<Candidate> pool = List.of(
+                cand(1, 9.0, 1.0, true, 0, false),
+                cand(2, 8.0, 1.0, true, 0, false),
+                cand(3, 7.0, 1.0, true, 0, false),
+                cand(4, 2.0, 1.0, true, 0, false),
+                cand(5, 1.0, 1.0, true, 0, false)
+        );
+        int[] ordered = new int[2];
+        int count = TargetSelector.collectOrdered(0, 0.9, 0, 10.0, TargetConditionSpec.DEFAULT, pool, null, 2, ordered);
+        assertEquals(2, count);
+        assertEquals(5, pool.get(ordered[0]).id());
+        assertEquals(4, pool.get(ordered[1]).id());
+    }
 }

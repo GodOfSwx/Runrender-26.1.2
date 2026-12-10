@@ -1,0 +1,47 @@
+{
+  "vdf_version": 2,
+  "id": "runrender:nebula_vortex/vortex_ring",
+  "params": {
+    "scale": { "default": 1.0, "min": 0.4, "max": 2.5 }
+  },
+  "phases": {
+    "vortex_ring": {
+      "duration": 4.8,
+      "elements": [
+        {
+          "id": "magma_vortex_torus",
+          "duration": 4.8,
+          "offset": [
+            0.0,
+            { "add": [1.3, { "mul": [{ "time": "LIFE" }, 2.4] }] },
+            0.0
+          ],
+          "baseRotationDeg": [14.0, 0.0, 0.0],
+          "scale": [
+            { "mul": [{ "param": "scale" }, { "curve": [[0.0, 0.65], [0.35, 1.0], [1.0, 1.28]] }] },
+            { "param": "scale" },
+            { "mul": [{ "param": "scale" }, { "curve": [[0.0, 0.65], [0.35, 1.0], [1.0, 1.28]] }] }
+          ],
+          "volume": {
+            "shape": "TORUS",
+            "radius": 3.4,
+            "height": 2.2,
+            "noiseScale": 1.55,
+            "density": 1.95,
+            "absorption": 0.96,
+            "emission": 1.55,
+            "swirl": 4.2,
+            "turbulence": 1.05,
+            "drift": [0.0, 0.35, 0.0],
+            "slices": 15,
+            "grid": 13,
+            "densityOverLife": [[0.0, 0.0], [0.14, 1.0], [0.85, 1.0], [1.0, 0.0]],
+            "scaleOverLife": [[0.0, 0.78], [1.0, 1.08]],
+            "coreColor": [1.0, 0.56, 0.14],
+            "smokeColor": [0.16, 0.14, 0.18]
+          }
+        }
+      ]
+    }
+  }
+}
