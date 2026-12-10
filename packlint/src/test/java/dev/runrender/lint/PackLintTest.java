@@ -41,6 +41,17 @@ class PackLintTest {
         assertTrue(check(0).contains("0 error(s)"));
     }
 
+    @Test void duplicateIdsAreOneCompilerErrorNamingBothFiles() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        put("data/demo/skills/second.json", SKILL);
+        put("data/demo/skills/first.json", SKILL);
+        String output = check(1);
+        assertTrue(output.contains("1 error(s)"), output);
+        assertTrue(output.contains("Duplicate skill ID 'demo:skill'"), output);
+        assertTrue(output.contains("data/demo/skills/first.json"), output);
+        assertTrue(output.contains("data/demo/skills/second.json"), output);
+    }
+
     @Test void signalMismatchGivesFileAndPathEvenWithOneAssetAndRenamedId() throws IOException {
         put("assets/demo/vdf/flare.vdf.json", VDF);
         put("data/demo/skills/renamed.json", SKILL.replace("\"stage\":{", "\"stage\":{\"on_enter_vfx_signal\":\"flash\","));

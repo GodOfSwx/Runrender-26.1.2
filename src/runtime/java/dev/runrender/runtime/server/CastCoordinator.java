@@ -62,7 +62,12 @@ final class CastCoordinator {
     }
 
     static boolean castDirect(EngineServerState st, ServerPlayer player, SkillSpec spec, double chargeSeconds) {
-        if (player == null || spec == null || !EngineHudSync.canCast(player)) return false;
+        if (player == null || spec == null) return false;
+        if (!EngineHudSync.canCast(player)) {
+            if (st.trace != null && st.trace.inDispatch(player.getUUID(), spec.id()))
+                st.trace.event(player.level().getGameTime(), "denied: player cannot cast");
+            return false;
+        }
         rememberPlayer(st, player);
         ServerLevel level = player.level();
         long now = level.getGameTime();
@@ -105,7 +110,10 @@ final class CastCoordinator {
             return false;
         }
         var res = st.combos.resolvePress(id, spec, now);
-        if (!res.ready()) return false;
+        if (!res.ready()) {
+            if (st.trace != null && st.trace.inDispatch(id, spec.id())) st.trace.event(now, "denied: combo step not ready");
+            return false;
+        }
         if (res.startsNewChain()) {
             int cdTicks = EngineExprSupport.evalCooldownTicks(st, spec, player, res.stepIndex(), now);
             long cdRem = st.skillCharges.castCooldownRemainingTicks(id, spec.id(), spec.maxCharges(), cdTicks, now);
@@ -648,8 +656,18 @@ final class CastCoordinator {
                 EngineHudSync.syncHud(st, player, "");
                 continue;
             }
-            finishStageDispatch(st, player, w.spec(), w.stageIndex(), w.chargeRatio(), -1L, w.energySpent(),
-                    w.isComboStep(), w.comboStepIndex(), w.sustainSessionId(), now);
+            // Restore tracing only for the exact windup created by the traced command.
+            CastTrace trace = st.tracedWindup == w ? st.trace : null;
+            if (trace != null) {
+                st.tracedWindup = null;
+                trace.dispatching = trace.open();
+            }
+            try {
+                finishStageDispatch(st, player, w.spec(), w.stageIndex(), w.chargeRatio(), -1L, w.energySpent(),
+                        w.isComboStep(), w.comboStepIndex(), w.sustainSessionId(), now);
+            } finally {
+                if (trace != null) trace.dispatching = false;
+            }
         }
     }
 
@@ -826,6 +844,7 @@ final class CastCoordinator {
         UUID id = player.getUUID();
         st.bufferedPresses.remove(id);
         st.pendingWindups.remove(id);
+        if (st.trace != null && st.trace.owner.equals(id)) st.clearTrace();
         st.combos.clearPlayer(id);
         stopSustain(st, id, player, null, SustainTracker.StopReason.DISCONNECTED, now);
         clearControlLock(st, player);

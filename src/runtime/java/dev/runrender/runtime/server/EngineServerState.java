@@ -49,6 +49,39 @@ import java.util.UUID;
  * via {@link ServerSessionStore}.
  */
 final class EngineServerState {
+    // Allocated only by the privileged trace command; server-thread confined.
+    CastTrace trace;
+    PendingWindup tracedWindup;
+
+    boolean tracing(StageInstance inst) {
+        return trace != null && inst != null && trace.matches(inst.context.castId());
+    }
+
+    void clearTrace() {
+        trace = null;
+        tracedWindup = null;
+    }
+
+    void tickTrace(long now) {
+        if (trace == null) return;
+        if (trace.expired(now)) { clearTrace(); return; }
+        if (!trace.open()) { tracedWindup = null; return; }
+        if (now - trace.start >= CastTrace.CAPTURE_TICKS) {
+            trace.stop("capture timeout");
+            tracedWindup = null;
+            return;
+        }
+        if (tracedWindup != null) {
+            if (pendingWindups.get(trace.owner) == tracedWindup) return;
+            tracedWindup = null;
+            trace.stop("windup cancelled");
+            return;
+        }
+        for (int i = 0; i < activeStages.size(); i++) if (tracing(activeStages.get(i))) return;
+        for (int i = 0; i < pendingSalvos.size(); i++) if (trace.matches(pendingSalvos.get(i).context().castId())) return;
+        trace.stop("finished");
+    }
+
     final EnergyPool energy = new EnergyPool(SkillSpec.EngineResourceConfig.DEFAULT);
     final ChargeSessionManager charges = new ChargeSessionManager();
     final SkillChargeTracker skillCharges = new SkillChargeTracker();
@@ -235,6 +268,7 @@ final class EngineServerState {
     }
 
     void resetAll() {
+        clearTrace();
         casterEchoes.clear();
         activeStages.clear();
         stageInteractions.clearAll();

@@ -237,6 +237,7 @@ final class CombatResolver {
         if (!tryClaimHitIcd(st, target, inst, level.getGameTime())) {
             return HitOutcome.NONE;
         }
+        if (st.tracing(inst)) st.trace.event(level.getGameTime(), "hit target=" + target.getUUID() + " stage=" + inst.stage().id());
         HitOutcome outcome;
         st.suppressDamageOnHitDepth++;
         try {

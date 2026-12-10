@@ -43,6 +43,9 @@ final class CommandPermissionsTest {
         assertTrue(root.canUse(player));
         assertTrue(root.getChild("list").canUse(player));
         assertFalse(root.getChild("cast").canUse(player));
+        assertFalse(root.getChild("trace").canUse(player));
+        assertThrows(CommandSyntaxException.class, () -> dispatcher.execute("skill trace show", player));
+        assertThrows(CommandSyntaxException.class, () -> dispatcher.execute("skill trace cast test:skill", player));
         assertTrue(root.getChild("select").canUse(player));
         assertTrue(root.getChild("energy").canUse(player));
         assertTrue(root.getChild("energy").getChild("get").canUse(player));
@@ -58,6 +61,8 @@ final class CommandPermissionsTest {
 
         assertTrue(root.getChild("reload").canUse(gamemaster));
         assertTrue(root.getChild("cast").canUse(gamemaster));
+        assertFalse(dispatcher.parse("skill trace cast test:skill 0.7", gamemaster).getReader().canRead());
+        assertFalse(dispatcher.parse("skill trace show 2", gamemaster).getReader().canRead());
         assertTrue(root.getChild("energy").getChild("refill").canUse(gamemaster));
         assertTrue(root.getChild("cooldown").canUse(gamemaster));
         assertFalse(dispatcher.parse("skill reload", gamemaster).getReader().canRead());

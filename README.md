@@ -81,3 +81,5 @@ bằng `.\gradlew.bat :packlint:test`.
 
 Thử bốn cơ chế stage và phân thân bằng [datapack mẫu tùy chọn](docs/stage-expansion.md).
 Kiểm tra pack mẫu trước khi mở game bằng `.\gradlew.bat :packlint:lintStageExpansionExamples`.
+
+Để xem lý do chọn nhánh, mục tiêu và tín hiệu VFX của **một lần cast thật** trên server, xem [lệnh skill trace](docs/skill-trace.md).

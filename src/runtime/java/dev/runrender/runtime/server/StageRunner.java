@@ -183,10 +183,15 @@ final class StageRunner {
     ) {
         SkillStageSpec entry = spec.stages().get(stageIndex);
         StageContext rootContext = StageContext.root(UUID.randomUUID(), chargeRatio, now);
+        if (st.trace != null && st.trace.bind(player.getUUID(), spec.id(), rootContext.castId())) {
+            st.trace.event(now, "entry " + entry.id() + " chargeRatio=" + chargeRatio
+                    + (lockedTarget == null ? " aim=look direction" : " lockedTarget=" + lockedTarget.getUUID()));
+        }
         var pattern = SpawnCountResolver.resolve(st, player.level(), player, player.getUUID(), spec, entry,
                 rootContext, eyes, lockedTarget, comboStepIndex, now);
         if (!entry.spawnPattern().countExpr().isConstant()
                 && !hasStageCapacity(st, player.getUUID(), spec, entry, pattern.effectiveCount())) {
+            if (st.trace != null && st.trace.matches(rootContext.castId())) st.trace.event(now, "denied entry capacity: requested=" + pattern.effectiveCount());
             if (existingVfxId > 0L) VfxServerRuntime.stop(existingVfxId);
             return false;
         }
@@ -277,6 +282,7 @@ final class StageRunner {
         SkillStageSpec stage = spec.stages().get(stageIndex);
         UUID casterUuid = caster != null ? caster.getUUID() : null;
         if (!hasStageCapacity(st, casterUuid, spec, stage, 1)) {
+            if (st.trace != null && st.trace.matches(context.castId())) st.trace.event(now, "denied slot capacity: " + stage.id());
             if (existingVfxId > 0L) VfxServerRuntime.stop(existingVfxId);
             return false;
         }
@@ -285,6 +291,7 @@ final class StageRunner {
         inst.stageIndex = stageIndex;
         inst.comboStepIndex = comboStepIndex;
         inst.context = context;
+        if (st.tracing(inst)) st.trace.event(now, "slot stage=" + stage.id() + " activeId=" + inst.activeId);
         inst.sustainSessionId = sustainSessionId;
         inst.phaseAngleDeg = slot.phaseAngleDeg();
         Vec3 slotOrigin = stage.motion() instanceof SkillMotionSpec.Orbit
@@ -387,17 +394,17 @@ final class StageRunner {
                         inst.posX = hit.x; inst.posY = hit.y; inst.posZ = hit.z;
                         var routes = hit.isBlock ? stage.transitions().blockHitRoutes() : stage.transitions().entityHitRoutes();
                         LivingEntity struck = !hit.isBlock && level.getEntity(hit.entityId) instanceof LivingEntity e ? e : null;
-                        var next = selectTransition(st, inst, player, routes, struck, now);
+                        var next = selectTransition(st, inst, player, routes, struck, now, hit.isBlock ? "on_block_hit" : "on_entity_hit");
                         double backoff = Math.max(0.15, eyes.distanceTo(hitPos) * 0.85);
                         Vec3 muzzle = eyes.add(launchAim.scale(backoff));
-                        VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().releaseSignal(), muzzle, launchAim);
-                        VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().hitSignal(), hitPos, launchAim);
+                        signal(st, inst, now, spec.vfx().releaseSignal(), muzzle, launchAim);
+                        signal(st, inst, now, spec.vfx().hitSignal(), hitPos, launchAim);
                         StageDetectorRunner.resolveImpact(st, level, inst.casterUuid, player, spec, stage,
                                 inst.chargeRatio, hitPos, launchAim, hit.isBlock ? -1 : hit.entityId, inst, LOGGER);
                         finishLaunchContact(st, inst, player, next, struck, now);
                         return true;
                     }
-                    VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().releaseSignal(), desiredOrigin, launchAim);
+                    signal(st, inst, now, spec.vfx().releaseSignal(), desiredOrigin, launchAim);
                     StageDetectorRunner.playCue(level, desiredOrigin.x, desiredOrigin.y, desiredOrigin.z,
                             stage.effects().sounds().castSound(), SoundEvents.WIND_CHARGE_THROW, 0.9f, 1.15f);
                 }
@@ -476,9 +483,9 @@ final class StageRunner {
                                         null, false, params, Math.max(0.8, life));
                             }
                             inst.posX = hitPos.x; inst.posY = hitPos.y; inst.posZ = hitPos.z;
-                            var next = selectTransition(st, inst, player, stage.transitions().blockHitRoutes(), null, now);
+                            var next = selectTransition(st, inst, player, stage.transitions().blockHitRoutes(), null, now, "on_block_hit");
                             StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, player, now, true, LOGGER);
-                            if (inst.vfxInstanceId > 0L) VfxServerRuntime.signal(inst.vfxInstanceId, spec.vfx().hitSignal(), hitPos, hAim);
+                            if (inst.vfxInstanceId > 0L) signal(st, inst, now, spec.vfx().hitSignal(), hitPos, hAim);
                             finishLaunchContact(st, inst, player, next, null, now);
                             return true;
                         }
@@ -1007,7 +1014,7 @@ final class StageRunner {
                             || stage.effects().endPopDamage() > 0.0
                             || stage.effects().endPopKnockback() > 0.0;
                     if (hasEndPop) {
-                        VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(),
+                        signal(st, inst, now, inst.spec.vfx().hitSignal(),
                                 new Vec3(inst.posX, inst.posY + 0.6, inst.posZ), new Vec3(0, 0, 1));
                         StageDetectorRunner.resolveEndOrRecastBurst(st, inst, caster,
                                 stage.effects().endPopDamageExpr(), stage.effects().endPopKnockback(),
@@ -1154,7 +1161,7 @@ final class StageRunner {
             case SkillMotionSpec.Orbit orbit -> {
                 if (now >= inst.endTick) {
                     if (stage.effects().endPopDamage() > 0.0 || stage.effects().endPopKnockback() > 0.0) {
-                        VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(),
+                        signal(st, inst, now, inst.spec.vfx().hitSignal(),
                                 new Vec3(inst.posX, inst.posY, inst.posZ), new Vec3(inst.dirX, 0, inst.dirZ));
                         StageDetectorRunner.resolveEndOrRecastBurst(st, inst, caster,
                                 stage.effects().endPopDamage(), stage.effects().endPopKnockback(),
@@ -1244,7 +1251,7 @@ final class StageRunner {
                 return handleTransitionOrStop(st, inst, caster, listIndex, now, tr.onGroundHover(), false);
             }
             if (stage.effects().explodeOnExpire()) {
-                VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(), pos, aim);
+                signal(st, inst, now, inst.spec.vfx().hitSignal(), pos, aim);
                 StageDetectorRunner.resolveImpact(st, inst.level, inst.casterUuid, caster, inst.spec, stage,
                         inst.chargeRatio, pos, aim, -1, inst, LOGGER);
                 if (tr.onKill().isPresent() && inst.consumeKillAnchor()) {
@@ -1266,17 +1273,17 @@ final class StageRunner {
             case EXPIRED -> tr.expireRoutes();
             default -> StageTransitions.Routes.NONE;
         };
-        StageTransitions.Target next = selectTransition(st, inst, caster, routes, hit, now);
+        StageTransitions.Target next = selectTransition(st, inst, caster, routes, hit, now, outcome.name());
 
         boolean shouldExplode = outcome == BallisticMotionMath.Outcome.BLOCK_HIT
                 || outcome == BallisticMotionMath.Outcome.ENTITY_HIT
                 || (outcome == BallisticMotionMath.Outcome.EXPIRED && stage.effects().explodeOnExpire());
         if (shouldExplode && !(stage.motion() instanceof SkillMotionSpec.TerrainFollow)) {
-            VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(), pos, aim);
+            signal(st, inst, now, inst.spec.vfx().hitSignal(), pos, aim);
             StageDetectorRunner.resolveImpact(st, inst.level, inst.casterUuid, caster, inst.spec, stage,
                     inst.chargeRatio, pos, aim, targetEntityId, inst, LOGGER);
         } else if (stage.motion() instanceof SkillMotionSpec.TerrainFollow) {
-            VfxServerRuntime.signal(inst.vfxInstanceId, inst.spec.vfx().hitSignal(), pos, aim);
+            signal(st, inst, now, inst.spec.vfx().hitSignal(), pos, aim);
             StageDetectorRunner.playCue(inst.level, pos.x, pos.y, pos.z,
                     stage.effects().sounds().endSound(), SoundEvents.WIND_CHARGE_BURST.value(), 0.85f, 1.3f);
         }
@@ -1316,14 +1323,32 @@ final class StageRunner {
     }
 
     private static StageTransitions.Target selectTransition(EngineServerState st, StageInstance inst, Entity caster,
-                                                            StageTransitions.Routes routes, LivingEntity hit, long now) {
-        if (!routes.conditional()) return routes.fallback(); // Legacy routes require no expression work.
-        StageContext ctx = inst.context;
-        double distance = caster != null && hit != null ? Math.sqrt(caster.distanceToSqr(hit)) : 0.0;
-        EngineExprSupport.populateConditionAndExpr(st, ctx.chargeRatio(), ctx.damageMultiplier(), ctx.speedMultiplier(),
-                ctx.radiusMultiplier(), inst.comboStepIndex, 0.0, caster, hit, distance, now);
-        return routes.select(st.exprScratch, st.status, inst.casterUuid, hit != null ? hit.getUUID() : null,
-                st.envScratch, now);
+                                                            StageTransitions.Routes routes, LivingEntity hit, long now, String event) {
+        // Evaluate the same ordered rules once; never rerun the conditions just for tracing.
+        StageTransitions.Target chosen;
+        if (routes.conditional()) {
+            StageContext ctx = inst.context;
+            double distance = caster != null && hit != null ? Math.sqrt(caster.distanceToSqr(hit)) : 0.0;
+            EngineExprSupport.populateConditionAndExpr(st, ctx.chargeRatio(), ctx.damageMultiplier(), ctx.speedMultiplier(),
+                    ctx.radiusMultiplier(), inst.comboStepIndex, 0.0, caster, hit, distance, now);
+            chosen = routes.select(st.exprScratch, st.status, inst.casterUuid, hit != null ? hit.getUUID() : null,
+                    st.envScratch, now);
+        } else {
+            chosen = routes.fallback();
+        }
+        if (st.tracing(inst)) {
+            String reason = "no match";
+            for (int i = 0; i < routes.branches().size(); i++) {
+                var b = routes.branches().get(i);
+                if (b.target() == chosen) {
+                    reason = (b.when() == null ? "default" : "condition matched") + " branch[" + i + "] -> " + chosen.nextStageId();
+                    break;
+                }
+            }
+            st.trace.event(now, inst.stage().id() + " " + event + ": " + reason
+                    + (hit == null ? "" : " target=" + hit.getUUID()));
+        }
+        return chosen;
     }
 
     private static boolean handleTransitionOrStop(
@@ -1331,7 +1356,7 @@ final class StageRunner {
             StageTransitions.Routes routes, boolean keepVfxIfNone
     ) {
         return handleTransitionOrStop(st, inst, caster, listIndex, now,
-                selectTransition(st, inst, caster, routes, null, now), keepVfxIfNone);
+                selectTransition(st, inst, caster, routes, null, now, "on_expire"), keepVfxIfNone);
     }
 
     static boolean handleTransitionOrStop(
@@ -1350,7 +1375,14 @@ final class StageRunner {
             EngineServerState st, StageInstance inst, Entity caster, StageTransitions.Target target, long now
     ) {
         StageContext nextContext = inst.context.advance(inst.stepTriggerTargetUuid, target.excludeTriggerTarget());
+        if (st.tracing(inst)) {
+            var tr = inst.stage().transitions();
+            String cause = target == tr.onKill() ? "on_kill" : target == tr.onRecast() ? "on_recast"
+                    : target == tr.onGroundHover() ? "on_ground_hover" : "route/interaction";
+            st.trace.event(now, "transition request " + cause + ": " + inst.stage().id() + " -> " + target.nextStageId());
+        }
         if (nextContext.exceedsMaxDepth(StageContext.DEFAULT_MAX_SPAWN_DEPTH)) {
+            if (st.tracing(inst)) st.trace.event(now, "denied transition: depth limit");
             LOGGER.warn("Blocked stage transition depth limit on skill '{}' activeId={} at stage '{}' (maxDepth={})",
                     inst.spec.id(), inst.activeId, inst.stage().id(), StageContext.DEFAULT_MAX_SPAWN_DEPTH);
             st.activeStages.remove(inst);
@@ -1358,6 +1390,7 @@ final class StageRunner {
             return false;
         }
         if (!inst.tryConsumeTransitionBudget(now, LOGGER)) {
+            if (st.tracing(inst)) st.trace.event(now, "denied transition: per-tick limit");
             st.activeStages.remove(inst);
             VfxServerRuntime.stop(inst.vfxInstanceId);
             return false;
@@ -1380,6 +1413,7 @@ final class StageRunner {
                     nextContext, new Vec3(inst.posX, inst.posY, inst.posZ), trigger, inst.comboStepIndex, now);
             int additional = pattern.effectiveCount() - (st.activeStages.contains(inst) ? 1 : 0);
             if (!hasStageCapacity(st, inst.casterUuid, inst.spec, nextStage, additional)) {
+                if (st.tracing(inst)) st.trace.event(now, "denied transition capacity: requested=" + additional);
                 st.activeStages.remove(inst);
                 VfxServerRuntime.stop(inst.vfxInstanceId);
                 return false;
@@ -1413,7 +1447,7 @@ final class StageRunner {
             VfxServerRuntime.extendMinimumSeconds(inst.vfxInstanceId, nextSec);
             if (!sig.isBlank()) {
                 Vec3 vfxFwd = stageVfxForward(nextStage, inst.dirX, inst.dirY, inst.dirZ);
-                VfxServerRuntime.signal(inst.vfxInstanceId, sig, p, vfxFwd);
+                signal(st, inst, now, sig, p, vfxFwd);
             }
         }
         ServerPlayer sp = caster instanceof ServerPlayer pCaster ? pCaster : null;
@@ -1456,6 +1490,11 @@ final class StageRunner {
         }
     }
 
+    private static void signal(EngineServerState st, StageInstance inst, long now, String name, Vec3 position, Vec3 forward) {
+        boolean sent = VfxServerRuntime.signal(inst.vfxInstanceId, name, position, forward);
+        if (sent && st.tracing(inst)) st.trace.event(now, "VFX signal=" + name + " instance=" + inst.vfxInstanceId);
+    }
+
     static Vec3 stageVfxForward(SkillStageSpec stage, double dirX, double dirY, double dirZ) {
         if (stage.motion() instanceof SkillMotionSpec.Stationary
                 || stage.motion() instanceof SkillMotionSpec.WallFrame
@@ -1490,6 +1529,7 @@ final class StageRunner {
         if (idx < 0) return;
 
         var chosen = st.selectorCandidatesScratch.get(idx);
+        if (st.tracing(inst)) st.trace.event(now, "homing " + homing.selector().priority() + " entity=" + chosen.id());
         BallisticMotionMath.steerDirection(inst.dirX, inst.dirY, inst.dirZ,
                 chosen.centerX() - inst.posX, chosen.centerY() - inst.posY, chosen.centerZ() - inst.posZ,
                 homing.turnRateDegPerTick(), st.vecScratch);
@@ -1595,7 +1635,7 @@ final class StageRunner {
                         VfxServerRuntime.stop(inst.vfxInstanceId);
                     } else {
                         VfxServerRuntime.extendMinimumSeconds(inst.vfxInstanceId, 1.1);
-                        VfxServerRuntime.signal(inst.vfxInstanceId, "recast");
+                        signal(st, inst, now, "recast", null, null);
                     }
                 }
             }

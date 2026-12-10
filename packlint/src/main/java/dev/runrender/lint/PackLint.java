@@ -26,7 +26,6 @@ public final class PackLint {
     private final Map<String, SkillDefinition> vdfs = new LinkedHashMap<>();
     private final Map<String, Set<String>> sources = new HashMap<>();
     private final Map<String, Boolean> singleStage = new HashMap<>();
-    private final Map<String, String> declaredSkills = new HashMap<>();
     private final List<String> output = new ArrayList<>();
     private SkillSpec.EngineResourceConfig config = SkillSpec.EngineResourceConfig.DEFAULT;
     private int files, bytes, errors;
@@ -109,8 +108,6 @@ public final class PackLint {
                     remember(effective, rel);
                     if (kind.equals("skills")) {
                         singleStage.put(effective, obj.has("stage") && !obj.has("stages"));
-                        String prev = declaredSkills.putIfAbsent(effective, rel);
-                        if (prev != null) issue(true, rel, "$.id", "Duplicate skill ID '" + effective + "' also used by " + prev);
                     }
                 } catch (RuntimeException ex) {
                     // The engine compiler reports malformed skill/reaction/passive JSON itself.

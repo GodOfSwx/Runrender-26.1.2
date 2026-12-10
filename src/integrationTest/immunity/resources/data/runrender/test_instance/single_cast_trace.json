@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:single_cast_trace",
+  "max_ticks": 120,
+  "required": true,
+  "structure": "minecraft:empty"
+}
