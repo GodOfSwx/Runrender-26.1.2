@@ -16,7 +16,6 @@ import java.util.UUID;
 
 /** Evaluate once when a pattern is instantiated, never for each tick, slot, or delayed salvo. */
 final class SpawnCountResolver {
-    private static final int MAX_CANDIDATES = 64;
     private static final EntityTypeTest<Entity, LivingEntity> LIVING = EntityTypeTest.forClass(LivingEntity.class);
 
     private SpawnCountResolver() {}
@@ -32,13 +31,16 @@ final class SpawnCountResolver {
             var candidates = st.nearbyCountScratch;
             candidates.clear();
             try {
-                // Bound the expensive relation/status checks even in crowded sections.
-                level.getEntities(LIVING, AABB.ofSize(origin, r * 2, r * 2, r * 2), e -> true, candidates, MAX_CANDIDATES);
-                for (int i = 0; i < candidates.size() && nearby < SpawnPatternSpec.MAX_COUNT; i++) {
-                    var e = candidates.get(i);
-                    if (e.getBoundingBox().distanceToSqr(origin) <= r * r && !ctx.shouldExclude(e.getUUID())
-                            && SkillAimQueries.canTarget(caster, casterId, e, spec.targetFilter())) nearby++;
-                }
+                // Minecraft stops after the limit of accepted entities, not raw candidates.
+                // Reject out-of-sphere and excluded entities before the gameplay filter.
+                double radiusSq = r * r;
+                var filter = spec.targetFilter();
+                level.getEntities(LIVING, AABB.ofSize(origin, r * 2, r * 2, r * 2),
+                        e -> e.getBoundingBox().distanceToSqr(origin) <= radiusSq
+                                && !ctx.shouldExclude(e.getUUID())
+                                && SkillAimQueries.canTarget(caster, casterId, e, filter),
+                        candidates, SpawnPatternSpec.MAX_COUNT);
+                nearby = candidates.size();
             } finally {
                 candidates.clear();
             }
