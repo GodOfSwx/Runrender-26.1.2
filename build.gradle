@@ -144,7 +144,10 @@ dependencies {
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     // Plain JUnit does not unpack the MoLang runtime embedded inside the PAL mod jar.
-    testRuntimeOnly 'org.redlance.mochafloats:runtime:6.2.0'
+    testRuntimeOnly('org.redlance.mochafloats:runtime:6.2.0') {
+        // Use the Netty version supplied by Minecraft in the test JVM.
+        exclude group: 'io.netty'
+    }
 }
 
 tasks.named('processTestResources') {
