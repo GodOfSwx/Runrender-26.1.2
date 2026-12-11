@@ -650,49 +650,6 @@ public final class ClientVfxManager {
         ClientCameraShake.reset();
     }
 
-    /**
-     * Enforces an upper bound on concurrent server-synced VFX by evicting the farthest active effect
-     * (or oldest when no reference position exists) when the incoming VFX has higher proximity priority.
-     *
-     * @return {@code true} if the incoming VFX may be admitted; {@code false} if it should be dropped.
-     */
-    static boolean tryReserveSyncedSlot(
-            Map<Long, VfxPlayback> synced,
-            double newX, double newY, double newZ,
-            double refX, double refY, double refZ,
-            boolean hasRef, int maxActive
-    ) {
-        if (maxActive <= 0) return false;
-        if (synced.size() < maxActive) return true;
-        if (!hasRef) {
-            var it = synced.entrySet().iterator();
-            if (it.hasNext()) {
-                it.next().getValue().stop();
-                it.remove();
-            }
-            return true;
-        }
-        double dx = newX - refX, dy = newY - refY, dz = newZ - refZ;
-        double newDistSq = dx * dx + dy * dy + dz * dz;
-        Long farthestKey = null;
-        VfxPlayback farthestPb = null;
-        double farthestDistSq = -1.0;
-        for (var entry : synced.entrySet()) {
-            double dSq = entry.getValue().distanceSqTo(refX, refY, refZ);
-            if (dSq > farthestDistSq) {
-                farthestDistSq = dSq;
-                farthestKey = entry.getKey();
-                farthestPb = entry.getValue();
-            }
-        }
-        if (farthestKey == null || newDistSq >= farthestDistSq) {
-            return false;
-        }
-        farthestPb.stop();
-        synced.remove(farthestKey);
-        return true;
-    }
-
     @SubscribeEvent
     public static void computeCameraAngles(ViewportEvent.ComputeCameraAngles event) {
         var game = Minecraft.getInstance();

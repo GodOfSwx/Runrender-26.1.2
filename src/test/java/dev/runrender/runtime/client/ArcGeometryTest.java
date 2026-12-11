@@ -10,7 +10,6 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
 import org.junit.jupiter.api.Test;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -247,7 +246,7 @@ final class ArcGeometryTest {
     }
 
     @Test
-    void finishArcStripHandlesSharpElbowHeatCoolingAndLoadsArcTestVdfs() throws Exception {
+    void finishArcStripHandlesSharpElbowHeatCoolingAndInlinePlaybackSkipsVolumeBuffers() {
         var geometry = new VfxGeometry(77L);
         geometry.begin(cameraAt(new Vec3(0, 0, -6)));
 
@@ -268,67 +267,45 @@ final class ArcGeometryTest {
         assertTrue(verts.stream().anyMatch(v -> ARGB.alpha(v.color) > 100 && ARGB.red(v.color) < 60 && ARGB.blue(v.color) > 200),
                 "Expected cooled electric blue vertices at heat=0.0");
 
-        for (String name : List.of("sky_strike", "tesla_orb", "chain_burst")) {
-            String path = "/assets/runrender/vdf/arc_test/" + name + ".vdf.json";
-            try (var in = ArcGeometryTest.class.getResourceAsStream(path)) {
-                assertNotNull(in, "Missing arc test VDF resource: " + path);
-                var def = VdfJsonReader.load(new String(in.readAllBytes(), StandardCharsets.UTF_8));
-                var playback = new VfxPlayback(10L, Identifier.parse("runrender:arc_test/" + name), def,
-                        null, false, -1, false, Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
-                int ticks = name.equals("sky_strike") ? 5 : 12;
-                for (int t = 0; t < ticks; t++) {
-                    assertTrue(playback.tick(null));
-                }
-                VfxGeometry extracted = playback.extract(cameraAt(new Vec3(0, 5, -10)), 0.5F);
-                assertTrue(extracted.arcQuads > 20, "Expected arc quads for " + name + ", got " + extracted.arcQuads);
-                if (name.equals("sky_strike")) {
-                    assertFalse(extracted.hasDynamicLight(), "Arc spread must not leave a static origin light pool on the floor");
-                    assertFalse(playback.hasCpuVolumeBuffersAllocated(),
-                            "Pure-arc VFX must not eagerly allocate 224 KiB CPU VolumeSlicer buffers");
-                    // Total 1.0s strike + cascading ground spread finishes cleanly under 1.2s
-                    boolean alive = true;
-                    for (int t = 0; t < 20 && alive; t++) {
-                        alive = playback.tick(null);
-                    }
-                    assertFalse(alive, "sky_strike should finish cleanly at 1.0s");
-                }
-            }
-        }
-    }
-
-    @Test
-    void syncedVfxBudgetEvictsFarthestAndDropsMoreDistantIncoming() {
         var def = VdfJsonReader.load("""
                 {
                   "vdf_version": 2,
-                  "id": "test:budget_arc",
+                  "id": "test:inline_arc_strike",
                   "phases": {
-                    "p": {
-                      "duration": 2.0,
+                    "strike": {
+                      "duration": 1.0,
                       "elements": [{
-                        "id": "a",
-                        "arc": { "arcCount": 1, "segments": 4, "pulseFrequency": 0.0, "forkChance": 0.0 }
+                        "id": "bolt",
+                        "duration": 1.0,
+                        "arc": {
+                          "distribution": "AXIAL",
+                          "arcCount": 3,
+                          "segments": 8,
+                          "maxRadius": 6.0,
+                          "width": 0.12,
+                          "forkChance": 0.25,
+                          "pulseFrequency": 8.0
+                        }
                       }]
                     }
                   }
                 }
                 """);
-        var synced = new java.util.LinkedHashMap<Long, VfxPlayback>();
-        synced.put(1L, new VfxPlayback(1L, Identifier.parse("test:budget_arc"), def, null, false, -1, false,
-                new Vec3(10, 0, 0), VfxPlayback.Placement.fromYawPitch(0, 0), Map.of()));
-        synced.put(2L, new VfxPlayback(2L, Identifier.parse("test:budget_arc"), def, null, false, -1, false,
-                new Vec3(40, 0, 0), VfxPlayback.Placement.fromYawPitch(0, 0), Map.of()));
-
-        // At cap=2, incoming at distance 50 (farther than both 10 and 40) must be dropped
-        assertFalse(ClientVfxManager.tryReserveSyncedSlot(synced, 50, 0, 0, 0, 0, 0, true, 2));
-        assertEquals(2, synced.size());
-        assertTrue(synced.containsKey(1L) && synced.containsKey(2L));
-
-        // Incoming at distance 5 (closer than 40) must evict farthest (#2) and admit
-        assertTrue(ClientVfxManager.tryReserveSyncedSlot(synced, 5, 0, 0, 0, 0, 0, true, 2));
-        assertEquals(1, synced.size());
-        assertTrue(synced.containsKey(1L));
-        assertFalse(synced.containsKey(2L));
+        var playback = new VfxPlayback(10L, Identifier.parse("test:inline_arc_strike"), def,
+                null, false, -1, false, Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        for (int t = 0; t < 5; t++) {
+            assertTrue(playback.tick(null));
+        }
+        VfxGeometry extracted = playback.extract(cameraAt(new Vec3(0, 5, -10)), 0.5F);
+        assertTrue(extracted.arcQuads > 20, "Expected arc quads for inline arc strike, got " + extracted.arcQuads);
+        assertFalse(extracted.hasDynamicLight(), "Pure arc must not leave a static origin light pool on the floor");
+        assertFalse(playback.hasCpuVolumeBuffersAllocated(),
+                "Pure-arc VFX must not eagerly allocate 224 KiB CPU VolumeSlicer buffers");
+        boolean alive = true;
+        for (int t = 0; t < 20 && alive; t++) {
+            alive = playback.tick(null);
+        }
+        assertFalse(alive, "inline_arc_strike should finish cleanly at 1.0s");
     }
 
     private static CameraRenderState cameraAt(Vec3 pos) {

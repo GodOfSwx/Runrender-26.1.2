@@ -13,17 +13,15 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 final class RibbonGeometryTest {
     @Test
-    void demoKeepsSameSweepForBaselineAndAddsBoundedQuadsForSlash() throws IOException {
-        var def = demo();
-        var id = Identifier.parse("runrender:ribbon_test/crescent_slash");
+    void slashKeepsSameSweepAsBaselineAndAddsBoundedQuads() {
+        var def = inlineSlashDef();
+        var id = Identifier.parse("test:crescent_slash");
         var v2 = create(1, id, def, "slash");
         var baseline = create(2, id, def, "baseline");
         for (int i = 0; i < 6; i++) {
@@ -64,12 +62,60 @@ final class RibbonGeometryTest {
         assertEquals(0, ARGB.alpha(RibbonTextures.slashPixel(1, 0.2)));
     }
 
-    private static SkillDefinition demo() throws IOException {
-        try (var stream = RibbonGeometryTest.class.getResourceAsStream(
-                "/assets/runrender/vdf/ribbon_test/crescent_slash.vdf.json")) {
-            assertNotNull(stream);
-            return VdfJsonReader.load(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
-        }
+    private static SkillDefinition inlineSlashDef() {
+        return VdfJsonReader.load("""
+                {
+                  "vdf_version": 2,
+                  "id": "test:crescent_slash",
+                  "phases": {
+                    "slash": {
+                      "duration": 0.9,
+                      "elements": [{
+                        "id": "arc",
+                        "duration": 0.6,
+                        "path": {
+                          "kind": "HELIX",
+                          "center": [0, 1.2, 0],
+                          "radius": 2.4,
+                          "height": 0.0,
+                          "turns": 0.6,
+                          "startAngle": -110
+                        },
+                        "ribbon": {
+                          "facing": "SURFACE",
+                          "style": "SLASH",
+                          "spacing": 0.14,
+                          "lifetime": 0.35,
+                          "widthOverLife": [[0, 0.55], [1, 0.55]],
+                          "subdivisions": 3,
+                          "edgeSoftness": 0.45
+                        }
+                      }]
+                    },
+                    "baseline": {
+                      "duration": 0.9,
+                      "elements": [{
+                        "id": "arc",
+                        "duration": 0.6,
+                        "path": {
+                          "kind": "HELIX",
+                          "center": [0, 1.2, 0],
+                          "radius": 2.4,
+                          "height": 0.0,
+                          "turns": 0.6,
+                          "startAngle": -110
+                        },
+                        "ribbon": {
+                          "facing": "SURFACE",
+                          "spacing": 0.14,
+                          "lifetime": 0.35,
+                          "widthOverLife": [[0, 0.55], [1, 0.55]]
+                        }
+                      }]
+                    }
+                  }
+                }
+                """);
     }
 
     private static VfxPlayback create(int id, Identifier asset, SkillDefinition def, String phase) {

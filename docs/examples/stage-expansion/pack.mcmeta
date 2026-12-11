@@ -1,7 +1,0 @@
-{
-  "pack": {
-    "description": "RunRender: skill thử số bản sao động, chuyển stage, tách đường bay và phân thân",
-    "min_format": [101, 1],
-    "max_format": [101, 1]
-  }
-}

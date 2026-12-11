@@ -17,8 +17,6 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -26,7 +24,7 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class RibbonOptInTest {
-    private static final Identifier TEX = Identifier.fromNamespaceAndPath("runrender", "ribbon_test/repeat_probe");
+    private static final Identifier TEX = Identifier.fromNamespaceAndPath("runrender", "test/repeat_probe");
 
     @Test
     void twoOrthogonalCrossPlanesAreIndependentOfCameraAndPreserveEndsUnderCap() {
@@ -151,23 +149,30 @@ final class RibbonOptInTest {
     }
 
     @Test
-    void demosAndBeamEmitBoundedRibbonGeometryFromHeadlessPlayback() throws IOException {
-        for (String asset : List.of("wind_helix", "flame_stream")) {
-            try (var resource = getClass().getResourceAsStream("/assets/runrender/vdf/ribbon_test/" + asset + ".vdf.json")) {
-                assertNotNull(resource);
-                int quads = play(new String(resource.readAllBytes(), StandardCharsets.UTF_8), "runrender:ribbon_test/" + asset);
-                int multiplies = asset.equals("wind_helix") ? 2 : 8;
-                assertTrue(quads >= multiplies * 4);
-                assertTrue(quads <= multiplies * (RibbonSpline.MAX_OUTPUT_POINTS - 1));
-                assertEquals(0, quads % multiplies);
-            }
-        }
+    void crossTubeAndBeamEmitBoundedRibbonGeometryFromHeadlessPlayback() {
+        int crossQuads = play("""
+                {"vdf_version":2,"id":"test:wind_helix","phases":{"active":{"duration":1.1,"elements":[
+                  {"id":"wind","duration":0.9,"path":{"kind":"HELIX","center":[0,0.4,0],"radius":1.4,"height":2.8,"turns":1.5},
+                   "ribbon":{"facing":"CROSS","style":"WIND","spacing":0.12,"lifetime":0.6,"widthOverLife":[[0,0.35],[1,0.35]],"subdivisions":2,"uvScroll":1.2,"twistRate":35}}
+                ]}}}""", "test:wind_helix");
+        assertTrue(crossQuads >= 8);
+        assertTrue(crossQuads <= 2 * (RibbonSpline.MAX_OUTPUT_POINTS - 1));
+        assertEquals(0, crossQuads % 2);
+
+        int tubeQuads = play("""
+                {"vdf_version":2,"id":"test:flame_stream","phases":{"active":{"duration":1.1,"elements":[
+                  {"id":"flame","duration":0.9,"path":{"kind":"LINEAR","from":[0,0.5,0],"to":[0,0.5,5.0]},
+                   "ribbon":{"facing":"TUBE","tubeSides":8,"style":"FLOW","spacing":0.14,"lifetime":0.6,"widthOverLife":[[0,0.3],[1,0.3]],"subdivisions":2,"uvScroll":-1.5}}
+                ]}}}""", "test:flame_stream");
+        assertTrue(tubeQuads >= 32);
+        assertTrue(tubeQuads <= 8 * (RibbonSpline.MAX_OUTPUT_POINTS - 1));
+        assertEquals(0, tubeQuads % 8);
 
         assertTrue(play("""
-                {"vdf_version":2,"id":"runrender:test_beam_ribbon","phases":{"active":{"duration":1.1,"elements":[
+                {"vdf_version":2,"id":"test:beam_ribbon","phases":{"active":{"duration":1.1,"elements":[
                   {"id":"beam","duration":0.72,"path":{"kind":"LINEAR","from":[0,0,0],"to":[0,0,4]},
                    "ribbon":{"facing":"SURFACE","style":"BEAM","spacing":0.1,"uvScroll":-0.45,"edgeSoftness":0.4}}
-                ]}}}""", "runrender:test_beam_ribbon") >= 4);
+                ]}}}""", "test:beam_ribbon") >= 4);
     }
 
     private static int play(String json, String id) {

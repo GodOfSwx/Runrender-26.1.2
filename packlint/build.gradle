@@ -20,23 +20,3 @@ tasks.register('lintRunRenderPack', JavaExec) {
     mainClass = 'dev.runrender.lint.PackLint'
     args rootProject.file(providers.gradleProperty('packDir').getOrElse('src/runtime/resources')).absolutePath
 }
-
-def stageExpansionPack = tasks.register('stageExpansionPack', Sync) {
-    from(rootProject.file('src/runtime/resources')) {
-        include 'assets/**/vdf/**', 'data/**'
-    }
-    from(rootProject.file('docs/examples/stage-expansion'))
-    duplicatesStrategy = DuplicatesStrategy.FAIL
-    into layout.buildDirectory.dir('lint/stage-expansion')
-}
-
-tasks.register('lintStageExpansionExamples', JavaExec) {
-    group = 'verification'
-    description = 'Lint the opt-in stage expansion datapack against built-in skill and VDF resources.'
-    dependsOn stageExpansionPack
-    classpath = sourceSets.main.runtimeClasspath
-    mainClass = 'dev.runrender.lint.PackLint'
-    args layout.buildDirectory.dir('lint/stage-expansion').get().asFile.absolutePath
-}
-
-tasks.named('check') { dependsOn tasks.named('lintStageExpansionExamples') }

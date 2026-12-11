@@ -536,37 +536,51 @@ final class Batch3RuntimeTest {
     }
 
     @Test
-    void splitNebulaVortexFolderContainsOnlyThreeStandalonePureVolumeVdfsAndNoLegacyAssets() throws Exception {
-        String[] phases = { "galaxy", "vortex_ring", "supernova_shell" };
+    void inlinePureVolumeShapesSliceCleanlyAndBundledDemoResourcesAreAbsent() {
+        String[] shapes = { "GALAXY", "TORUS", "SHOCK_SHELL" };
         var slicer = new dev.runrender.presentation.VolumeSlicer();
         var quadOut = new dev.runrender.presentation.VolumeSlicer.QuadOutput(2048);
 
-        for (String name : phases) {
-            var url = Batch3RuntimeTest.class.getResource("/assets/runrender/vdf/nebula_vortex/" + name + ".vdf.json");
-            assertNotNull(url, "Missing split nebula_vortex VDF: " + name);
-            String json = java.nio.file.Files.readString(java.nio.file.Path.of(url.toURI()));
+        for (String shape : shapes) {
+            String json = """
+                    {
+                      "vdf_version": 2,
+                      "id": "test:volume_%s",
+                      "phases": {
+                        "main": {
+                          "duration": 2.0,
+                          "elements": [{
+                            "id": "vol",
+                            "duration": 2.0,
+                            "volume": {
+                              "shape": "%s",
+                              "radius": 2.5,
+                              "height": 2.0,
+                              "density": 1.2,
+                              "slices": 24
+                            }
+                          }]
+                        }
+                      }
+                    }
+                    """.formatted(shape.toLowerCase(java.util.Locale.ROOT), shape);
             var def = dev.runrender.definition.VdfJsonReader.load(json);
-            assertEquals("runrender:nebula_vortex/" + name, def.id());
-            assertEquals(1, def.phases().size(), "Each split nebula VFX must contain exactly 1 phase");
-
             var session = dev.runrender.playback.SkillSession.create(def);
             session.start();
             session.tick(0.8);
-            assertEquals(name, session.currentPhaseId());
             assertEquals(1, session.currentSnapshot().volumes().count());
             assertEquals(0, session.currentSnapshot().ribbons().stripCount());
             assertEquals(0, session.currentSnapshot().arcs().stripCount());
             slicer.sliceInto(session.currentSnapshot().volumes(), 0.0, 3.0, -10.5, quadOut);
-            assertTrue(quadOut.quadCount() > 200 && quadOut.quadCount() <= 2048,
-                    "Expected rich volume quads for " + name + ", got " + quadOut.quadCount());
+            assertTrue(quadOut.quadCount() > 50 && quadOut.quadCount() <= 2048,
+                    "Expected volume quads for " + shape + ", got " + quadOut.quadCount());
         }
 
-        // Verify legacy VFX and built-in skills have been completely removed
-        assertNull(Batch3RuntimeTest.class.getResource("/assets/runrender/vdf/nebula_vortex.vdf.json"));
-        assertNull(Batch3RuntimeTest.class.getResource("/assets/runrender/vdf/azure_aura.vdf.json"));
-        assertNull(Batch3RuntimeTest.class.getResource("/assets/runrender/vdf/element_fire.vdf.json"));
+        // Verify no bundled demo VDFs, models, animations, or built-in skills ship in the mod jar
+        assertNull(Batch3RuntimeTest.class.getResource("/assets/runrender/vdf/nebula_vortex/galaxy.vdf.json"));
+        assertNull(Batch3RuntimeTest.class.getResource("/assets/runrender/vdf/arc_test/sky_strike.vdf.json"));
+        assertNull(Batch3RuntimeTest.class.getResource("/assets/runrender/player_animations/ground_slam.json"));
         assertNull(Batch3RuntimeTest.class.getResource("/data/runrender/skills/prism_javelin.json"));
-        assertNull(Batch3RuntimeTest.class.getResource("/data/runrender/skills/void_orb_drop.json"));
     }
 
     @Test

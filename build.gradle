@@ -35,7 +35,10 @@ repositories {
     maven {
         name = 'ModrinthPAL'
         url = uri('https://api.modrinth.com/maven')
-        content { includeModule('maven.modrinth', 'player-animation-library') }
+        content {
+            includeModule('maven.modrinth', 'player-animation-library')
+            includeModule('maven.modrinth', 'bendable-cuboids')
+        }
     }
     maven {
         name = 'PALTestLibraries'
@@ -138,6 +141,8 @@ dependencies {
     compileOnly project(':engine')
     // PAL 1.2.10+26.1, pinned to its published Minecraft 26.1.x NeoForge-compatible jar.
     implementation 'maven.modrinth:player-animation-library:edC6tpuF'
+    // Optional client-only limb bending runtime when testing PAL packs locally (never required in neoforge.mods.toml).
+    localRuntime 'maven.modrinth:bendable-cuboids:beAwFUUC'
 
     testImplementation files(coreMain.output, engineMain.output)
     testImplementation platform('org.junit:junit-bom:5.13.4')
@@ -147,15 +152,6 @@ dependencies {
     testRuntimeOnly('org.redlance.mochafloats:runtime:6.2.0') {
         // Use the Netty version supplied by Minecraft in the test JVM.
         exclude group: 'io.netty'
-    }
-}
-
-tasks.named('processTestResources') {
-    from('docs/examples/pal-ground-slam') {
-        into 'pal-ground-slam'
-    }
-    from('docs/examples/astra-showcase') {
-        into 'astra-showcase'
     }
 }
 

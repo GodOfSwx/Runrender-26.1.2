@@ -556,6 +556,7 @@ final class CastCoordinator {
             EngineHudSync.syncHud(st, player, "");
             return;
         }
+        SkillPoseSync.sendActive(player, spec);
         st.skillCharges.tryConsumeCharge(player.getUUID(), spec.id(), spec.maxCharges(), cdTicks, now);
         EngineHudSync.syncHud(st, player, "");
     }

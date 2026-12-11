@@ -13,18 +13,23 @@ import org.joml.Quaternionf;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 final class MeshDissolveRuntimeTest {
     private static final double[] IDENTITY = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-    private static final String CRYSTAL = "models/vfx/mesh_test/rift_crystal.obj";
-    private static final Identifier CRYSTAL_ID = Identifier.parse("runrender:" + CRYSTAL);
+    private static final String INLINE_MESH_PATH = "models/vfx/inline_crystal.obj";
+    private static final Identifier INLINE_MESH_ID = Identifier.parse("runrender:" + INLINE_MESH_PATH);
+    private static final String INLINE_OBJ = """
+            v -0.5 0.24 -0.5
+            v  0.5 0.24 -0.5
+            v  0.5 2.26 -0.5
+            v -0.5 2.26 -0.5
+            f 1 2 3 4
+            """;
 
     @AfterEach
     void clearCache() {
@@ -83,10 +88,71 @@ final class MeshDissolveRuntimeTest {
     }
 
     @Test
-    void sameBakedCrystalUsesDifferentUniformsAndClearsOldDrawSlots() throws IOException {
-        ObjMesh crystal = ObjMesh.parse(readAsset(CRYSTAL), null, false);
-        ObjMeshCache.putForTest(CRYSTAL_ID, false, crystal);
-        VfxPlayback rise = playback("crystal_rise");
+    void sameBakedCrystalUsesDifferentUniformsAndClearsOldDrawSlots() {
+        ObjMesh crystal = ObjMesh.parse(INLINE_OBJ, null, false);
+        ObjMeshCache.putForTest(INLINE_MESH_ID, false, crystal);
+        var riseDef = VdfJsonReader.load("""
+                {
+                  "vdf_version": 2,
+                  "id": "test:crystal_rise",
+                  "phases": {
+                    "main": {
+                      "duration": 2.0,
+                      "elements": [
+                        {
+                          "id": "main",
+                          "duration": 2.0,
+                          "mesh": {
+                            "resource": "runrender:models/vfx/inline_crystal.obj",
+                            "dissolveOverLife": [[0.0, 1.0], [1.0, 0.0]],
+                            "dissolveEdgeWidth": 0.075,
+                            "dissolveEdgeColor": [0.70, 0.97, 1.0],
+                            "dissolveScale": 4.6
+                          }
+                        },
+                        {
+                          "id": "side",
+                          "duration": 2.0,
+                          "mesh": {
+                            "resource": "runrender:models/vfx/inline_crystal.obj",
+                            "dissolveOverLife": [[0.0, 1.0], [1.0, 0.0]],
+                            "dissolveEdgeWidth": 0.075,
+                            "dissolveEdgeColor": [0.70, 0.97, 1.0],
+                            "dissolveScale": 6.2
+                          }
+                        },
+                        {
+                          "id": "accent",
+                          "duration": 2.0,
+                          "mesh": {
+                            "resource": "runrender:models/vfx/inline_crystal.obj",
+                            "dissolveOverLife": [[0.0, 1.0], [1.0, 0.0]],
+                            "dissolveScale": 3.4
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+                """);
+        var erodeDef = VdfJsonReader.load("""
+                {
+                  "vdf_version": 2,
+                  "id": "test:crystal_erosion",
+                  "phases": {
+                    "main": {
+                      "duration": 2.4,
+                      "elements": [
+                        { "id": "a", "duration": 2.4, "mesh": { "resource": "runrender:models/vfx/inline_crystal.obj", "dissolveOverLife": [[0.0, 0.0], [0.95, 1.0], [1.0, 1.0]] } },
+                        { "id": "b", "duration": 2.4, "mesh": { "resource": "runrender:models/vfx/inline_crystal.obj", "dissolveOverLife": [[0.0, 0.0], [0.95, 1.0], [1.0, 1.0]] } },
+                        { "id": "c", "duration": 2.4, "mesh": { "resource": "runrender:models/vfx/inline_crystal.obj", "dissolveOverLife": [[0.0, 0.0], [0.95, 1.0], [1.0, 1.0]] } }
+                      ]
+                    }
+                  }
+                }
+                """);
+
+        VfxPlayback rise = playback("crystal_rise", riseDef);
         assertEquals(0, rise.extract(camera(), 1, true).gpuMeshDrawCount());
         for (int i = 0; i < 18; i++) assertTrue(rise.tick(null));
 
@@ -117,7 +183,7 @@ final class MeshDissolveRuntimeTest {
         assertEquals(1.0f, storage.getFloat(base + 168));
         assertEquals(4.6f, storage.getFloat(base + 172));
 
-        var erode = playback("crystal_erosion");
+        var erode = playback("crystal_erosion", erodeDef);
         geometry = erode.extract(camera(), 1, true);
         assertEquals(3, geometry.gpuMeshDrawCount());
         assertEquals(0.0f, geometry.gpuMeshDraw(0).dissolve);
@@ -160,20 +226,9 @@ final class MeshDissolveRuntimeTest {
         assertEquals(128, captured.minAlpha);
     }
 
-    private static VfxPlayback playback(String name) throws IOException {
-        return playback(name, VdfJsonReader.load(readAsset("vdf/mesh_test/" + name + ".vdf.json")));
-    }
-
     private static VfxPlayback playback(String name, dev.runrender.model.SkillDefinition def) {
         return new VfxPlayback(501L, Identifier.parse("test:" + name), def, null, false, -1, false,
                 Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
-    }
-
-    private static String readAsset(String path) throws IOException {
-        try (var in = MeshDissolveRuntimeTest.class.getResourceAsStream("/assets/runrender/" + path)) {
-            assertNotNull(in);
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        }
     }
 
     private static CameraRenderState camera() {

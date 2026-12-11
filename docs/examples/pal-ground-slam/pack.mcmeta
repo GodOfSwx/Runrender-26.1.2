@@ -1,7 +1,0 @@
-{
-  "pack": {
-    "description": "RunRender: PAL combat moves (opt-in demos)",
-    "min_format": [101, 1],
-    "max_format": [101, 1]
-  }
-}
