@@ -342,14 +342,15 @@ public final class ClientTerrainEffects {
     }
 
     static VfxGeometry extract(ClientLevel level, CameraRenderState camera, float partialTick) {
-        return extract(level, camera, partialTick, null);
+        return extract(level, camera, partialTick, null, null);
     }
 
     static VfxGeometry extract(
             ClientLevel level, CameraRenderState camera, float partialTick,
-            java.util.List<VfxGeometry> activeEffects
+            java.util.List<VfxGeometry> activeEffects, VfxFrameBudget frame
     ) {
         if (level == null || camera == null || camera.pos == null) return null;
+        if (frame != null && !frame.fits(4)) return null;
         boolean any = false;
         for (int i = 0; i < MAX_DECALS; i++) {
             if (DECALS[i].active) { any = true; break; }
@@ -367,13 +368,14 @@ public final class ClientTerrainEffects {
         if (!any) return null;
 
         ensureTexturesRegistered();
-        GEOMETRY.begin(camera);
+        GEOMETRY.begin(camera, frame);
         double f = Math.clamp(partialTick, 0.0, 1.0);
 
         if (activeEffects != null && !activeEffects.isEmpty()) {
             var lightBatch = GEOMETRY.batch(TEX_LIGHT_POOL, true);
             int emittedLights = 0;
-            for (int i = 0; i < activeEffects.size() && emittedLights < MAX_DYNAMIC_LIGHT_POOLS; i++) {
+            for (int i = activeEffects.size() - 1; i >= 0 && emittedLights < MAX_DYNAMIC_LIGHT_POOLS; i--) {
+                if (!GEOMETRY.canBatch(4)) break;
                 VfxGeometry src = activeEffects.get(i);
                 if (!src.hasDynamicLight()) continue;
                 double lx = src.dynLightX(), ly = src.dynLightY(), lz = src.dynLightZ();
@@ -396,6 +398,7 @@ public final class ClientTerrainEffects {
         for (int i = 0; i < MAX_DECALS; i++) {
             DecalSlot d = DECALS[i];
             if (!d.active) continue;
+            if (!GEOMETRY.canBatch(4)) break;
             double age = d.prevAgeSec + (d.ageSec - d.prevAgeSec) * f;
             double alphaMul = computeDecalAlpha(age, d.durationSec);
             if (alphaMul <= 1e-3) continue;
@@ -412,6 +415,7 @@ public final class ClientTerrainEffects {
         for (int i = 0; i < MAX_DEBRIS; i++) {
             DebrisPiece p = DEBRIS[i];
             if (!p.active) continue;
+            if (!GEOMETRY.canBatch(4)) break;
             double age = p.prevAgeSec + (p.ageSec - p.prevAgeSec) * f;
             double scale = computeDebrisScale(age, p.durationSec);
             if (scale <= 1e-3) continue;
@@ -838,7 +842,7 @@ public final class ClientTerrainEffects {
         texturesRegistered = true;
     }
 
-    private static void releaseTextures() {
+    static void releaseTextures() {
         if (!texturesRegistered) return;
         Minecraft mc = null;
         try {

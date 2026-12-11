@@ -208,6 +208,7 @@ public final class SkillPreprocessor {
 
         Map<String, dev.runrender.engine.model.StatusReactionSpec> reactions = new LinkedHashMap<>();
         if (rawReactionJsons != null && !rawReactionJsons.isEmpty()) {
+            Map<String, String> owners = new HashMap<>();
             List<String> keys = new ArrayList<>(rawReactionJsons.keySet());
             keys.sort(String::compareTo);
             for (String key : keys) {
@@ -216,13 +217,14 @@ public final class SkillPreprocessor {
                         SkillJsonReader.parseReactionCollecting(rawReactionJsons.get(key), key, itemDiags);
                 diagnostics.addAll(itemDiags);
                 if (!hasErrors(itemDiags) && spec != null) {
-                    reactions.put(spec.id(), spec);
+                    registerUnique(reactions, owners, "reaction", key, spec.id(), spec, diagnostics);
                 }
             }
         }
 
         Map<String, dev.runrender.engine.model.PassiveSpec> passives = new LinkedHashMap<>();
         if (rawPassiveJsons != null && !rawPassiveJsons.isEmpty()) {
+            Map<String, String> owners = new HashMap<>();
             List<String> keys = new ArrayList<>(rawPassiveJsons.keySet());
             keys.sort(String::compareTo);
             for (String key : keys) {
@@ -231,7 +233,7 @@ public final class SkillPreprocessor {
                         SkillJsonReader.parsePassiveCollecting(rawPassiveJsons.get(key), key, itemDiags);
                 diagnostics.addAll(itemDiags);
                 if (!hasErrors(itemDiags) && spec != null) {
-                    passives.put(spec.id(), spec);
+                    registerUnique(passives, owners, "passive", key, spec.id(), spec, diagnostics);
                 }
             }
         }
@@ -244,14 +246,21 @@ public final class SkillPreprocessor {
             diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, "<catalog>", "$",
                     "Catalog contains " + skillMap.size() + " playable skills; maximum is " + CatalogLimits.MAX_SKILLS));
         }
-        for (var spec : skillMap.values()) {
-            if (spec.id().length() > CatalogLimits.MAX_OPTION_CHARS || spec.displayName().length() > CatalogLimits.MAX_OPTION_CHARS) {
-                diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, spec.id(), "$",
-                        "Catalog skill ID and display name must fit " + CatalogLimits.MAX_OPTION_CHARS + " characters each"));
-            }
-        }
         SkillValidator.validateBundle(skillMap, reactions, passives, engineConfig, diagnostics);
         return new CompileBundleResult(skillRes.compiledSkills(), reactions, passives, diagnostics);
+    }
+
+    private static <T> void registerUnique(Map<String, T> entries, Map<String, String> owners, String kind,
+                                           String source, String id, T spec, List<Diagnostic> diagnostics) {
+        String previous = owners.putIfAbsent(id, source);
+        if (previous == null) {
+            entries.put(id, spec);
+        } else {
+            // Keep the original owner so a third declaration cannot reintroduce the ambiguous ID.
+            entries.remove(id);
+            diagnostics.add(new Diagnostic(Diagnostic.Severity.ERROR, id, "$.id",
+                    "Duplicate " + kind + " ID '" + id + "' in " + previous + " and " + source));
+        }
     }
 
     private static boolean hasErrors(List<Diagnostic> list) {

@@ -89,9 +89,14 @@ public final class VolumeSlicer {
     private final float[] latA = new float[MAX_GRID * MAX_GRID];
 
     public void sliceInto(VolumeBuffer volumes, double camX, double camY, double camZ, QuadOutput out) {
+        sliceInto(volumes, camX, camY, camZ, out, Integer.MAX_VALUE);
+    }
+
+    /** Bound scratch growth and stop evaluating subsequent slices once the caller's output is full. */
+    public void sliceInto(VolumeBuffer volumes, double camX, double camY, double camZ, QuadOutput out, int maxQuads) {
         out.clear();
         int count = volumes.count();
-        if (count == 0) return;
+        if (count == 0 || maxQuads <= 0) return;
 
         if (count > sortOrder.length) {
             int newCap = Math.max(count, sortOrder.length * 2);
@@ -118,12 +123,12 @@ public final class VolumeSlicer {
             sortDistSq[j + 1] = keyDist;
         }
 
-        for (int s = 0; s < count; s++) {
-            sliceSingle(volumes, sortOrder[s], camX, camY, camZ, out);
+        for (int s = 0; s < count && out.quadCount() < maxQuads; s++) {
+            sliceSingle(volumes, sortOrder[s], camX, camY, camZ, out, maxQuads);
         }
     }
 
-    private void sliceSingle(VolumeBuffer volumes, int i, double camX, double camY, double camZ, QuadOutput out) {
+    private void sliceSingle(VolumeBuffer volumes, int i, double camX, double camY, double camZ, QuadOutput out, int maxQuads) {
         VisualSpec.VolumeSmoke spec = volumes.spec(i);
         double progress = volumes.lifeProgress(i);
         double lifeDensity = spec.densityOverLife().sample(progress);
@@ -196,14 +201,15 @@ public final class VolumeSlicer {
             int subSlices = Math.max(4, (slices * 2) / 3);
             emitAxisStack(spec, rad, halfH, localHalfY, cx, cy, cz, sx, sy, sz,
                     b00, b01, b02, b10, b11, b12, b20, b21, b22,
-                    axis2, sign2, subSlices, grid, t, densityGain * crossBlend * (slices / (double) subSlices), out);
+                    axis2, sign2, subSlices, grid, t, densityGain * crossBlend * (slices / (double) subSlices), out, maxQuads);
+            if (out.quadCount() == maxQuads) return;
             emitAxisStack(spec, rad, halfH, localHalfY, cx, cy, cz, sx, sy, sz,
                     b00, b01, b02, b10, b11, b12, b20, b21, b22,
-                    axis1, sign1, subSlices, grid, t, densityGain * (1.0 - crossBlend) * (slices / (double) subSlices), out);
+                    axis1, sign1, subSlices, grid, t, densityGain * (1.0 - crossBlend) * (slices / (double) subSlices), out, maxQuads);
         } else {
             emitAxisStack(spec, rad, halfH, localHalfY, cx, cy, cz, sx, sy, sz,
                     b00, b01, b02, b10, b11, b12, b20, b21, b22,
-                    axis1, sign1, slices, grid, t, densityGain, out);
+                    axis1, sign1, slices, grid, t, densityGain, out, maxQuads);
         }
     }
 
@@ -211,7 +217,7 @@ public final class VolumeSlicer {
             VisualSpec.VolumeSmoke spec, double rad, double halfH, double localHalfY,
             double cx, double cy, double cz, double sx, double sy, double sz,
             double b00, double b01, double b02, double b10, double b11, double b12, double b20, double b21, double b22,
-            int sliceAxis, double axisSign, int slices, int grid, double t, double densityGain, QuadOutput out
+            int sliceAxis, double axisSign, int slices, int grid, double t, double densityGain, QuadOutput out, int maxQuads
     ) {
         Vec3 drift = spec.drift();
         Vec3 coreColor = spec.coreColor();
@@ -317,6 +323,7 @@ public final class VolumeSlicer {
                             latX[i2], latY[i2], latZ[i2], latR[i2], latG[i2], latB[i2], latA[i2],
                             latX[i3], latY[i3], latZ[i3], latR[i3], latG[i3], latB[i3], latA[i3]
                     );
+                    if (out.quadCount() == maxQuads) return;
                 }
             }
         }

@@ -2,10 +2,12 @@ package dev.runrender.engine.definition;
 
 import dev.runrender.engine.expr.ExprValue;
 import dev.runrender.engine.model.ComboChainSpec;
+import dev.runrender.engine.model.DetectorSpec;
 import dev.runrender.engine.model.DisplacementSpec;
 import dev.runrender.engine.model.EffectSpec;
 import dev.runrender.engine.model.HitTriggerSpec;
 import dev.runrender.engine.model.PassiveSpec;
+import dev.runrender.engine.model.SkillMotionSpec;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.model.SkillStageSpec;
 import dev.runrender.engine.model.StageEffectSpec;
@@ -31,6 +33,9 @@ public final class SkillValidator {
         if (spec == null || out == null) return;
         String id = spec.id();
 
+        checkVfxControl(id, "$.vfx.release_signal", spec.vfx().releaseSignal(), out);
+        checkVfxControl(id, "$.vfx.hit_signal", spec.vfx().hitSignal(), out);
+        checkVfxControl(id, "$.vfx.charge_param", spec.vfx().chargeParam(), out);
         checkNoTarget(spec.cooldownExpr(), id, "$.cooldown_ticks", out);
         checkNoOverkillWarning(spec.cooldownExpr(), id, "$.cooldown_ticks", out);
         checkNoTarget(spec.energyCostExpr(), id, "$.energy_cost", out);
@@ -87,6 +92,14 @@ public final class SkillValidator {
             }
 
             StageEffectSpec fx = stage.effects();
+            checkVfxControl(id, base + ".on_enter_vfx_signal", stage.onEnterVfxSignal(), out);
+            if (stage.motion() instanceof SkillMotionSpec.LinkedTether
+                    || (stage.motion() instanceof SkillMotionSpec.CasterAttached
+                        && stage.detector().shape() != DetectorSpec.Shape.CONE_SWEEP)) {
+                // startBeam includes this name in Start.params, whose keys have a narrower limit.
+                checkTextLength(id, base + ".effects.length_param", fx.lengthParam(),
+                        CatalogLimits.MAX_VFX_START_PARAM_CHARS, out);
+            }
             checkDamageMultiplierWarning(fx.minDamageExpr(), id, base + ".effects.min_damage", out);
             checkDamageMultiplierWarning(fx.maxDamageExpr(), id, base + ".effects.max_damage", out);
             checkDamageMultiplierWarning(fx.directHitBonusExpr(), id, base + ".effects.direct_hit_bonus", out);
@@ -101,6 +114,9 @@ public final class SkillValidator {
             checkEffectsOverkillWarning(stage.extraEffects(), id, base + ".on_hit_effects", out);
 
             StageTransitions tr = stage.transitions();
+            checkVfxControl(id, base + ".transitions.on_ground_hover.signal", tr.onGroundHover().vfxSignal(), out);
+            checkVfxControl(id, base + ".transitions.on_recast.signal", tr.onRecast().vfxSignal(), out);
+            checkVfxControl(id, base + ".transitions.on_kill.signal", tr.onKill().vfxSignal(), out);
             validateRoutes(tr.blockHitRoutes(), false, id, base + ".transitions.on_block_hit", out);
             validateRoutes(tr.entityHitRoutes(), true, id, base + ".transitions.on_entity_hit", out);
             validateRoutes(tr.expireRoutes(), false, id, base + ".transitions.on_expire", out);
@@ -160,6 +176,21 @@ public final class SkillValidator {
         }
     }
 
+    private static void checkCatalogText(String id, String path, String text, List<Diagnostic> out) {
+        checkTextLength(id, path, text, CatalogLimits.MAX_OPTION_CHARS, out);
+    }
+
+    private static void checkVfxControl(String id, String path, String text, List<Diagnostic> out) {
+        checkTextLength(id, path, text, CatalogLimits.MAX_VFX_CONTROL_CHARS, out);
+    }
+
+    private static void checkTextLength(String id, String path, String text, int max, List<Diagnostic> out) {
+        if (text.length() > max) {
+            out.add(new Diagnostic(Diagnostic.Severity.ERROR, id, path,
+                    "Text sent to the client exceeds " + max + " UTF-16 code units"));
+        }
+    }
+
     public static void validateBundle(
             Map<String, SkillSpec> skills,
             Map<String, StatusReactionSpec> reactions,
@@ -173,6 +204,7 @@ public final class SkillValidator {
         Map<String, PassiveSpec> passiveMap = passives != null ? passives : Map.of();
 
         if (engineConfig != null) {
+            checkCatalogText("skill_engine", "$.default_skill", engineConfig.defaultSkill(), out);
             List<String> defs = engineConfig.defaultPassives();
             for (int i = 0; i < defs.size(); i++) {
                 String pid = defs.get(i);
@@ -185,6 +217,8 @@ public final class SkillValidator {
         }
 
         for (SkillSpec skill : skillMap.values()) {
+            checkCatalogText(skill.id(), "$.id", skill.id(), out);
+            checkCatalogText(skill.id(), "$.display_name", skill.displayName(), out);
             List<String> pids = skill.passiveIds();
             for (int i = 0; i < pids.size(); i++) {
                 String pid = pids.get(i);
@@ -203,6 +237,7 @@ public final class SkillValidator {
         }
 
         for (StatusReactionSpec reaction : reactionMap.values()) {
+            checkCatalogText(reaction.id(), "$.id", reaction.id(), out);
             validateEffectReferences(
                     reaction.effects().extraEffects(), reaction.id(),
                     "$.effects.extra_effects", skillMap, out);
@@ -215,6 +250,8 @@ public final class SkillValidator {
         }
 
         for (PassiveSpec passive : passiveMap.values()) {
+            checkCatalogText(passive.id(), "$.id", passive.id(), out);
+            checkCatalogText(passive.id(), "$.display_name", passive.displayName(), out);
             List<PassiveSpec.Rule> rules = passive.rules();
             for (int i = 0; i < rules.size(); i++) {
                 validateEffectReferences(
@@ -354,6 +391,7 @@ public final class SkillValidator {
     private static void validateRoutes(StageTransitions.Routes routes, boolean hasTarget, String skillId, String path,
                                        List<Diagnostic> out) {
         for (int i = 0; i < routes.branches().size(); i++) {
+            checkVfxControl(skillId, routes.path(path, i) + ".signal", routes.branches().get(i).target().vfxSignal(), out);
             var when = routes.branches().get(i).when();
             if (when == null) continue;
             String conditionPath = routes.path(path, i) + ".when";

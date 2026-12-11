@@ -43,13 +43,13 @@ public final class EnginePayloads {
         }
 
         private static void encode(RegistryFriendlyByteBuf buf, SkillInput msg) {
-            buf.writeUtf(msg.skillId, 128);
+            buf.writeUtf(msg.skillId, CatalogLimits.MAX_OPTION_CHARS);
             buf.writeEnum(msg.action);
             buf.writeVarInt(msg.correlationId);
         }
 
         private static SkillInput decode(RegistryFriendlyByteBuf buf) {
-            return new SkillInput(buf.readUtf(128), buf.readEnum(InputAction.class), buf.readVarInt());
+            return new SkillInput(buf.readUtf(CatalogLimits.MAX_OPTION_CHARS), buf.readEnum(InputAction.class), buf.readVarInt());
         }
     }
 
@@ -58,8 +58,8 @@ public final class EnginePayloads {
                 new Type<>(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "engine_select_skill"));
 
         public static final StreamCodec<RegistryFriendlyByteBuf, SelectSkill> STREAM_CODEC =
-                StreamCodec.of((buf, msg) -> buf.writeUtf(msg.skillId, 128),
-                        buf -> new SelectSkill(buf.readUtf(128)));
+                StreamCodec.of((buf, msg) -> buf.writeUtf(msg.skillId, CatalogLimits.MAX_OPTION_CHARS),
+                        buf -> new SelectSkill(buf.readUtf(CatalogLimits.MAX_OPTION_CHARS)));
 
         public SelectSkill {
             skillId = skillId == null ? "" : skillId;
@@ -260,8 +260,8 @@ public final class EnginePayloads {
         }
 
         private static void encode(RegistryFriendlyByteBuf buf, HudSync msg) {
-            buf.writeUtf(msg.activeSkillId, 128);
-            buf.writeUtf(msg.displayName, 128);
+            buf.writeUtf(msg.activeSkillId, CatalogLimits.MAX_OPTION_CHARS);
+            buf.writeUtf(msg.displayName, CatalogLimits.MAX_OPTION_CHARS);
             buf.writeVarInt(msg.cooldownRemainingTicks);
             buf.writeVarInt(msg.cooldownTotalTicks);
             buf.writeVarInt(msg.chargeHeldTicks);
@@ -279,7 +279,7 @@ public final class EnginePayloads {
             buf.writeDouble(msg.shieldPotency);
             buf.writeVarInt(msg.comboStep);
             buf.writeVarLong(msg.comboExpiresServerTick);
-            buf.writeUtf(msg.activeSustainedSkillId, 128);
+            buf.writeUtf(msg.activeSustainedSkillId, CatalogLimits.MAX_OPTION_CHARS);
             buf.writeBoolean(msg.channeling);
             buf.writeVarInt(msg.controlLockMask);
             buf.writeVarLong(msg.controlLockExpiresServerTick);
@@ -288,8 +288,8 @@ public final class EnginePayloads {
 
         private static HudSync decode(RegistryFriendlyByteBuf buf) {
             return new HudSync(
-                    buf.readUtf(128),
-                    buf.readUtf(128),
+                    buf.readUtf(CatalogLimits.MAX_OPTION_CHARS),
+                    buf.readUtf(CatalogLimits.MAX_OPTION_CHARS),
                     buf.readVarInt(),
                     buf.readVarInt(),
                     buf.readVarInt(),
@@ -307,7 +307,7 @@ public final class EnginePayloads {
                     buf.readDouble(),
                     buf.readVarInt(),
                     buf.readVarLong(),
-                    buf.readUtf(128),
+                    buf.readUtf(CatalogLimits.MAX_OPTION_CHARS),
                     buf.readBoolean(),
                     buf.readVarInt(),
                     buf.readVarLong(),
@@ -329,7 +329,7 @@ public final class EnginePayloads {
             var spec = msg.preview;
             buf.writeBoolean(spec != null);
             if (spec == null) return;
-            buf.writeUtf(spec.skillId(), 128);
+            buf.writeUtf(spec.skillId(), CatalogLimits.MAX_OPTION_CHARS);
             buf.writeEnum(spec.trajectory());
             buf.writeDouble(spec.range());
             buf.writeDouble(spec.areaRadius());
@@ -367,7 +367,7 @@ public final class EnginePayloads {
         private static SkillPreviewSync decode(RegistryFriendlyByteBuf buf) {
             return new SkillPreviewSync(buf.readBoolean()
                     ? new AimPreviewSpec(
-                    buf.readUtf(128),
+                    buf.readUtf(CatalogLimits.MAX_OPTION_CHARS),
                     buf.readEnum(AimPreviewSpec.PreviewTrajectory.class),
                     buf.readDouble(), buf.readDouble(), buf.readDouble(), buf.readDouble(),
                     buf.readDouble(), buf.readDouble(), buf.readBoolean(),
@@ -458,8 +458,8 @@ public final class EnginePayloads {
         }
 
         private static void encode(RegistryFriendlyByteBuf buf, ActiveSlotHud s) {
-            buf.writeUtf(s.skillId, 128);
-            buf.writeUtf(s.displayName, 128);
+            buf.writeUtf(s.skillId, CatalogLimits.MAX_OPTION_CHARS);
+            buf.writeUtf(s.displayName, CatalogLimits.MAX_OPTION_CHARS);
             buf.writeByte(s.castMode);
             buf.writeDouble(s.energyCost);
             buf.writeVarInt(s.cooldownRemainingTicks);
@@ -475,7 +475,8 @@ public final class EnginePayloads {
 
         private static ActiveSlotHud decode(RegistryFriendlyByteBuf buf) {
             return new ActiveSlotHud(
-                    buf.readUtf(128), buf.readUtf(128), buf.readByte(), buf.readDouble(),
+                    buf.readUtf(CatalogLimits.MAX_OPTION_CHARS), buf.readUtf(CatalogLimits.MAX_OPTION_CHARS),
+                    buf.readByte(), buf.readDouble(),
                     buf.readVarInt(), buf.readVarInt(), buf.readVarInt(), buf.readVarInt(),
                     buf.readVarLong(), buf.readVarInt(), buf.readVarInt(), buf.readVarLong(),
                     buf.readBoolean());
@@ -496,14 +497,15 @@ public final class EnginePayloads {
         }
 
         private static void encode(RegistryFriendlyByteBuf buf, PassiveSlotHud p) {
-            buf.writeUtf(p.passiveId, 128);
-            buf.writeUtf(p.displayName, 128);
+            buf.writeUtf(p.passiveId, CatalogLimits.MAX_OPTION_CHARS);
+            buf.writeUtf(p.displayName, CatalogLimits.MAX_OPTION_CHARS);
             buf.writeVarInt(p.icdRemainingTicks);
             buf.writeVarInt(p.icdTotalTicks);
         }
 
         private static PassiveSlotHud decode(RegistryFriendlyByteBuf buf) {
-            return new PassiveSlotHud(buf.readUtf(128), buf.readUtf(128), buf.readVarInt(), buf.readVarInt());
+            return new PassiveSlotHud(buf.readUtf(CatalogLimits.MAX_OPTION_CHARS),
+                    buf.readUtf(CatalogLimits.MAX_OPTION_CHARS), buf.readVarInt(), buf.readVarInt());
         }
     }
 
@@ -569,10 +571,10 @@ public final class EnginePayloads {
                 StreamCodec.of(
                         (buf, msg) -> {
                             buf.writeByte(msg.kind);
-                            buf.writeUtf(msg.idOrKey, 128);
+                            buf.writeUtf(msg.idOrKey, CatalogLimits.MAX_OPTION_CHARS);
                             buf.writeDouble(Double.isFinite(msg.numericValue) ? msg.numericValue : 0.0);
                         },
-                        buf -> new CombatToast(buf.readByte(), buf.readUtf(128), buf.readDouble()));
+                        buf -> new CombatToast(buf.readByte(), buf.readUtf(CatalogLimits.MAX_OPTION_CHARS), buf.readDouble()));
 
         public CombatToast {
             idOrKey = idOrKey == null ? "" : idOrKey;

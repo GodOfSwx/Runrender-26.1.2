@@ -6,7 +6,8 @@ Mod VFX 3D (VDF v2) và Skill Engine (schema v2) cho Minecraft Java `26.1.2` (Ne
 
 - `src/core` (`:core`): Mô phỏng VDF v2, toán học, phase, snapshot và nội suy thuần JVM.
 - `src/engine` (`:engine`): Định nghĩa và luật gameplay skill thuần JVM (`schema_version: 2`).
-- `src/runtime` (`:runtime`): Tích hợp NeoForge/Minecraft (mạng, lệnh, HUD, Workbench UI, renderer GPU/vanilla, điều phối server, tích hợp tùy chọn Player Animation Library).
+- `src/runtime` thuộc project Gradle gốc, tích hợp NeoForge/Minecraft, mạng, lệnh, HUD, Workbench, renderer và Player Animation Library tùy chọn.
+- `src/shared` chứa logic kiểm tra liên kết giữa skill và VDF dùng chung cho client và PackLint.
 - `packlint` (`:packlint`): Linter offline cho datapack/resource pack skill và VDF (không cần khởi chạy Minecraft).
 - `docs/schemas/`: JSON Schema cho VDF (`runrender-vdf.schema.json`) và Skill (`runrender-skill.schema.json`).
 - `docs/FEATURES-AND-COMMANDS.md`: Danh sách tính năng, phím tắt, giới hạn catalog và cú pháp chi tiết `/vdf`, `/vfx`, `/skill`.
@@ -17,11 +18,13 @@ Mod VFX 3D (VDF v2) và Skill Engine (schema v2) cho Minecraft Java `26.1.2` (Ne
 Chạy từ thư mục gốc bằng Gradle Wrapper với JDK 25:
 
 ```powershell
-.\gradlew.bat :core:check :engine:check :packlint:check :build --offline --no-daemon --console=plain --max-workers=1 --rerun-tasks
+.\gradlew.bat :build --offline --no-daemon --console=plain --max-workers=1 --rerun-tasks
 .\gradlew.bat -I src/integrationTest/immunity.gradle :runGameTestServer --offline --no-daemon --no-build-cache --console=plain --max-workers=1 --rerun-tasks
 .\gradlew.bat :packlint:lintRunRenderPack "-PpackDir=D:\packs\my-pack"
 .\gradlew.bat :runClient
 ```
+
+`:build` chạy kiểm tra runtime, core, engine và PackLint. GameTest chạy riêng. Khi bỏ qua `-PpackDir`, PackLint kiểm tra pack tích hợp tại `src/integrationTest/pack` và in đường dẫn đã chọn. Để kiểm tra nội dung của bạn, truyền đường dẫn thư mục đã giải nén chứa `data/` và `assets/`.
 
 ## Tài nguyên & thao tác nhanh
 

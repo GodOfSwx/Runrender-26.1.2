@@ -43,6 +43,7 @@ public final class VfxPlayback {
     private final DynamicSpace space;
     private final WorkbenchAnchor editingAnchor;
     private final RenderSnapshot interp = RenderSnapshot.createDefault();
+    private int radialEstimate = -1;
     private final RenderSnapshot[] subSnapshots = new RenderSnapshot[SUBSTEPS_PER_TICK + 1];
     // Lazy-initialized only when CPU volumetric slicing fallback actually runs (saves ~224 KiB per non-CPU-volume VFX).
     private VolumeSlicer volumeSlicer;
@@ -501,6 +502,7 @@ public final class VfxPlayback {
     }
 
     private void captureInitialSubSnapshots() {
+        radialEstimate = -1;
         var curr = session.currentSnapshot();
         for (RenderSnapshot snap : subSnapshots) {
             snap.copyFrom(curr);
@@ -509,6 +511,7 @@ public final class VfxPlayback {
 
     private void stepOneGameTickWithSubsteps(double tickDuration, boolean syncSubstepPose) {
         if (tickDuration <= 0.0) return;
+        radialEstimate = -1;
         subSnapshots[0].copyFrom(subSnapshots[SUBSTEPS_PER_TICK]);
         double baseSubDt = tickDuration / SUBSTEPS_PER_TICK;
         for (int s = 0; s < SUBSTEPS_PER_TICK; s++) {
@@ -555,13 +558,38 @@ public final class VfxPlayback {
     }
 
     VfxGeometry extract(CameraRenderState state, float fraction, boolean useGpuMeshes) {
-        geometry.begin(state);
-        if (state != null && state.pos != null) {
-            double dx = space.ox - state.pos.x;
-            double dy = space.oy - state.pos.y;
-            double dz = space.oz - state.pos.z;
-            geometry.setCameraSortDistanceSq(dx * dx + dy * dy + dz * dz);
+        return extract(state, fraction, useGpuMeshes, null);
+    }
+
+    double cameraDistanceSq(CameraRenderState state) {
+        double dx = space.ox - state.pos.x;
+        double dy = space.oy - state.pos.y;
+        double dz = space.oz - state.pos.z;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    /** The last tick is a cheap density estimate. Interpolated draws still check the exact budget. */
+    int estimateRadials() {
+        if (radialEstimate >= 0) return radialEstimate;
+        int limit = VfxFrameBudget.FULL_DETAIL_RADIALS * 2 + 1;
+        var snapshot = session.currentSnapshot();
+        var elements = snapshot.elements();
+        int count = 0;
+        for (int i = 0; i < elements.count() && count < limit; i++) {
+            byte kind = elements.visualKind(i);
+            if (elements.active(i) && (kind == FrameBuffer.KIND_RADIAL_CAMERA || kind == FrameBuffer.KIND_RADIAL_ELEMENT)) count++;
         }
+        var particles = snapshot.particles();
+        for (int i = 0; i < particles.count() && count < limit; i++) {
+            if (particles.texture(i) == null && particles.meshResource(i) == null) count++;
+        }
+        radialEstimate = count;
+        return count;
+    }
+
+    VfxGeometry extract(CameraRenderState state, float fraction, boolean useGpuMeshes, VfxFrameBudget frame) {
+        geometry.begin(state, frame);
+        if (state.pos != null) geometry.setCameraSortDistanceSq(cameraDistanceSq(state));
         if (isRenderable() && (appliedBeamState == null || appliedBeamState.numericArg() > 0.0)) {
             float alpha = session.state() == SkillSession.State.PAUSED ? 1.0F : Math.clamp(fraction, 0.0F, 1.0F);
             float scaled = alpha * SUBSTEPS_PER_TICK;
@@ -571,17 +599,17 @@ public final class VfxPlayback {
             if (session.state() != SkillSession.State.PAUSED) {
                 space.applySubTickEntityPose(interp, alpha, fraction);
             }
-            submitElements(interp.elements(), useGpuMeshes);
+            submitElements(interp.elements(), useGpuMeshes, frame);
             submitRibbons(interp.ribbons(), interp.elements().effectTime());
             submitArcs(interp.arcs());
-            submitParticles(interp.particles(), useGpuMeshes);
+            submitParticles(interp.particles(), useGpuMeshes, frame);
             submitTrails(interp.trails());
-            submitVolumes(state, interp.volumes());
+            if (interp.volumes().count() > 0 && (frame == null || frame.fits(4))) submitVolumes(state, interp.volumes());
         }
         return geometry;
     }
 
-    private void submitElements(FrameBuffer fb, boolean useGpuMeshes) {
+    private void submitElements(FrameBuffer fb, boolean useGpuMeshes, VfxFrameBudget frame) {
         int n = fb.count();
         double bestLightScore = 0.0;
         double bestLx = 0, bestLy = 0, bestLz = 0;
@@ -589,6 +617,7 @@ public final class VfxPlayback {
         int bestLArgb = 0;
         for (int i = 0; i < n; i++) {
             if (!fb.active(i)) continue;
+            if (frame != null && !frame.fits(4)) break;
             byte kind = fb.visualKind(i);
             float dissolve = fb.meshDissolve(i);
             if (dissolve >= 1.0f) continue;
@@ -696,6 +725,7 @@ public final class VfxPlayback {
     private void submitRibbons(RibbonBuffer rb, double time) {
         int strips = rb.stripCount();
         for (int s = 0; s < strips; s++) {
+            if (!geometry.canBatch(4)) break;
             int len = rb.stripLength(s);
             if (len < 2) continue;
             if (rb.subdivisions(s) > 0) {
@@ -772,6 +802,7 @@ public final class VfxPlayback {
     private void submitArcs(ArcBuffer ab) {
         int strips = ab.stripCount();
         for (int s = 0; s < strips; s++) {
+            if (!geometry.canBatch(4)) break;
             int len = ab.nodeCount(s);
             if (len < 2) continue;
             int start = ab.nodeStart(s);
@@ -792,11 +823,13 @@ public final class VfxPlayback {
         }
     }
 
-    private void submitParticles(ParticleBuffer pb, boolean useGpuMeshes) {
+    private void submitParticles(ParticleBuffer pb, boolean useGpuMeshes, VfxFrameBudget frame) {
         int count = pb.count();
         Minecraft game = null;
         ResourceManager rm = null;
         for (int i = 0; i < count; i++) {
+            if (frame != null && !frame.tryParticle()) break;
+            if (!useGpuMeshes && !geometry.canBatch(4)) break;
             int argb = color(pb.a(i), pb.r(i), pb.g(i), pb.b(i));
             float sz = pb.size(i);
             String meshRaw = pb.meshResource(i);
@@ -854,6 +887,7 @@ public final class VfxPlayback {
     private void submitTrails(TrailBuffer tb) {
         int strips = tb.stripCount();
         for (int s = 0; s < strips; s++) {
+            if (!geometry.canBatch(4)) break;
             int len = tb.stripLength(s);
             if (len < 2) continue;
             int start = tb.stripStart(s);
@@ -902,11 +936,13 @@ public final class VfxPlayback {
             volumeSlicer = new VolumeSlicer();
             volumeQuads = new VolumeSlicer.QuadOutput(2048);
         }
-        volumeSlicer.sliceInto(vb, state.pos.x, state.pos.y, state.pos.z, volumeQuads);
+        boolean useSoftVolume = SoftVolumePipeline.isSoftVolumeAvailable();
+        // One extra quad lets the regular emission path report truncation without slicing the rest.
+        int limit = geometry.remainingVolumeQuads(useSoftVolume);
+        volumeSlicer.sliceInto(vb, state.pos.x, state.pos.y, state.pos.z, volumeQuads, limit + 1);
         int qCount = volumeQuads.quadCount();
         if (qCount == 0) return;
 
-        boolean useSoftVolume = SoftVolumePipeline.isSoftVolumeAvailable();
         var smokeBatch = useSoftVolume ? null : geometry.batch(null);
         for (int q = 0; q < qCount; q++) {
             int v = q * 4;

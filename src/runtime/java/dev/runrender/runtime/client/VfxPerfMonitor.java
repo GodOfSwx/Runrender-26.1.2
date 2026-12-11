@@ -83,6 +83,9 @@ public final class VfxPerfMonitor {
     private static int frameTelegraphQuads;
     private static int frameDistortions;
     private static int frameDroppedQuads;
+    private static int frameBudgetVertices, lastBudgetVertices;
+    private static int frameSimplified, lastSimplified;
+    private static boolean frameLimited, lastLimited;
 
     // Rolling histories (fixed arrays -> 0 steady-state allocation)
     private static final long[] CPU_HISTORY = new long[WINDOW_SAMPLES];
@@ -188,6 +191,9 @@ public final class VfxPerfMonitor {
         lastQuads = 0;
         lastDistortions = 0;
         lastDroppedQuads = 0;
+        lastBudgetVertices = 0;
+        lastSimplified = 0;
+        lastLimited = false;
 
         Arrays.fill(FRAME_SEQ, 0L);
         Arrays.fill(FRAME_EPOCH, 0L);
@@ -231,6 +237,9 @@ public final class VfxPerfMonitor {
         closeFrameBucket(currentGpuFrameSeq, resetEpoch);
         lastTelegraphQuads = frameTelegraphQuads;
         lastDroppedQuads = frameDroppedQuads;
+        lastBudgetVertices = frameBudgetVertices;
+        lastSimplified = frameSimplified;
+        lastLimited = frameLimited;
         recordCpuFrameSample(
                 frameHadVfx, frameExtractSubmitCpuNs, framePassCpuNs,
                 frameActiveEffects, frameParticles, frameGpuDraws, frameQuads, frameDistortions);
@@ -268,6 +277,9 @@ public final class VfxPerfMonitor {
         frameTelegraphQuads = 0;
         frameDistortions = 0;
         frameDroppedQuads = 0;
+        frameBudgetVertices = 0;
+        frameSimplified = 0;
+        frameLimited = false;
     }
 
     static void closeFrameBucket(long seq, long epoch) {
@@ -300,12 +312,17 @@ public final class VfxPerfMonitor {
                 frameGpuDraws += g.gpuMeshDrawCount();
                 frameDistortions += g.distortionDrawCount();
                 frameDroppedQuads += g.droppedQuads();
-                int cpuMeshQuads = Math.max(0, g.meshQuads - g.gpuMeshQuads);
-                frameQuads += g.billboards + g.planeQuads + g.radialQuads
-                        + g.particleTrailQuads + g.ribbonQuads + g.arcQuads + g.beamQuads + g.volumeQuads
-                        + cpuMeshQuads + g.distortionQuads;
+                frameQuads += g.batchVertexCount() / 4 + g.softVolumeQuadCount()
+                        + g.raymarchVolumeCount() * VfxFrameBudget.RAYMARCH_QUADS + g.distortionQuads;
             }
         }
+    }
+
+    static void endBudget(VfxFrameBudget budget) {
+        if (!enabled) return;
+        frameBudgetVertices = budget.usedVertices();
+        frameSimplified = budget.simplifiedRadials();
+        frameLimited = budget.limited();
     }
 
     static void endSubmit(long startNs) {
@@ -546,6 +563,8 @@ public final class VfxPerfMonitor {
                         cpuEmaMs, cpuP95Ms, extractSubmitCpuEmaMs, passCpuEmaMs,
                         gpuMeshEmaMs + gpuDistEmaMs, gpuMeshEmaMs, gpuDistEmaMs, gpuP95Ms, droppedGpuFrames,
                         lastEffects, lastParticles, lastGpuDraws, lastQuads, lastDistortions, lastTelegraphQuads);
+        if (lastLimited) line2 += " · Giới hạn VFX (" + lastBudgetVertices + "V)";
+        if (lastSimplified > 0) line2 += " · LOD " + lastSimplified;
     }
 
     private static double percentileMs(long[] buf, int count, int p) {

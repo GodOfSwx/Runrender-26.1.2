@@ -222,7 +222,7 @@ public final class ClientEntityAttachedVfx {
         }
     }
 
-    static VfxGeometry extract(ClientLevel level, CameraRenderState camera, float partialTick) {
+    static VfxGeometry extract(ClientLevel level, CameraRenderState camera, float partialTick, VfxFrameBudget frame) {
         if (level == null || camera == null || camera.pos == null) return null;
         boolean any = false;
         for (int i = 0; i < MAX_TRAILS; i++) {
@@ -235,7 +235,7 @@ public final class ClientEntityAttachedVfx {
         }
         if (!any) return null;
 
-        GEOMETRY.begin(camera);
+        GEOMETRY.begin(camera, frame);
         double f = Math.clamp(partialTick, 0.0, 1.0);
 
         for (int i = 0; i < MAX_TRAILS; i++) {

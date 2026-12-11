@@ -62,7 +62,7 @@ final class SoftVolumePipeline {
             .build();
 
     private static final int INITIAL_QUADS = 512;
-    private static final int MAX_QUADS = 8192;
+    private static final int MAX_QUADS = VfxFrameBudget.MAX_SOFT_QUADS;
     private static final VertexFormat FORMAT = DefaultVertexFormat.POSITION_COLOR;
     private static final int STRIDE = FORMAT.getVertexSize();
     private static final int OFF_POS = FORMAT.getOffset(VertexFormatElement.POSITION);

@@ -7,6 +7,31 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class VfxPerfMonitorTest {
     @Test
+    void showsBudgetPressureOnlyWhilePresent() {
+        VfxPerfMonitor.setEnabled(true);
+        var budget = new VfxFrameBudget();
+        budget.planRadials(4096);
+        var camera = new net.minecraft.client.renderer.state.level.CameraRenderState();
+        camera.pos = net.minecraft.world.phys.Vec3.ZERO;
+        camera.orientation = new org.joml.Quaternionf();
+        var g = new VfxGeometry(1);
+        g.begin(camera, budget);
+        g.radial(0, 0, 20, .5, .5, 0, null, 0, -1, false);
+        assertFalse(budget.tryVertices(VfxFrameBudget.MAX_VERTICES));
+        VfxPerfMonitor.endBudget(budget);
+        VfxPerfMonitor.beginFrameBucket();
+        VfxPerfMonitor.onFramePost(null);
+        String line = VfxPerfMonitor.hudLine2();
+        assertTrue(line.contains("Giới hạn VFX (64V)"), line);
+        assertTrue(line.contains("LOD 1"), line);
+        VfxPerfMonitor.beginFrameBucket();
+        VfxPerfMonitor.onFramePost(null);
+        VfxPerfMonitor.maybeRefreshFormattedLines(System.nanoTime() + 250_000_000L);
+        assertFalse(VfxPerfMonitor.hudLine2().contains("Giới hạn VFX"));
+        assertFalse(VfxPerfMonitor.hudLine2().contains("LOD"));
+    }
+
+    @Test
     void telegraphGeometryAloneProducesAnExtractSample() {
         VfxPerfMonitor.setEnabled(true);
         var preview = new VfxGeometry(0L);

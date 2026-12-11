@@ -15,8 +15,10 @@ tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
 tasks.named('test') { useJUnitPlatform() }
 tasks.register('lintRunRenderPack', JavaExec) {
     group = 'verification'
-    description = 'Lint one unpacked combined data/resource pack with -PpackDir=<folder>.'
+    description = 'Lint the integration fixture or an unpacked pack selected with -PpackDir=<folder>.'
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'dev.runrender.lint.PackLint'
-    args rootProject.file(providers.gradleProperty('packDir').getOrElse('src/runtime/resources')).absolutePath
+    def packRoot = rootProject.file(providers.gradleProperty('packDir').getOrElse('src/integrationTest/pack')).absolutePath
+    args packRoot
+    doFirst { logger.lifecycle("RunRender PackLint: {}", packRoot) }
 }

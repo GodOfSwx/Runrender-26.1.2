@@ -6,7 +6,7 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
 
 ## 1. Tính năng hiện có
 
-### 1.1 VFX Engine (`:core` + `:runtime` client)
+### 1.1 VFX Engine (`:core` và runtime phía client)
 - **Định dạng VDF v2:** Schema tại `docs/schemas/runrender-vdf.schema.json`. Nạp tự động từ `assets/<namespace>/vdf/**/*.vdf.json` (hỗ trợ thư mục con; nạp lại bằng `F3+T`).
 - **Mô phỏng 120 Hz + nội suy mượt:** `VfxPlayback` chia mỗi tick `0.05s` thành 6 substep (`MIN_VFX_FPS = 120`), nội suy liên tục theo `partialTick`, xoay 3D bằng quaternion SLERP (`FrameInterpolator.slerpBasis`).
 - **Các loại hình học 3D:**
@@ -27,7 +27,7 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
   - **Camera & Screen Feedback:** Camera trauma shake theo khoảng cách, Screen Juice (Vignette + Impact Flash, tắt/bật bằng `/vdf juice`).
 - **Tương thích Shader Pack / Iris:** `ShaderPackCompat` tự phát hiện Iris đang chạy shader pack để chuyển sang nhánh render vanilla, hoặc ép chế độ qua `/vdf shaders`.
 
-### 1.2 Skill Engine (`:engine` + `:runtime` server)
+### 1.2 Skill Engine (`:engine` và runtime phía server)
 - **Định nghĩa data-driven v2:** Schema tại `docs/schemas/runrender-skill.schema.json`. Nạp từ datapack `data/<namespace>/skills/*.json`, `skill_passives/*.json`, `skill_reactions/*.json` và cấu hình `skill_engine.json`.
 - **Cơ chế thi triển:** Hỗ trợ tap/hold charge, đa stage (`stages[]`), chuyển stage theo `on_hit` / `on_kill` / `on_block_hit` / `on_ground_hover` / `on_expire` (hỗ trợ nhánh có điều kiện `when` đánh giá từ đầu đến cuối), combo nhiều bước kèm input buffer, `TOGGLE` chạy nền, `CHANNEL` giữ liên tục, recast window (chỉ tiêu lượt khi thi triển thành công, hoàn năng lượng nếu thất bại), charge stack.
 - **Mở rộng stage:**
@@ -37,13 +37,17 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
 - **Quỹ đạo & dò mục tiêu:** `STRAIGHT`, `GRAVITY` (có `hover_height` / `stop_at_hover`), `ARC_BEZIER`, `TERRAIN_FOLLOW`, `ORBIT`, `STATIONARY`, `CASTER_ATTACHED`, `LINKED_TETHER`; xuyên mục tiêu (`pierce_entities`, `rehit_on_reentry`), nảy block (`max_bounces`), dẫn đường (`homing`), chọn mục tiêu top-k bằng heap tái sử dụng (`TargetSelector`), lập chỉ mục tương tác stage theo dimension (`StagePairIndex`).
 - **Chiến đấu & trạng thái:** Sát thương, hồi máu, khiên hấp thụ, đẩy/kéo/hất, tường chặn, miễn sát thương có điều kiện (`damage_immunity`: `on_cast`, `on_incoming_hit`, `always_active`, `energy_per_damage`), hệ thống status (`STUN`, `SILENCE`, `ROOT`, DoT, modifier), passive theo hook (`ON_HIT`, `ON_KILL`, `ON_OVERKILL`...), status reaction.
 - **Animation nhân vật tùy chọn (PAL):** Block `animation` trong skill JSON (`windup`, `active`, `cancel_on_interrupt`) đồng bộ qua `SkillPosePayload`. Tự kích hoạt khi cài **Player Animation Library** (tùy chọn, không bắt buộc; no-op an toàn khi không cài). Clip đặt trong resource pack `assets/<namespace>/player_animations/*.json`.
-- **An toàn nạp catalog & giới hạn:** Reload nguyên tử (giữ nguyên catalog đang chạy nếu có lỗi, từ chối trùng ID skill); giới hạn tối đa `1 MiB`/file, `16 MiB` tổng JSON, `4.096` tài nguyên, chuỗi `extends` sâu tối đa `32`, tối đa `256` skill chơi được đồng bộ tới client (ID và display name tối đa 128 đơn vị UTF-16).
+- **Nạp catalog.** Server giữ catalog đang chạy nếu nạp lại gặp lỗi. ID phải duy nhất trong từng nhóm skill, passive và reaction. Cấu hình và cả ba nhóm dùng chung giới hạn 4.096 tài nguyên, 1 MiB mỗi tệp và 16 MiB tổng JSON. Chuỗi `extends` có độ sâu tối đa 32. Client nhận tối đa 256 skill chơi được.
+- **Đồng bộ với client.** Giới hạn 128 đơn vị UTF-16 áp dụng cho ID skill, passive, reaction, tên hiển thị skill và passive, `default_skill`, tín hiệu VFX và `charge_param`. Tên tham số chiều dài `length_param` trong gói khởi tạo beam và tether có giới hạn 64 đơn vị UTF-16.
 - **HUD, Aim Preview & Vòng kỹ năng ghim:** Skill Dock + Passive strip, chỉ báo ngắm địa hình, Skill Wheel (`G`) có mục ghim **★** (tối đa 8 skill, `F` hoặc chuột giữa để ghim/bỏ ghim, `Tab` chuyển mục, `PgUp`/`PgDn` chuyển trang, lưu cục bộ tại `config/runrender-wheel-favorites.txt`).
 
 ### 1.3 Công cụ phát triển, Linter & Profiling
 - **VFX Workbench (`F8` hoặc `/vdf ui`):** Danh sách VFX (có tìm kiếm & ghim), phát tại chỗ hoặc gắn lên người chơi, marker tọa độ, scrubber tua/dừng, khóa/lặp phase, chỉnh transform (`dx, dy, dz, yaw`), màn hình chỉnh tham số (`VdfParameterScreen`) hỗ trợ so sánh **Preset A/B** ở cùng phase và mốc thời gian.
-- **Perf HUD (`/vdf perf`):** Đo FPS, thời gian CPU (`tick`, `extract/submit`, `draw`), GPU pass timestamp (`gpu_mesh`, `distortion`) và thống kê cấp phát heap trên từng stage.
-- **Offline Pack Linter (`:packlint`):** Kiểm tra lỗi cú pháp skill/VDF và liên kết skill ↔ VDF mà không cần mở Minecraft (`.\gradlew.bat :packlint:lintRunRenderPack "-PpackDir=<thư mục>"`).
+- **Khi nhiều VFX xuất hiện cùng lúc**, client ưu tiên chỉ báo ngắm và hiệu ứng gắn vào thực thể, sau đó xét các phiên VDF từ gần đến xa. Khi vẽ, các phiên vẫn xếp từ xa đến gần để pha màu trong suốt. Giới hạn áp dụng cho phần hiển thị. Mô phỏng 120 Hz và xử lý kỹ năng trên server vẫn tiếp tục.
+- **Mỗi lần dựng cảnh** dùng chung tối đa 288.000 đỉnh quy đổi, 16.384 hạt được xét, 512 lượt vẽ mesh GPU, 32 thể tích raymarch, 8.192 quad khói mềm và 8.192 quad biến dạng. Nếu vượt mức, client có thể lược bớt hình ở xa. Với hơn 1.024 hình tròn ước tính, hình nhỏ có thể giảm từ 32 xuống 16 đoạn. Trên 2.048 hình, đĩa đặc nhìn từ xa có thể giảm còn 8 đoạn.
+- **Bật `/vdf perf on`** để xem FPS, thời gian CPU, GPU và cấp phát heap. `LOD` đếm hình tròn đã giảm độ chi tiết. `Giới hạn VFX` cho biết có thành phần bị giới hạn trong khung đo, kèm số đỉnh quy đổi đã dùng. `Cắt` chỉ đếm quad bị từ chối tại bước tạo hình, không bao gồm các phiên đã bỏ qua từ trước.
+- **Nạp VDF trên client** dùng cùng giới hạn với PackLint, tính theo số byte JSON sau giải nén. Khi quét toàn bộ, client xét tối đa 8.192 tệp theo thứ tự namespace và đường dẫn. Tệp lỗi được đánh dấu trong Workbench. Khi nạp lại một VDF riêng lẻ, client trừ kích thước bản cũ trước khi kiểm tra bản mới và giữ bản cũ nếu nạp thất bại.
+- **PackLint.** Dùng `.\gradlew.bat :packlint:lintRunRenderPack "-PpackDir=<thư mục>"` để kiểm tra cú pháp và liên kết skill với VDF. Bỏ `-PpackDir` để kiểm tra pack tích hợp trong `src/integrationTest/pack`. PackLint áp dụng giới hạn của server cho `data/` và tính riêng tối đa 8.192 VDF, 8 MiB mỗi tệp và 64 MiB tổng VDF trong `assets/`. Khi ghép nhiều pack, server tính giới hạn trên toàn bộ catalog sau khi ghép.
 
 ---
 

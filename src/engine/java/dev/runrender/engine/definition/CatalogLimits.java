@@ -8,6 +8,8 @@ import java.nio.charset.StandardCharsets;
 public final class CatalogLimits {
     public static final int MAX_SKILLS = 256;
     public static final int MAX_OPTION_CHARS = 128;
+    public static final int MAX_VFX_CONTROL_CHARS = 128;
+    public static final int MAX_VFX_START_PARAM_CHARS = 64;
     public static final int MAX_EXTENDS_DEPTH = 32;
     public static final int MAX_JSON_BYTES = 1024 * 1024;
     public static final int MAX_BUNDLE_BYTES = 16 * 1024 * 1024;

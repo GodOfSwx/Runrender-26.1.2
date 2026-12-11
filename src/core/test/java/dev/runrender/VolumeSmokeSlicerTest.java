@@ -101,6 +101,14 @@ final class VolumeSmokeSlicerTest {
         // Very first quad must come from far cylinder near z=-8, last quad near z=+2
         assertTrue(out.vz(0) < -4.0f, "Farthest volume should be emitted first");
         assertTrue(out.vz((out.quadCount() - 1) * 4) > 0.0f, "Nearest volume should be emitted last");
+        var bounded = new VolumeSlicer.QuadOutput(256);
+        slicer.sliceInto(buffer, 0, 0, 8, bounded, 17);
+        assertEquals(17, bounded.quadCount());
+        for (int i = 0; i < 17 * 4; i++) assertEquals(out.vz(i), bounded.vz(i));
+        slicer.sliceInto(buffer, 0, 0, 8, bounded, 0);
+        assertEquals(0, bounded.quadCount());
+        slicer.sliceInto(buffer, 8, 8, 8, bounded, 1);
+        assertEquals(1, bounded.quadCount());
     }
 
     @Test

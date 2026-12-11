@@ -1,5 +1,6 @@
 package dev.runrender.runtime.network;
 
+import dev.runrender.engine.definition.CatalogLimits;
 import dev.runrender.runtime.RunRenderMod;
 import dev.runrender.runtime.client.ClientPacketHandler;
 import net.minecraft.network.RegistryFriendlyByteBuf;
@@ -183,7 +184,7 @@ public final class VfxPayloads {
             int written = 0;
             for (var entry : msg.params.entrySet()) {
                 if (written++ >= count) break;
-                buf.writeUtf(entry.getKey(), 64);
+                buf.writeUtf(entry.getKey(), CatalogLimits.MAX_VFX_START_PARAM_CHARS);
                 buf.writeDouble(entry.getValue());
             }
             int historyCount = Math.min(MAX_HISTORY, msg.history.size());
@@ -220,7 +221,7 @@ public final class VfxPayloads {
             }
             Map<String, Double> params = new LinkedHashMap<>(paramCount);
             for (int i = 0; i < paramCount; i++) {
-                String k = buf.readUtf(64);
+                String k = buf.readUtf(CatalogLimits.MAX_VFX_START_PARAM_CHARS);
                 double v = buf.readDouble();
                 params.put(k, v);
             }
@@ -317,7 +318,7 @@ public final class VfxPayloads {
             buf.writeVarLong(msg.instanceId);
             buf.writeEnum(msg.action);
             buf.writeVarLong(msg.gameTime);
-            buf.writeUtf(msg.textArg, 128);
+            buf.writeUtf(msg.textArg, CatalogLimits.MAX_VFX_CONTROL_CHARS);
             buf.writeDouble(msg.numericArg);
             writeOptionalVec(buf, msg.targetPoint);
             writeOptionalVec(buf, msg.worldForward);
@@ -327,7 +328,7 @@ public final class VfxPayloads {
             long id = buf.readVarLong();
             var action = buf.readEnum(ControlAction.class);
             long gameTime = buf.readVarLong();
-            String text = buf.readUtf(128);
+            String text = buf.readUtf(CatalogLimits.MAX_VFX_CONTROL_CHARS);
             double value = buf.readDouble();
             return new Control(id, action, gameTime, text, value, readOptionalVec(buf), readOptionalVec(buf));
         }

@@ -45,6 +45,7 @@ public final class VdfWorkbenchScreen extends Screen {
     private final List<String> signalIds = new ArrayList<>();
 
     private Identifier builtForAsset;
+    private long builtForCatalogGen = -1L;
     private String builtForPhase = "";
     private List<VdfAssetCatalog.Entry> cachedEntries = List.of();
     private Component[] rowTooltips = {};
@@ -76,6 +77,7 @@ public final class VdfWorkbenchScreen extends Screen {
         phaseIds.clear();
         signalIds.clear();
         builtForAsset = null;
+        builtForCatalogGen = -1L;
         builtForPhase = "";
         builtForPlayback = null;
 
@@ -266,8 +268,10 @@ public final class VdfWorkbenchScreen extends Screen {
         Identifier sel = pb != null ? pb.asset() : ClientVfxManager.getSelectedAsset();
         String curPhase = pb != null ? pb.currentPhase() : (ClientVfxManager.getSelectedPhaseFilter() == null ? "" : ClientVfxManager.getSelectedPhaseFilter());
 
-        if (!Objects.equals(builtForAsset, sel) || !Objects.equals(builtForPhase, curPhase) || builtForPlayback != pb) {
+        if (!Objects.equals(builtForAsset, sel) || !Objects.equals(builtForPhase, curPhase) || builtForPlayback != pb
+                || (pb == null && builtForCatalogGen != VdfAssetCatalog.generation())) {
             rebuildPhaseAndSignalButtons(sel, curPhase, pb);
+            builtForCatalogGen = VdfAssetCatalog.generation();
         }
 
         instantBtn.setMessage(Component.literal(ClientVfxManager.isSingleClickPlay() ? "Chạm phát" : "Nhấp đúp"));
@@ -532,7 +536,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
     private VdfAssetCatalog.Entry findEntry(Identifier id) {
         if (id == null) return null;
-        if (VdfAssetCatalog.generation() == 0L && minecraft != null) {
+        if (!VdfAssetCatalog.hasScanned() && minecraft != null) {
             VdfAssetCatalog.list(minecraft.getResourceManager());
         }
         return VdfAssetCatalog.entry(id);
@@ -579,7 +583,11 @@ public final class VdfWorkbenchScreen extends Screen {
         }
 
         if (entries.isEmpty()) {
-            g.text(this.font, "Không có VDF", layout.vdfInnerX() + 4, layout.listTop() + 6, 0xFFADBFD4);
+            boolean noAssets = VdfAssetCatalog.list(null).isEmpty();
+            int x = layout.vdfInnerX() + 4, y = layout.listTop() + 6;
+            g.text(this.font, noAssets ? "Chưa nạp VDF" : "Không có VDF phù hợp", x, y, 0xFFADBFD4);
+            g.text(this.font, noAssets ? "Bật gói tài nguyên VFX" : "Đổi bộ lọc hoặc từ khóa", x, y + 14, 0xFFADBFD4);
+            if (noAssets) g.text(this.font, "Nhấn F3 + T để nạp lại", x, y + 28, 0xFFADBFD4);
         }
         if (entries.size() > rowsVis) {
             int th = rowsVis * VdfWorkbenchLayout.ROW_HEIGHT;

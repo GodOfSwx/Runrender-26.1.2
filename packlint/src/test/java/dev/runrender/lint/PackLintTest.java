@@ -1,5 +1,6 @@
 package dev.runrender.lint;
 
+import dev.runrender.engine.definition.CatalogLimits;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -39,6 +40,59 @@ class PackLintTest {
         put("assets/demo/vdf/flare.vdf.json", VDF);
         put("data/demo/skills/renamed.json", SKILL);
         assertTrue(check(0).contains("0 error(s)"));
+    }
+
+    @Test void serverFileLimitAppliesToDataButNotVdf() throws IOException {
+        String file = "data/demo/skills/renamed.json";
+        String atLimit = SKILL + " ".repeat(CatalogLimits.MAX_JSON_BYTES - SKILL.length());
+        put("assets/demo/vdf/flare.vdf.json", VDF + " ".repeat(CatalogLimits.MAX_JSON_BYTES));
+        put(file, atLimit);
+        check(0);
+        put(file, atLimit + " ");
+        String result = check(1);
+        assertTrue(result.contains(file + ":$ [ERROR]"), result);
+        assertTrue(result.contains(CatalogLimits.MAX_JSON_BYTES + "-byte limit"), result);
+    }
+
+    @Test void rejectsVdfOverClientFileLimit() throws IOException {
+        int limit = dev.runrender.contract.VdfReadBudget.MAX_FILE_BYTES;
+        put("assets/demo/vdf/flare.vdf.json", VDF + " ".repeat(limit + 1 - VDF.length()));
+        String result = check(1);
+        assertTrue(result.contains("VDF file exceeds " + limit), result);
+    }
+
+    @Test void engineConfigAndSkillsShareServerBudgetIndependentlyOfAssets() throws IOException {
+        String padding = " ".repeat(CatalogLimits.MAX_JSON_BYTES);
+        int count = CatalogLimits.MAX_BUNDLE_BYTES / CatalogLimits.MAX_JSON_BYTES;
+        String template = "{\"abstract\":true}";
+        for (int i = 1; i < count; i++) {
+            put("data/demo/skills/template_" + i + ".json", template + padding.substring(template.length()));
+        }
+        put("data/runrender/skill_engine.json", "{}" + padding.substring(2));
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        check(0);
+        put("data/demo/skills/extra.json", template);
+        assertTrue(check(1).contains("Catalog"));
+    }
+
+    @Test void duplicatePassiveAndReactionIdsReportBothSourcesWithinEachKind() throws IOException {
+        String passive = """
+                {"id":"demo:buff","rules":[{"hook":"ON_CAST","effects":[{"kind":"HEAL","target":"SELF","amount":1}]}]}
+                """;
+        String reaction = """
+                {"id":"demo:steam","existing":{"tags":["water"]},"incoming":{"tags":["heat"]}}
+                """;
+        for (String name : new String[]{"one.json", "two.json"}) {
+            put("data/demo/skill_passives/" + name, passive);
+            put("data/demo/skill_reactions/" + name, reaction);
+        }
+        String result = check(1);
+        assertTrue(result.contains("Duplicate passive ID 'demo:buff'"), result);
+        assertTrue(result.contains("Duplicate reaction ID 'demo:steam'"), result);
+        for (String kind : new String[]{"skill_passives", "skill_reactions"}) {
+            assertTrue(result.contains("data/demo/" + kind + "/one.json"), result);
+            assertTrue(result.contains("data/demo/" + kind + "/two.json"), result);
+        }
     }
 
     @Test void duplicateIdsAreOneCompilerErrorNamingBothFiles() throws IOException {

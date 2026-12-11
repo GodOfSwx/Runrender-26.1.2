@@ -283,7 +283,7 @@ final class EngineTelegraphRenderer {
         }
     }
 
-    static VfxGeometry extract(Minecraft game, CameraRenderState camera, float fraction) {
+    static VfxGeometry extract(Minecraft game, CameraRenderState camera, float fraction, VfxFrameBudget frame) {
         reticleVisible = false;
         if (world != game.level || !canDisplay(game) || camera.pos == null) return null;
         var spec = EngineClientState.activePreview();
@@ -292,7 +292,7 @@ final class EngineTelegraphRenderer {
                 && (EngineClientState.alwaysPreview() || EngineClientState.current().charging());
         if (target == null && !showAim) return null;
 
-        GEOMETRY.begin(camera);
+        GEOMETRY.begin(camera, frame);
         if (showAim) drawAim(fraction);
         if (target != null) drawLock(target, camera, fraction);
         return GEOMETRY.count() > 0 ? GEOMETRY : null;

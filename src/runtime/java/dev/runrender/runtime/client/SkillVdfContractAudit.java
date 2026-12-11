@@ -20,20 +20,21 @@ public final class SkillVdfContractAudit {
     private SkillVdfContractAudit() {}
 
     static void auditLoadedCatalogs() {
-        Map<String, SkillSpec> skills = SkillCatalog.all();
-        if (skills.isEmpty()) return;
-        List<VdfAssetCatalog.Entry> entries = VdfAssetCatalog.list(null);
-        if (entries.size() <= 1) return;
+        for (String warning : auditLoadedAssets(SkillCatalog.all().values())) {
+            LOGGER.warn("[RunRender ContractAudit] {}", warning);
+        }
+    }
 
+    static List<String> auditLoadedAssets(Collection<SkillSpec> skills) {
+        if (skills.isEmpty() || !VdfAssetCatalog.hasScanned()) return List.of();
+        List<VdfAssetCatalog.Entry> entries = VdfAssetCatalog.list(null);
         Map<Identifier, SkillDefinition> vdfs = new LinkedHashMap<>(entries.size());
         for (VdfAssetCatalog.Entry entry : entries) {
             if (entry.isValid()) {
                 vdfs.put(entry.id(), entry.definition());
             }
         }
-        for (String warning : audit(skills.values(), vdfs)) {
-            LOGGER.warn("[RunRender ContractAudit] {}", warning);
-        }
+        return audit(skills, vdfs);
     }
 
     public static List<String> audit(Collection<SkillSpec> skills, Map<Identifier, SkillDefinition> vdfs) {

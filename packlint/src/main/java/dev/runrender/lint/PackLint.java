@@ -3,6 +3,7 @@ package dev.runrender.lint;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.runrender.contract.SkillVdfContracts;
+import dev.runrender.contract.VdfReadBudget;
 import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.engine.definition.*;
 import dev.runrender.engine.model.SkillSpec;
@@ -10,7 +11,6 @@ import dev.runrender.model.SkillDefinition;
 import dev.runrender.model.VdfException;
 
 import java.io.*;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.stream.Stream;
@@ -18,9 +18,8 @@ import java.util.stream.Stream;
 /** Standalone single-root skill and VDF authoring check; no game or window required. */
 public final class PackLint {
     private static final Set<String> DATA_KINDS = Set.of("skills", "skill_passives", "skill_reactions");
-    private static final int MAX_FILE = 8 * 1024 * 1024;
-    private static final int MAX_TOTAL = 64 * 1024 * 1024;
-    private static final int MAX_ENTRIES = 8192;
+    private final VdfReadBudget vdfBudget = new VdfReadBudget();
+    private final CatalogLimits.ReadBudget dataBudget = new CatalogLimits.ReadBudget();
     private final Map<String, String> skills = new LinkedHashMap<>(), passives = new LinkedHashMap<>(),
             reactions = new LinkedHashMap<>();
     private final Map<String, SkillDefinition> vdfs = new LinkedHashMap<>();
@@ -28,7 +27,7 @@ public final class PackLint {
     private final Map<String, Boolean> singleStage = new HashMap<>();
     private final List<String> output = new ArrayList<>();
     private SkillSpec.EngineResourceConfig config = SkillSpec.EngineResourceConfig.DEFAULT;
-    private int files, bytes, errors;
+    private int files, vdfFiles, errors;
 
     private PackLint() {}
 
@@ -77,7 +76,17 @@ public final class PackLint {
                 if (!engineConfig && !vdf && (!side.equals("data") || !DATA_KINDS.contains(kind))) continue;
                 String extension = vdf ? ".vdf.json" : ".json";
                 if (!rel.endsWith(extension)) continue;
-                if (++files > MAX_ENTRIES) throw new IOException("Pack exceeds " + MAX_ENTRIES + " RunRender resources");
+                files++;
+                try {
+                    if (vdf) {
+                        if (++vdfFiles > VdfReadBudget.MAX_FILES) throw new IOException("Pack exceeds " + VdfReadBudget.MAX_FILES + " VDF resources");
+                    } else {
+                        dataBudget.reserveFiles(1);
+                    }
+                } catch (IOException ex) {
+                    issue(true, rel, "$", ex.getMessage());
+                    return;
+                }
                 String id = engineConfig ? "skill_engine" : bits[1] + ":" + bits[3].substring(0, bits[3].length() - extension.length());
                 if (!engineConfig && (!bits[1].matches("[a-z0-9_.-]+") || !bits[3].matches("[a-z0-9_./-]+"))) {
                     issue(true, rel, "$", "Invalid resource identifier: " + id);
@@ -85,11 +94,11 @@ public final class PackLint {
                 }
                 String json;
                 try (var in = Files.newInputStream(file)) {
-                    byte[] content = in.readNBytes(Math.min(MAX_FILE, MAX_TOTAL - bytes) + 1);
-                    if (content.length > MAX_TOTAL - bytes) throw new IOException("Pack JSON exceeds " + MAX_TOTAL + " bytes");
-                    bytes += content.length;
-                    if (content.length > MAX_FILE) { issue(true, rel, "$", "JSON exceeds file limit"); continue; }
-                    json = new String(content, StandardCharsets.UTF_8);
+                    json = vdf ? vdfBudget.readJson(in) : dataBudget.readJson(in);
+                } catch (IOException ex) {
+                    issue(true, rel, "$", ex.getMessage());
+                    if (vdf && vdfBudget.exhausted()) return;
+                    continue;
                 }
                 try {
                     if (vdf) { vdfs.put(id, VdfJsonReader.load(json)); continue; }
@@ -103,7 +112,8 @@ public final class PackLint {
                     String effective = id;
                     if (obj.has("id") && obj.get("id").isJsonPrimitive() && obj.get("id").getAsJsonPrimitive().isString()) {
                         String alias = obj.get("id").getAsString().trim();
-                        if (!alias.isEmpty()) effective = alias.contains(":") ? alias : bits[1] + ":" + alias;
+                        if (!alias.isEmpty()) effective = kind.equals("skills") && !alias.contains(":")
+                                ? bits[1] + ":" + alias : alias;
                     }
                     remember(effective, rel);
                     if (kind.equals("skills")) {

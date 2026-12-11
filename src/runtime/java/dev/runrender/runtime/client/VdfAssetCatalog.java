@@ -1,6 +1,7 @@
 package dev.runrender.runtime.client;
 
 import com.mojang.logging.LogUtils;
+import dev.runrender.contract.VdfReadBudget;
 import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.SkillDefinition;
 import dev.runrender.model.VisualSpec;
@@ -13,7 +14,6 @@ import net.minecraft.util.profiling.ProfilerFiller;
 import org.slf4j.Logger;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
@@ -27,16 +27,27 @@ public final class VdfAssetCatalog {
             SkillDefinition definition,
             List<String> phases,
             boolean hasVolume,
-            String error
+            String error,
+            int sourceBytes
     ) {
+        public Entry(Identifier id, SkillDefinition definition, List<String> phases, boolean hasVolume, String error) {
+            this(id, definition, phases, hasVolume, error, 0);
+        }
+
         public boolean isValid() {
             return definition != null && error == null;
         }
     }
 
-    public record CatalogSnapshot(Map<Identifier, Entry> byId, List<Entry> entries, long generation) {}
+    public record CatalogSnapshot(Map<Identifier, Entry> byId, List<Entry> entries, long generation, int sourceBytes) {
+        public CatalogSnapshot(Map<Identifier, Entry> byId, List<Entry> entries, long generation) {
+            this(byId, entries, generation, entries.stream().mapToInt(Entry::sourceBytes).sum());
+        }
+    }
 
     private static volatile CatalogSnapshot snapshot = new CatalogSnapshot(Map.of(), List.of(), 0L);
+    // A complete scan may be empty. Loading a single preview also advances generation.
+    private static volatile boolean scanned;
 
     private VdfAssetCatalog() {}
 
@@ -64,34 +75,53 @@ public final class VdfAssetCatalog {
     }
 
     static synchronized CatalogSnapshot applyPrepared(Map<Identifier, Entry> prepared) {
-        ObjMeshCache.clear();
-        DistortionPipeline.clear();
-        RibbonTextures.release();
+        releaseRenderResources();
         Map<Identifier, Entry> copy = Collections.unmodifiableMap(new LinkedHashMap<>(prepared));
         List<Entry> list = List.copyOf(copy.values());
         CatalogSnapshot next = new CatalogSnapshot(copy, list, snapshot.generation() + 1L);
         snapshot = next;
+        scanned = true;
         SkillVdfContractAudit.auditLoadedCatalogs();
         return next;
+    }
+
+    static void releaseRenderResources() {
+        ObjMeshCache.clear();
+        VfxGeometry.clearTextureCache();
+        DistortionPipeline.clear();
+        VolumeRaymarchPipeline.clear();
+        SoftVolumePipeline.clear();
+        ArcGlowTextures.release();
+        RibbonTextures.release();
+        ClientTerrainEffects.releaseTextures();
     }
 
     static Map<Identifier, Entry> loadFromResources(ResourceManager rm) {
         if (rm == null) return Map.of();
         Map<Identifier, Resource> raw = rm.listResources("vdf", id -> id.getPath().endsWith(".vdf.json"));
-        List<Identifier> keys = new ArrayList<>(raw.keySet());
-        keys.sort(Comparator.comparing(Identifier::toString));
+        // ResourceManager already materialized the map. Keep the extra sorted index bounded.
+        var keys = new TreeSet<>(Comparator.comparing(Identifier::getNamespace).thenComparing(Identifier::getPath));
+        for (Identifier id : raw.keySet()) {
+            keys.add(id);
+            if (keys.size() > VdfReadBudget.MAX_FILES) keys.pollLast();
+        }
+        if (keys.size() < raw.size()) {
+            LOGGER.warn("VDF catalog contains {} files, loading the first {} in identifier order", raw.size(), keys.size());
+        }
 
+        var budget = new VdfReadBudget();
         Map<Identifier, Entry> parsed = new LinkedHashMap<>(keys.size());
         for (Identifier resId : keys) {
+            if (budget.exhausted()) {
+                LOGGER.warn("VDF catalog limit reached after {} of {} files ({} bytes), starting at {}",
+                        parsed.size(), keys.size(), budget.bytesUsed(), resId);
+                break;
+            }
             String path = resId.getPath();
             String assetPath = path.substring("vdf/".length(), path.length() - ".vdf.json".length());
             Identifier assetId = Identifier.fromNamespaceAndPath(resId.getNamespace(), assetPath);
             try (var stream = raw.get(resId).open()) {
-                String json = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
-                SkillDefinition def = VdfJsonReader.load(json);
-                List<String> phases = new ArrayList<>(def.phases().keySet());
-                boolean volume = hasAnyVolume(def);
-                parsed.put(assetId, new Entry(assetId, def, List.copyOf(phases), volume, null));
+                parsed.put(assetId, readEntry(assetId, stream, budget));
             } catch (Exception ex) {
                 LOGGER.warn("Failed to parse VDF {}: {}", resId, ex.getMessage());
                 parsed.put(assetId, new Entry(assetId, null, List.of(), false, ex.getMessage()));
@@ -100,17 +130,17 @@ public final class VdfAssetCatalog {
         return parsed;
     }
 
+    static boolean hasScanned() {
+        return scanned;
+    }
+
     public static List<Entry> list(ResourceManager rm) {
-        CatalogSnapshot snap = snapshot;
-        if (snap.entries().isEmpty() && rm != null) {
+        if (rm != null && !scanned) {
             synchronized (VdfAssetCatalog.class) {
-                snap = snapshot;
-                if (snap.entries().isEmpty()) {
-                    snap = applyPrepared(loadFromResources(rm));
-                }
+                if (!scanned) reload(rm);
             }
         }
-        return snap.entries();
+        return snapshot.entries();
     }
 
     public static Entry entry(Identifier id) {
@@ -132,21 +162,34 @@ public final class VdfAssetCatalog {
         return loadOrReload(rm, assetId);
     }
 
+    private static Entry readEntry(Identifier id, java.io.InputStream stream, VdfReadBudget budget) throws IOException {
+        int before = budget.bytesUsed();
+        SkillDefinition def = VdfJsonReader.load(budget.readJson(stream));
+        return new Entry(id, def, List.copyOf(def.phases().keySet()), hasAnyVolume(def), null,
+                budget.bytesUsed() - before);
+    }
+
     public static SkillDefinition loadOrReload(ResourceManager rm, Identifier assetId) throws IOException {
-        Identifier resId = Identifier.fromNamespaceAndPath(assetId.getNamespace(), "vdf/" + assetId.getPath() + ".vdf.json");
-        try (var stream = rm.getResourceOrThrow(resId).open()) {
-            String json = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
-            SkillDefinition def = VdfJsonReader.load(json);
-            synchronized (VdfAssetCatalog.class) {
-                CatalogSnapshot prev = snapshot;
-                Map<Identifier, Entry> nextMap = new LinkedHashMap<>(prev.byId());
-                nextMap.put(assetId, new Entry(
-                        assetId, def, List.copyOf(def.phases().keySet()), hasAnyVolume(def), null));
-                Map<Identifier, Entry> frozen = Collections.unmodifiableMap(nextMap);
-                snapshot = new CatalogSnapshot(frozen, List.copyOf(frozen.values()), prev.generation() + 1L);
-            }
-            return def;
+        CatalogSnapshot prev = snapshot;
+        Entry existing = prev.byId().get(assetId);
+        if (existing == null && prev.entries().size() >= VdfReadBudget.MAX_FILES) {
+            throw new IOException("VDF catalog already contains " + VdfReadBudget.MAX_FILES + " files");
         }
+        var budget = new VdfReadBudget(prev.sourceBytes() - (existing == null ? 0 : existing.sourceBytes()));
+        if (budget.exhausted()) throw new IOException("VDF byte budget exhausted");
+        Identifier resId = Identifier.fromNamespaceAndPath(assetId.getNamespace(), "vdf/" + assetId.getPath() + ".vdf.json");
+        Entry next;
+        try (var stream = rm.getResourceOrThrow(resId).open()) {
+            next = readEntry(assetId, stream, budget);
+        }
+        synchronized (VdfAssetCatalog.class) {
+            if (snapshot != prev) throw new IOException("VDF catalog changed while loading " + assetId);
+            Map<Identifier, Entry> nextMap = new LinkedHashMap<>(prev.byId());
+            nextMap.put(assetId, next);
+            snapshot = new CatalogSnapshot(Collections.unmodifiableMap(nextMap), List.copyOf(nextMap.values()),
+                    prev.generation() + 1L, budget.bytesUsed());
+        }
+        return next.definition();
     }
 
     private static boolean hasAnyVolume(SkillDefinition def) {

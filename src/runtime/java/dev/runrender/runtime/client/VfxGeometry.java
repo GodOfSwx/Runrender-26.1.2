@@ -175,7 +175,7 @@ public final class VfxGeometry {
     private float stripUvOffset;
     private boolean stripBoundedSlashUv;
     private int stripSize;
-    private int totalVertices;
+    private VfxFrameBudget frame;
     private int batchVertices;
     private int droppedVertices;
     private double cameraSortDistSq;
@@ -291,6 +291,11 @@ public final class VfxGeometry {
     private static final Map<Identifier, RenderType> TEXTURED_SOLID_RENDER_TYPES = new java.util.concurrent.ConcurrentHashMap<>();
     private static final Map<Identifier, RenderType> TEXTURED_ADDITIVE_RENDER_TYPES = new java.util.concurrent.ConcurrentHashMap<>();
 
+    static void clearTextureCache() {
+        TEXTURED_SOLID_RENDER_TYPES.clear();
+        TEXTURED_ADDITIVE_RENDER_TYPES.clear();
+    }
+
     private QuadBatch createTexturedSolidBatch(Identifier texture) {
         RenderType renderType = TEXTURED_SOLID_RENDER_TYPES.computeIfAbsent(texture, tex -> {
             RenderSetup setup = RenderSetup.builder(MESH_TEXTURED_SOLID_PIPELINE)
@@ -334,6 +339,11 @@ public final class VfxGeometry {
     }
 
     void begin(CameraRenderState state) {
+        begin(state, null);
+    }
+
+    void begin(CameraRenderState state, VfxFrameBudget budget) {
+        frame = budget;
         camera = state.pos;
         state.orientation.transform(right.set(1, 0, 0));
         state.orientation.transform(up.set(0, 1, 0));
@@ -342,7 +352,12 @@ public final class VfxGeometry {
             batch.droppingQuad = false;
         }
         particles = billboards = planeQuads = radialQuads = particleTrailQuads = ribbonQuads = beamQuads = arcQuads = distortionQuads = volumeQuads = meshQuads = 0;
-        totalVertices = 0;
+        for (int i = 0; i < gpuMeshDrawCount; i++) {
+            gpuMeshDraws[i].mesh = null;
+            gpuMeshDraws[i].texture = null;
+            gpuMeshDraws[i].dissolveSpec = null;
+        }
+        for (int i = 0; i < raymarchVolumeCount; i++) raymarchVolumeDraws[i].spec = null;
         batchVertices = 0;
         droppedVertices = 0;
         gpuMeshDrawCount = 0;
@@ -392,8 +407,25 @@ public final class VfxGeometry {
     }
 
     public boolean hasGeometry() {
-        return totalVertices > 0 || batchVertices > 0 || gpuMeshDrawCount > 0
+        return batchVertices > 0 || gpuMeshDrawCount > 0
                 || distortionDrawCount > 0 || softVolumeQuadCount > 0 || raymarchVolumeCount > 0;
+    }
+
+    boolean canBatch(int vertices) {
+        return vertices <= MAX_VERTICES_PER_EFFECT - batchVertices && (frame == null || frame.fits(vertices));
+    }
+
+    int remainingVolumeQuads(boolean soft) {
+        int remaining = soft ? MAX_SOFT_VOLUME_QUADS_PER_EFFECT - softVolumeQuadCount
+                : (MAX_VERTICES_PER_EFFECT - batchVertices) / 4;
+        return frame == null ? remaining : Math.min(remaining, frame.remainingQuads(soft));
+    }
+
+    // Preflight whole shapes before expensive transforms. QuadBatch charges the actual vertices.
+    private boolean canEmitShape(int vertices) {
+        if (canBatch(vertices)) return true;
+        droppedVertices += vertices;
+        return false;
     }
 
     public int texturedQuads() {
@@ -543,16 +575,20 @@ public final class VfxGeometry {
     void radial(double x, double y, double z, double width, double height, double innerRatio,
                 double[] basis, int offset, int argb, boolean additive) {
         if (width <= 0 || height <= 0 || ARGB.alpha(argb) == 0) return;
+        x -= camera.x;
+        y -= camera.y;
+        z -= camera.z;
+        int stride = frame == null ? 1 : frame.radialStride(Math.max(width, height),
+                x * x + y * y + z * z, innerRatio != 0);
+        int segments = RADIAL_SEGMENTS / stride;
+        if (!canEmitShape(segments * 8)) return;
+        if (stride > 1) frame.recordSimplifiedRadial();
         double rx = (basis == null ? right.x : basis[offset]) * width * 0.5;
         double ry = (basis == null ? right.y : basis[offset + 1]) * width * 0.5;
         double rz = (basis == null ? right.z : basis[offset + 2]) * width * 0.5;
         double ux = (basis == null ? up.x : basis[offset + 3]) * height * 0.5;
         double uy = (basis == null ? up.y : basis[offset + 4]) * height * 0.5;
         double uz = (basis == null ? up.z : basis[offset + 5]) * height * 0.5;
-        x -= camera.x;
-        y -= camera.y;
-        z -= camera.z;
-
         var batch = batch(null, additive);
         boolean disc = innerRatio == 0;
         double crest = disc ? 0.47 : innerRatio + (1 - innerRatio) * 0.64;
@@ -560,9 +596,10 @@ public final class VfxGeometry {
         int rimColor = disc ? argb : highlight;
         int fadeColor = rimColor & 0xFFFFFF;
         int innerColor = disc ? highlight : fadeColor;
-        for (int i = 0; i < RADIAL_DIRECTIONS.length - 2; i += 2) {
+        int step = stride * 2;
+        for (int i = 0; i < RADIAL_DIRECTIONS.length - 2; i += step) {
             double c0 = RADIAL_DIRECTIONS[i], s0 = RADIAL_DIRECTIONS[i + 1];
-            double c1 = RADIAL_DIRECTIONS[i + 2], s1 = RADIAL_DIRECTIONS[i + 3];
+            double c1 = RADIAL_DIRECTIONS[i + step], s1 = RADIAL_DIRECTIONS[i + step + 1];
             double dx0 = rx * c0 + ux * s0, dy0 = ry * c0 + uy * s0, dz0 = rz * c0 + uz * s0;
             double dx1 = rx * c1 + ux * s1, dy1 = ry * c1 + uy * s1, dz1 = rz * c1 + uz * s1;
             batch.vertex(x + dx0 * innerRatio, y + dy0 * innerRatio, z + dz0 * innerRatio, innerColor, 0, 0);
@@ -574,7 +611,7 @@ public final class VfxGeometry {
             batch.vertex(x + dx1, y + dy1, z + dz1, fadeColor, 0, 0);
             batch.vertex(x + dx1 * crest, y + dy1 * crest, z + dz1 * crest, rimColor, 0, 0);
         }
-        radialQuads += RADIAL_SEGMENTS * 2;
+        radialQuads += segments * 2;
     }
 
     /** Zero-allocation sharp-outer inward band whose outer edge equals {@code outerRadius} exactly. */
@@ -634,7 +671,7 @@ public final class VfxGeometry {
                         float x1, float y1, float z1, int c1,
                         float x2, float y2, float z2, int c2,
                         float x3, float y3, float z3, int c3) {
-        if (softVolumeQuadCount >= MAX_SOFT_VOLUME_QUADS_PER_EFFECT) {
+        if (softVolumeQuadCount >= MAX_SOFT_VOLUME_QUADS_PER_EFFECT || (frame != null && !frame.trySoftQuad())) {
             droppedVertices += 4;
             return;
         }
@@ -665,7 +702,6 @@ public final class VfxGeometry {
         softVolumeCol[c + 3] = c3;
         softVolumeQuadCount++;
         volumeQuads++;
-        totalVertices += 4;
     }
 
     int softVolumeQuadCount() {
@@ -688,6 +724,10 @@ public final class VfxGeometry {
             double lifeProgress, double timeSec
     ) {
         if (spec == null) return;
+        if (frame != null && !frame.tryRaymarchVolume()) {
+            droppedVertices += VfxFrameBudget.RAYMARCH_QUADS * 4;
+            return;
+        }
         if (raymarchVolumeCount == raymarchVolumeDraws.length) {
             int oldLen = raymarchVolumeDraws.length;
             raymarchVolumeDraws = Arrays.copyOf(raymarchVolumeDraws, oldLen * 2);
@@ -708,7 +748,7 @@ public final class VfxGeometry {
         }
         d.lifeProgress = lifeProgress;
         d.timeSec = timeSec;
-        volumeQuads += 12;
+        volumeQuads += VfxFrameBudget.RAYMARCH_QUADS;
     }
 
     int raymarchVolumeCount() {
@@ -862,12 +902,12 @@ public final class VfxGeometry {
             tubeBinormal.mul(half);
 
             if (k > 0 && (ARGB.alpha(stripColors[prevRow]) != 0 || ARGB.alpha(stripColors[row]) != 0)) {
-                if (batchVertices + 8 <= MAX_VERTICES_PER_EFFECT) {
+                if (canEmitShape(8)) {
                     crossQuad(batch, prevRow, row, crossPreviousA, side);
                     crossQuad(batch, prevRow, row, crossPreviousB, tubeBinormal);
                     quads += 2;
                 } else {
-                    droppedVertices += 8;
+                    break;
                 }
             }
             crossPreviousA.set(side);
@@ -1116,6 +1156,7 @@ public final class VfxGeometry {
             float v = stripV(row);
 
             if (row > 0 && (ARGB.alpha(stripColors[row - 1]) > 0 || ARGB.alpha(baseColor) > 0)) {
+                if (!canEmitShape(n * 4)) break;
                 float uStep = 1.0f / n;
                 for (int j = 0; j < n; j++) {
                     float u0 = j * uStep;
@@ -1289,6 +1330,7 @@ public final class VfxGeometry {
               double fx, double fy, double fz, double width, double length, int color) {
         int baseAlpha = ARGB.alpha(color);
         if (width <= 0 || length <= 0 || baseAlpha == 0) return;
+        if (!canEmitShape((BEAM_RINGS - 1) * BEAM_SIDES * 4)) return;
         double fLen = Math.hypot(Math.hypot(fx, fy), fz);
         if (fLen < 1e-12) return;
         fx /= fLen; fy /= fLen; fz /= fLen;
@@ -1400,6 +1442,7 @@ public final class VfxGeometry {
         if (quads == 0 || alphaByte == 0 || Math.abs(sx) < 1e-6 || Math.abs(sy) < 1e-6 || Math.abs(sz) < 1e-6) {
             return;
         }
+        if (!canEmitShape(quads * 4)) return;
         double ox = x - camera.x, oy = y - camera.y, oz = z - camera.z;
         double b0 = basis[offset], b1 = basis[offset + 1], b2 = basis[offset + 2];
         double b3 = basis[offset + 3], b4 = basis[offset + 4], b5 = basis[offset + 5];
@@ -1452,7 +1495,6 @@ public final class VfxGeometry {
             }
         }
         meshQuads += quads;
-        totalVertices += quads * 4;
     }
 
     private static int shadeMeshVertex(
@@ -1555,7 +1597,7 @@ public final class VfxGeometry {
                 || Math.abs(sx) < 1e-6 || Math.abs(sy) < 1e-6 || Math.abs(sz) < 1e-6) {
             return;
         }
-        if (gpuMeshDrawCount >= MAX_GPU_MESH_DRAWS_PER_EFFECT) {
+        if (gpuMeshDrawCount >= MAX_GPU_MESH_DRAWS_PER_EFFECT || (frame != null && !frame.tryGpuMesh(quads))) {
             droppedVertices += quads * 4;
             return;
         }
@@ -1590,7 +1632,6 @@ public final class VfxGeometry {
         draw.dissolveSpec = dissolveSpec;
         meshQuads += quads;
         gpuMeshQuads += quads;
-        totalVertices += quads * 4;
         if (texture != null) {
             gpuTexturedQuads += quads;
         }
@@ -1629,6 +1670,11 @@ public final class VfxGeometry {
             double age, double duration
     ) {
         if (ARGB.alpha(tintArgb) == 0 || maxRadius <= minRadius || strength <= 1e-4 || duration <= 1e-6) return;
+        int segments = Math.clamp(facets, 8, 64);
+        if (frame != null && !frame.tryDistortion(segments * 2)) {
+            droppedVertices += segments * 8;
+            return;
+        }
         if (distortionDrawCount == distortionDraws.length) {
             int oldLen = distortionDraws.length;
             distortionDraws = Arrays.copyOf(distortionDraws, oldLen * 2);
@@ -1651,7 +1697,7 @@ public final class VfxGeometry {
         draw.maxRadius = maxRadius;
         draw.thicknessRatio = thicknessRatio;
         draw.strength = strength;
-        draw.facets = Math.clamp(facets, 8, 64);
+        draw.facets = segments;
         draw.cameraFacing = cameraFacing;
         draw.age = age;
         draw.duration = duration;
@@ -1677,6 +1723,45 @@ public final class VfxGeometry {
         double age, duration;
     }
 
+    /** Reused with its frame-ring slot. A uniform pass needs only one collector node and pose copy. */
+    static final class FrameList extends ArrayList<VfxGeometry> implements SubmitNodeCollector.CustomGeometryRenderer {
+        private static final long serialVersionUID = 1L;
+        private transient RenderType sharedType;
+
+        void submit(SubmitCustomGeometryEvent event) {
+            sharedType = null;
+            for (int i = 0; i < size(); i++) {
+                for (QuadBatch batch : get(i).drawBatches()) {
+                    if (batch.vertexCount == 0) continue;
+                    if (sharedType == null) sharedType = batch.renderType;
+                    else if (sharedType != batch.renderType) {
+                        // Preserve material transitions and their original blend order.
+                        for (int j = 0; j < size(); j++) get(j).submit(event);
+                        return;
+                    }
+                }
+            }
+            if (sharedType != null) {
+                event.getSubmitNodeCollector().submitCustomGeometry(event.getPoseStack(), sharedType, this);
+            }
+        }
+
+        @Override
+        public void render(PoseStack.Pose pose, VertexConsumer vertices) {
+            for (int i = 0; i < size(); i++) {
+                for (QuadBatch batch : get(i).drawBatches()) {
+                    if (batch.vertexCount > 0 && batch.renderType == sharedType) batch.render(pose, vertices);
+                }
+            }
+        }
+
+        @Override
+        public void clear() {
+            sharedType = null;
+            super.clear();
+        }
+    }
+
     void submit(SubmitCustomGeometryEvent event) {
         for (QuadBatch batch : drawBatches()) submitBatch(event, batch);
     }
@@ -1698,17 +1783,17 @@ public final class VfxGeometry {
         beginStrip();
         stripPoint(x, y, z, 0.025, 0xFFE89E99);
         stripPoint(x + rx * len, y + ry * len, z + rz * len, 0.025, 0xFFE89E99);
-        totalVertices += finishStrip(batch) * 4;
+        finishStrip(batch);
 
         beginStrip();
         stripPoint(x, y, z, 0.025, 0xFFA0D4AA);
         stripPoint(x + ux * len, y + uy * len, z + uz * len, 0.025, 0xFFA0D4AA);
-        totalVertices += finishStrip(batch) * 4;
+        finishStrip(batch);
 
         beginStrip();
         stripPoint(x, y, z, 0.025, 0xFF9BBFEC);
         stripPoint(x + fx * len, y + fy * len, z + fz * len, 0.025, 0xFF9BBFEC);
-        totalVertices += finishStrip(batch) * 4;
+        finishStrip(batch);
     }
 
     static int color(double alpha, double red, double green, double blue) {
@@ -1749,7 +1834,8 @@ public final class VfxGeometry {
         private void vertex(double x, double y, double z, int color, float u, float v) {
             if (owner != null) {
                 if ((vertexCount & 3) == 0) {
-                    droppingQuad = owner.batchVertices + 4 > MAX_VERTICES_PER_EFFECT;
+                    droppingQuad = owner.batchVertices + 4 > MAX_VERTICES_PER_EFFECT
+                            || (owner.frame != null && !owner.frame.tryVertices(4));
                 }
                 if (droppingQuad) {
                     owner.droppedVertices++;

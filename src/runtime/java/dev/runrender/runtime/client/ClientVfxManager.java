@@ -46,15 +46,16 @@ public final class ClientVfxManager {
 
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final VfxGeometry WORKBENCH_MARKER = new VfxGeometry(0L);
+    private static final VfxFrameBudget FRAME_BUDGET = new VfxFrameBudget();
     private static final int FRAME_GEOMETRY_RING_SIZE = 4;
-    private static final List<VfxGeometry>[] FRAME_GEOMETRIES_RING = createFrameGeometryRing();
+    private static final VfxGeometry.FrameList[] FRAME_GEOMETRIES_RING = createFrameGeometryRing();
     private static int frameGeometrySlot = 0;
+    private static int slotsToRetire;
 
-    @SuppressWarnings("unchecked")
-    private static List<VfxGeometry>[] createFrameGeometryRing() {
-        List<VfxGeometry>[] ring = new List[FRAME_GEOMETRY_RING_SIZE];
+    private static VfxGeometry.FrameList[] createFrameGeometryRing() {
+        var ring = new VfxGeometry.FrameList[FRAME_GEOMETRY_RING_SIZE];
         for (int i = 0; i < ring.length; i++) {
-            ring[i] = new ArrayList<>();
+            ring[i] = new VfxGeometry.FrameList();
         }
         return ring;
     }
@@ -69,7 +70,9 @@ public final class ClientVfxManager {
     private static final int MAX_LOCAL = 16;
     // Cosmetic admission only: reserve headroom for nearby/player-attached effects.
     // An admitted effect is never evicted to make room for an unrelated start.
-    private static final SyncedVfxBudget SYNCED_BUDGET = new SyncedVfxBudget(64, 8, 8, 2);
+    private static final int MAX_SYNCED = 64;
+    private static final SyncedVfxBudget SYNCED_BUDGET = new SyncedVfxBudget(MAX_SYNCED, 8, 8, 2);
+    private static final VfxPlayback[] NEAREST_FIRST = new VfxPlayback[MAX_SYNCED + MAX_LOCAL];
     private static final double PRIORITY_DISTANCE_SQ = 16.0 * 16.0;
 
     private static final KeyMapping.Category KEY_CATEGORY =
@@ -727,14 +730,12 @@ public final class ClientVfxManager {
         SYNCED_BUDGET.nextTick();
         workbenchParams.clear();
         PRESETS.clear();
-        DistortionPipeline.clear();
-        VolumeRaymarchPipeline.clear();
-        SoftVolumePipeline.clear();
-        ClientTerrainEffects.clear();
+        VdfAssetCatalog.releaseRenderResources();
+        ClientTerrainEffects.clearStateOnly();
         ClientEntityAttachedVfx.clear();
-        ArcGlowTextures.release();
-        RibbonTextures.release();
-        ObjMeshCache.clear();
+        EngineTelegraphRenderer.clear();
+        for (List<VfxGeometry> slot : FRAME_GEOMETRIES_RING) slot.clear();
+        slotsToRetire = 0;
         VfxPerfMonitor.releaseGpuResources();
         markerWorld = null;
         lastFixedMarkerAnchor = null;
@@ -757,16 +758,17 @@ public final class ClientVfxManager {
 
     @SubscribeEvent
     public static void extract(ExtractLevelRenderStateEvent event) {
+        FRAME_BUDGET.reset();
         var state = event.getRenderState();
         var game = Minecraft.getInstance();
         float fraction = Math.clamp(event.getDeltaTracker().getGameTimeDeltaPartialTick(false), 0, 1);
         long telegraphStart = VfxPerfMonitor.beginSample();
         VfxGeometry telegraph = event.getLevel() == game.level
-                ? EngineTelegraphRenderer.extract(game, state.cameraRenderState, fraction) : null;
+                ? EngineTelegraphRenderer.extract(game, state.cameraRenderState, fraction, FRAME_BUDGET) : null;
         state.setRenderData(TELEGRAPH, telegraph);
         VfxPerfMonitor.endTelegraphExtract(telegraphStart, telegraph);
         VfxGeometry attachedFx = event.getLevel() == game.level
-                ? ClientEntityAttachedVfx.extract(game.level, state.cameraRenderState, fraction) : null;
+                ? ClientEntityAttachedVfx.extract(game.level, state.cameraRenderState, fraction, FRAME_BUDGET) : null;
         state.setRenderData(ATTACHED_FX, attachedFx);
         boolean showMarker = markerEnabled && (game.screen instanceof VdfWorkbenchScreen || game.screen instanceof VdfParameterScreen)
                 && game.player != null && event.getLevel() == game.level;
@@ -789,7 +791,7 @@ public final class ClientVfxManager {
                         (followsPlayer && fromEyes) ? player.getViewXRot(frame) : 0.0f,
                         followsPlayer, fromEyes);
             }
-            WORKBENCH_MARKER.begin(state.cameraRenderState);
+            WORKBENCH_MARKER.begin(state.cameraRenderState, FRAME_BUDGET);
             anchor.appendMarker(WORKBENCH_MARKER, sel == null ? wbOffX : sel.offsetX(), sel == null ? wbOffY : sel.offsetY(),
                     sel == null ? wbOffZ : sel.offsetZ(), sel == null ? wbYawDeg : sel.yawOffsetDeg());
             state.setRenderData(MARKER, WORKBENCH_MARKER.hasGeometry() ? WORKBENCH_MARKER : null);
@@ -802,18 +804,23 @@ public final class ClientVfxManager {
             long perfStart = VfxPerfMonitor.beginSample();
             long heapStart = VfxPerfMonitor.beginHeapSample();
             frameGeometries = acquireFrameGeometryList();
-            int activeCount = extractMap(SYNCED, state.cameraRenderState, fraction, frameGeometries)
-                    + extractMap(LOCAL, state.cameraRenderState, fraction, frameGeometries);
-            sortBackToFront(frameGeometries);
+            slotsToRetire = FRAME_GEOMETRY_RING_SIZE;
+            int activeCount = extractPlaybacks(SYNCED, LOCAL, state.cameraRenderState, fraction, frameGeometries, FRAME_BUDGET);
             state.setRenderData(GEOMETRY, frameGeometries);
             VfxPerfMonitor.HeapStage.EXTRACT.finish(heapStart);
             VfxPerfMonitor.endExtract(perfStart, activeCount, frameGeometries);
         } else {
+            // Retire the old buffers at the usual pace even after the last effect expires.
+            if (slotsToRetire > 0) {
+                acquireFrameGeometryList();
+                slotsToRetire--;
+            }
             state.setRenderData(GEOMETRY, null);
         }
         VfxGeometry terrainFx = event.getLevel() == game.level
-                ? ClientTerrainEffects.extract(game.level, state.cameraRenderState, fraction, frameGeometries) : null;
+                ? ClientTerrainEffects.extract(game.level, state.cameraRenderState, fraction, frameGeometries, FRAME_BUDGET) : null;
         state.setRenderData(TERRAIN_FX, terrainFx);
+        VfxPerfMonitor.endBudget(FRAME_BUDGET);
     }
 
     /** Zero-allocation insertion sort ordering VFX geometries far-to-near for proper vanilla translucent layering. */
@@ -831,17 +838,45 @@ public final class ClientVfxManager {
         }
     }
 
-    private static int extractMap(
-            Map<?, VfxPlayback> map, CameraRenderState camera, float fraction, List<VfxGeometry> out) {
+    /** Spend the budget near-to-far, then draw far-to-near. Both sorts preserve equal-distance ties. */
+    static int extractPlaybacks(Map<?, VfxPlayback> synced, Map<?, VfxPlayback> local,
+                                CameraRenderState camera, float fraction, List<VfxGeometry> out, VfxFrameBudget frame) {
+        int visible = collectVisible(synced, camera, 0);
+        visible = collectVisible(local, camera, visible);
+        try {
+            int radialEstimate = 0;
+            int threshold = VfxFrameBudget.FULL_DETAIL_RADIALS * 2 + 1;
+            for (int i = 0; i < visible && radialEstimate < threshold; i++) {
+                radialEstimate += NEAREST_FIRST[i].estimateRadials();
+            }
+            frame.planRadials(radialEstimate);
+            boolean gpu = GpuMeshCache.isGpuAvailable();
+            for (int i = 0; i < visible && frame.fits(4); i++) {
+                VfxGeometry g = NEAREST_FIRST[i].extract(camera, fraction, gpu, frame);
+                if (g.hasGeometry() || g.hasDynamicLight() || g.droppedQuads() != 0) out.add(g);
+            }
+            sortBackToFront(out);
+            return visible;
+        } finally {
+            Arrays.fill(NEAREST_FIRST, 0, visible, null);
+        }
+    }
+
+    private static int collectVisible(Map<?, VfxPlayback> map, CameraRenderState camera, int visible) {
         int count = copyActive(map);
-        int visible = 0;
         for (int i = 0; i < count; i++) {
             VfxPlayback pb = activeScratch[i];
             activeScratch[i] = null;
             if (!pb.isRenderable()) continue;
+            double distance = pb.cameraDistanceSq(camera);
+            pb.geometry().setCameraSortDistanceSq(distance);
+            int j = visible;
+            while (j > 0 && NEAREST_FIRST[j - 1].geometry().cameraSortDistanceSq() > distance) {
+                NEAREST_FIRST[j] = NEAREST_FIRST[j - 1];
+                j--;
+            }
+            NEAREST_FIRST[j] = pb;
             visible++;
-            VfxGeometry geometry = pb.extract(camera, fraction);
-            if (geometry.count() > 0) out.add(geometry);
         }
         return visible;
     }
@@ -851,7 +886,9 @@ public final class ClientVfxManager {
         long perfStart = VfxPerfMonitor.beginSample();
         long heapStart = VfxPerfMonitor.beginHeapSample();
         var batches = event.getLevelRenderState().getRenderData(GEOMETRY);
-        if (batches != null) {
+        if (batches instanceof VfxGeometry.FrameList frame) {
+            frame.submit(event);
+        } else if (batches != null) {
             for (int i = 0; i < batches.size(); i++) batches.get(i).submit(event);
         }
         var marker = event.getLevelRenderState().getRenderData(MARKER);

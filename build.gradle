@@ -160,7 +160,7 @@ tasks.named('test') {
 }
 
 tasks.named('check') {
-    dependsOn ':engine:check', ':packlint:check'
+    dependsOn ':core:check', ':engine:check', ':packlint:check'
 }
 
 tasks.named('jar', Jar) {
@@ -199,7 +199,7 @@ publishing {
     }
     repositories {
         maven {
-            url "file://${project.projectDir}/repo"
+            url = uri('repo')
         }
     }
 }
