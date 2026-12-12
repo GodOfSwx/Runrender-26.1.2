@@ -53,6 +53,7 @@ public final class SkillSimulator {
     private final double[] tmpRot = new double[3];
     private final double[] tmpColor = new double[3];
     private final double[] tmpBasis = new double[9];
+    private final double[] meshTransform = new double[30];
     private final double[] subPos = new double[3];
     private final double[] subOffset = new double[3];
     private final double[] subBasis = new double[9];
@@ -176,6 +177,9 @@ public final class SkillSimulator {
             float aa = (float) Math.clamp(alpha, 0.0, 1.0);
 
             el.path().sampleInto(progress, tmpPos, tmpBasis);
+            boolean followMeshPath = el.visual() instanceof VisualSpec.Mesh mesh && mesh.followPathBetweenTicks()
+                    && !el.ground().enabled();
+            double pathX = tmpPos[0], pathY = tmpPos[1], pathZ = tmpPos[2];
 
             float surfNx = 0.0f, surfNy = 1.0f, surfNz = 0.0f;
             GroundFollowSpec ground = el.ground();
@@ -303,6 +307,7 @@ public final class SkillSimulator {
                     scrollU, scrollV,
                     tmpPos[0], tmpPos[1], tmpPos[2], tmpScale[0], tmpScale[1], tmpScale[2],
                     tmpBasis, spin, rr, gg, bb, aa, gw, gh, clampedAge, el.duration());
+            if (followMeshPath) storeMeshPath(fb, i, el, pathX, pathY, pathZ);
             if (dissolveMesh != null) {
                 fb.setMeshDissolve(i, dissolveMesh, (float) dissolveMesh.dissolveOverLife().sample(progress));
             }
@@ -415,6 +420,23 @@ public final class SkillSimulator {
             basis[c + 1] = r10 * vx + r11 * vy + r12 * vz;
             basis[c + 2] = r20 * vx + r21 * vy + r22 * vz;
         }
+    }
+
+    private void storeMeshPath(FrameBuffer fb, int i, SkillDefinition.ElementSpec el, double x, double y, double z) {
+        // Store the path's world transform separately from the authored Euler rotation.
+        // Keep the world origin plus the evaluated offset as the position residual.
+        Orientation.setIdentity(meshTransform, 0);
+        space.resolveBasis(el.path().space(), meshTransform, 0);
+        Orientation.setIdentity(meshTransform, 9);
+        space.resolveBasis(el.orientationSpace(), meshTransform, 9);
+        Orientation.setIdentity(meshTransform, 18);
+        Orientation.rotateEuler(meshTransform, 18, el.baseRotationRad().x() + tmpRot[0],
+                el.baseRotationRad().y() + tmpRot[1], el.baseRotationRad().z() + tmpRot[2]);
+        for (int row = 0; row < 3; row++) {
+            meshTransform[27 + row] = tmpPos[row]
+                    - (meshTransform[row] * x + meshTransform[3 + row] * y + meshTransform[6 + row] * z);
+        }
+        fb.setMeshPath(i, el.path(), meshTransform);
     }
 
     private void applyOffsetAndRotation(SkillDefinition.ElementSpec el, String errorTag) {
