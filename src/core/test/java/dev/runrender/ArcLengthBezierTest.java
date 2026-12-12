@@ -4,6 +4,8 @@ import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.*;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -71,6 +73,44 @@ final class ArcLengthBezierTest {
     }
 
     @Test
+    void stationarySegmentsNeverStarveAReversingCurveOfSamples() {
+        var zero = Vec3.ZERO;
+        var pause = new PathSpec.BezierSegment(zero, zero, zero, zero);
+        var reverse = new PathSpec.BezierSegment(zero, new Vec3(100, 0, 0), new Vec3(-100, 0, 0), zero);
+        var compact = new ArcLengthBezier(new PathSpec.Bezier(CoordSpace.WORLD, List.of(reverse)));
+        var segments = new ArrayList<>(Collections.nCopies(31, pause));
+        segments.add(reverse);
+        segments.addAll(Collections.nCopies(32, pause));
+        var padded = new ArcLengthBezier(new PathSpec.Bezier(CoordSpace.WORLD, segments));
+        double expected = (200 / Math.sqrt(3)) / 100;
+        for (int i = 0; i < 100; i++) {
+            double a = i / 100.0, b = (i + 1) / 100.0;
+            double distance = stepDistance(padded, a, b);
+            assertEquals(expected, distance, expected * 0.001);
+            assertEquals(stepDistance(compact, a, b), distance, 1e-9);
+        }
+    }
+
+    @Test
+    void splitsBudgetAcrossSixtyFourMovingSegmentsWithUnequalCurvature() {
+        var segments = new ArrayList<PathSpec.BezierSegment>();
+        // 63 straight but nonuniform segments of length 1, then an out-and-back of length >115.
+        for (int i = 0; i < 63; i++) {
+            var point = new Vec3(i, 0, 0);
+            segments.add(new PathSpec.BezierSegment(point, point, point, new Vec3(i + 1, 0, 0)));
+        }
+        var joint = new Vec3(63, 0, 0);
+        segments.add(new PathSpec.BezierSegment(joint, new Vec3(163, 0, 0), new Vec3(-37, 0, 0), joint));
+        var path = new ArcLengthBezier(new PathSpec.Bezier(CoordSpace.WORLD, segments));
+        double expected = (63 + 200 / Math.sqrt(3)) / 100;
+        for (int i = 0; i < 100; i++) {
+            assertEquals(expected, stepDistance(path, i / 100.0, (i + 1) / 100.0, 2048), expected * 0.004);
+        }
+        assertEquals(0, x(path, 0), 0);
+        assertEquals(63, x(path, 1), 0);
+    }
+
+    @Test
     void invalidOptionAndNonJoiningSegmentsHaveSpecificErrorsWithoutBreakingLegacyPaths() {
         String invalidMode = PATH.formatted(",\"parameterization\":\"FAST\"");
         assertTrue(assertThrows(VdfException.class, () -> loadPath(invalidMode)).path().endsWith("parameterization"));
@@ -98,10 +138,14 @@ final class ArcLengthBezierTest {
     }
 
     private double stepDistance(PathSpec path, double from, double to) {
+        return stepDistance(path, from, to, 64);
+    }
+
+    private double stepDistance(PathSpec path, double from, double to, int samples) {
         path.sampleInto(from, pos, basis);
         double x = pos[0], y = pos[1], z = pos[2], distance = 0;
-        for (int i = 1; i <= 64; i++) {
-            path.sampleInto(from + (to - from) * i / 64, pos, basis);
+        for (int i = 1; i <= samples; i++) {
+            path.sampleInto(from + (to - from) * i / samples, pos, basis);
             distance += Math.hypot(Math.hypot(pos[0] - x, pos[1] - y), pos[2] - z);
             x = pos[0]; y = pos[1]; z = pos[2];
         }
