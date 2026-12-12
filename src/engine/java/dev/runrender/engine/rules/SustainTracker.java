@@ -31,19 +31,24 @@ public final class SustainTracker {
         private final UUID casterUuid;
         private final String skillId;
         private final SustainSpec spec;
-        private final long startedTick;
-        private final long expiresTick;
+        private long startedTick;
+        private long expiresTick = Long.MAX_VALUE;
         private final long sessionId;
+        private boolean preparing = true;
         private long nextDrainTick;
         private long nextRepeatTick;
 
-        ActiveSustain(UUID casterUuid, String skillId, SustainSpec spec, long startedTick, long sessionId) {
+        ActiveSustain(UUID casterUuid, String skillId, SustainSpec spec, long sessionId) {
             this.casterUuid = casterUuid;
             this.skillId = skillId;
             this.spec = spec;
+            this.sessionId = sessionId;
+        }
+
+        private void activate(long startedTick) {
+            this.preparing = false;
             this.startedTick = startedTick;
             this.expiresTick = spec.maxDurationTicks() > 0 ? startedTick + spec.maxDurationTicks() : Long.MAX_VALUE;
-            this.sessionId = sessionId;
             this.nextDrainTick = startedTick + spec.tickIntervalTicks();
             this.nextRepeatTick = spec.repeatIntervalTicks() > 0
                     ? startedTick + spec.repeatIntervalTicks() : Long.MAX_VALUE;
@@ -55,9 +60,10 @@ public final class SustainTracker {
         public long startedTick() { return startedTick; }
         public long expiresTick() { return expiresTick; }
         public long sessionId() { return sessionId; }
+        public boolean isPreparing() { return preparing; }
     }
 
-    public record StopEvent(UUID casterUuid, String skillId, StopReason reason, long sessionId) {}
+    public record StopEvent(UUID casterUuid, String skillId, StopReason reason, long sessionId, boolean wasPreparing) {}
 
     private final Map<UUID, ActiveSustain> active = new HashMap<>();
 
@@ -80,17 +86,31 @@ public final class SustainTracker {
     }
 
     public ActiveSustain start(UUID casterUuid, SkillSpec spec, long nowTick, long sessionId) {
+        ActiveSustain entry = prepare(casterUuid, spec, sessionId);
+        entry.activate(nowTick);
+        return entry;
+    }
+
+    /** Reserve ownership during windup without starting the active clocks. */
+    public ActiveSustain prepare(UUID casterUuid, SkillSpec spec, long sessionId) {
         Objects.requireNonNull(casterUuid, "casterUuid");
         Objects.requireNonNull(spec, "spec");
-        ActiveSustain entry = new ActiveSustain(casterUuid, spec.id(), spec.sustain(), nowTick, sessionId);
+        ActiveSustain entry = new ActiveSustain(casterUuid, spec.id(), spec.sustain(), sessionId);
         active.put(casterUuid, entry);
         return entry;
+    }
+
+    public boolean activate(UUID casterUuid, long sessionId, long nowTick) {
+        ActiveSustain cur = active(casterUuid);
+        if (cur == null || cur.sessionId != sessionId || !cur.preparing) return false;
+        cur.activate(nowTick);
+        return true;
     }
 
     public StopEvent stop(UUID casterUuid, StopReason reason) {
         if (casterUuid == null) return null;
         ActiveSustain removed = active.remove(casterUuid);
-        return removed == null ? null : new StopEvent(casterUuid, removed.skillId(), reason, removed.sessionId());
+        return removed == null ? null : new StopEvent(casterUuid, removed.skillId(), reason, removed.sessionId(), removed.isPreparing());
     }
 
     public void stepTick(
@@ -106,9 +126,11 @@ public final class SustainTracker {
 
         for (Iterator<Map.Entry<UUID, ActiveSustain>> it = active.entrySet().iterator(); it.hasNext(); ) {
             ActiveSustain cur = it.next().getValue();
+            // Windup interruption/refund is handled by the cast coordinator.
+            if (cur.preparing) continue;
             if (nowTick >= cur.expiresTick) {
                 it.remove();
-                outStopped.add(new StopEvent(cur.casterUuid, cur.skillId, StopReason.EXPIRED, cur.sessionId));
+                outStopped.add(new StopEvent(cur.casterUuid, cur.skillId, StopReason.EXPIRED, cur.sessionId, false));
                 continue;
             }
             boolean stunned = cur.spec.interruptOn().contains(SustainSpec.InterruptCondition.STUN)
@@ -117,14 +139,14 @@ public final class SustainTracker {
                     && status != null && status.isSilenced(cur.casterUuid, nowTick);
             if (stunned || silenced) {
                 it.remove();
-                outStopped.add(new StopEvent(cur.casterUuid, cur.skillId, StopReason.INTERRUPTED, cur.sessionId));
+                outStopped.add(new StopEvent(cur.casterUuid, cur.skillId, StopReason.INTERRUPTED, cur.sessionId, false));
                 continue;
             }
             if (nowTick >= cur.nextDrainTick) {
                 double intervalCost = cur.spec.energyPerTick() * cur.spec.tickIntervalTicks();
                 if (intervalCost > 0.0 && energy != null && !energy.trySpend(cur.casterUuid, intervalCost, nowTick)) {
                     it.remove();
-                    outStopped.add(new StopEvent(cur.casterUuid, cur.skillId, StopReason.NO_ENERGY, cur.sessionId));
+                    outStopped.add(new StopEvent(cur.casterUuid, cur.skillId, StopReason.NO_ENERGY, cur.sessionId, false));
                     continue;
                 }
                 cur.nextDrainTick = nowTick + cur.spec.tickIntervalTicks();

@@ -1,0 +1,51 @@
+{
+  "schema_version": 2,
+  "id": "runrender:sustain_windup_gt",
+  "display_name": "Sustain Windup GT",
+  "cooldown_ticks": 25,
+  "energy_cost": 5.0,
+  "stage": {
+    "max_active_per_server": 64,
+    "motion": {
+      "mode": "CASTER_ATTACHED",
+      "range": 8.0,
+      "hit_radius": 0.6
+    },
+    "detector": {
+      "shape": "RAY_CAPSULE"
+    },
+    "cadence": {
+      "mode": "PERIODIC",
+      "initial_pulse_delay_ticks": 0,
+      "duration_ticks": 40,
+      "interval_ticks": 3
+    },
+    "effects": {
+      "damage": 2.0,
+      "bypass_vanilla_iframes": true
+    }
+  },
+  "sustain": {
+    "mode": "CHANNEL",
+    "energy_per_tick": 0.25,
+    "tick_interval_ticks": 2,
+    "interrupt_on": [
+      "STUN",
+      "SILENCE"
+    ],
+    "repeat_interval_ticks": 3,
+    "max_duration_ticks": 6
+  },
+  "vfx": {
+    "asset": "runrender:solaris_beam"
+  },
+  "cast_phase": {
+    "windup_ticks": 10,
+    "cancelable": true
+  },
+  "animation": {
+    "windup": "runrender:test_windup",
+    "active": "runrender:test_active",
+    "cancel_on_interrupt": true
+  }
+}

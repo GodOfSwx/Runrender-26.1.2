@@ -30,6 +30,7 @@
   "commands.runrender.telegraph.always": "Aim preview shows before casting.",
   "commands.runrender.telegraph.charging": "Aim preview shows while charging.",
   "screen.runrender.workbench.title": "RunRender VFX Workbench",
+  "skill.runrender.feedback.windup_pending": "A skill is already winding up",
   "skill.runrender.feedback.cooldown": "Cooldown (%s)",
   "skill.runrender.feedback.no_energy": "Not enough energy",
   "skill.runrender.feedback.early_tap": "Hold longer to cast",

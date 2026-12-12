@@ -16,5 +16,6 @@
     "energy_per_tick": 0.25,
     "tick_interval_ticks": 2
   },
+  "animation": { "active": "runrender:test_toggle" },
   "vfx": { "asset": "runrender:void_orb_drop" }
 }

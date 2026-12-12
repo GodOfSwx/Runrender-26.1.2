@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:active_only_cancel_keeps_toggle_pose",
+  "max_ticks": 160,
+  "required": true,
+  "structure": "minecraft:empty"
+}

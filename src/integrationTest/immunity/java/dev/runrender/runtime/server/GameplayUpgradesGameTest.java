@@ -47,6 +47,9 @@ public final class GameplayUpgradesGameTest {
         register(event, "package_2a_composability", GameplayUpgradesGameTest::package2AComposability);
         register(event, "package_2b1_displacement_reactions", GameplayUpgradesGameTest::package2B1DisplacementReactions);
         register(event, "package_2b2_combat_flow", GameplayUpgradesGameTest::package2B2CombatFlow);
+        register(event, "sustain_windup_lifecycle", GameplayUpgradesGameTest::sustainWindupLifecycle);
+        register(event, "direct_cast_windup_ownership", GameplayUpgradesGameTest::directCastWindupOwnership);
+        register(event, "active_only_cancel_keeps_toggle_pose", GameplayUpgradesGameTest::activeOnlyCancelKeepsTogglePose);
         register(event, "package_3a_expr_and_validator", GameplayUpgradesGameTest::package3AExprAndValidator);
         register(event, "package_3b_passives_and_modifiers", GameplayUpgradesGameTest::package3BPassivesAndModifiers);
     }
@@ -1184,6 +1187,127 @@ public final class GameplayUpgradesGameTest {
                 });
             });
         });
+    }
+
+    private static void sustainWindupLifecycle(GameTestHelper test) {
+        var player = setupArena(test, "SustainWindup");
+        var level = test.getLevel();
+        var st = EngineServerRuntime.state(level.getServer());
+        var id = player.getUUID();
+        var skillId = "runrender:sustain_windup_gt";
+        test.assertTrue(SkillCatalog.get(skillId) != null, "Windup fixture loaded");
+        double initialEnergy = st.energy.current(id, level.getGameTime());
+        EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(skillId, EnginePayloads.InputAction.PRESS, 1));
+        var original = st.sustains.active(id);
+        test.assertTrue(original != null && original.isPreparing(), "Windup reserves the session");
+        test.assertTrue(st.skillPoses.containsKey(id), "Windup owns its PAL cue");
+
+        test.runAfterDelay(4, () -> {
+            test.assertTrue(st.sustains.active(id) == original && original.isPreparing(), "No repeat during windup");
+            test.assertTrue(st.activeStages.stream().noneMatch(stage -> id.equals(stage.casterUuid)),
+                    "No stage exists before activation");
+            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(skillId, EnginePayloads.InputAction.RELEASE, 1));
+            test.assertTrue(!st.pendingWindups.containsKey(id) && st.sustains.active(id) == null
+                    && !st.skillPoses.containsKey(id), "Release cancels the pending stage and its PAL cue");
+            test.assertTrue(Math.abs(st.energy.current(id, level.getGameTime()) - initialEnergy) < 1e-6,
+                    "Release refunds the entry cost");
+
+            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(skillId, EnginePayloads.InputAction.PRESS, 2));
+            var current = st.sustains.active(id);
+            test.assertTrue(current != null && current != original && current.isPreparing(),
+                    "Canceled windup consumed no cooldown/charge");
+            test.runAfterDelay(8, () -> {
+                test.assertTrue(st.sustains.active(id) == current && current.isPreparing()
+                        && st.activeStages.stream().noneMatch(stage -> id.equals(stage.casterUuid)),
+                        "Old windup deadline cannot activate replacement");
+            });
+            test.runAfterDelay(11, () -> {
+                test.assertTrue(st.sustains.active(id) == current && !current.isPreparing()
+                        && st.activeStages.stream().anyMatch(stage -> id.equals(stage.casterUuid)),
+                        "Skill launches only after its own windup");
+                test.assertTrue(st.skillPoses.containsKey(id), "Active PAL cue is owned by the cast");
+            });
+            test.runAfterDelay(18, () -> {
+                test.assertTrue(st.sustains.active(id) == null && !st.skillPoses.containsKey(id)
+                        && st.activeStages.stream().noneMatch(stage -> id.equals(stage.casterUuid)),
+                        "Expiry stops all stages and the owned PAL cue");
+                test.succeed();
+            });
+        });
+    }
+
+    private static void directCastWindupOwnership(GameTestHelper test) {
+        var player = setupArena(test, "WindupCommand");
+        var level = test.getLevel();
+        var server = level.getServer();
+        var st = EngineServerRuntime.state(server);
+        var source = sustainRegressionSource(player);
+        var id = player.getUUID();
+        String channel = "runrender:sustain_windup_gt";
+        String next = "skill cast runrender:windup_active_only_gt";
+
+        EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(channel, EnginePayloads.InputAction.PRESS, 1));
+        var original = st.sustains.active(id);
+        var pending = st.pendingWindups.get(id);
+        test.assertTrue(original != null && original.isPreparing() && pending != null, "CHANNEL is winding up");
+        double energyBefore = st.energy.current(id, level.getGameTime());
+        test.assertValueEqual(0, executePrefixedCommand(server, source, next),
+                "A direct command must not replace a pending CHANNEL windup");
+        test.assertTrue(st.sustains.active(id) == original && st.pendingWindups.get(id) == pending,
+                "The rejected command keeps the original sustain and pending cast paired");
+        test.assertTrue(st.energy.current(id, level.getGameTime()) == energyBefore, "No second cast cost");
+
+        test.runAfterDelay(11, () -> test.assertTrue(st.sustains.active(id) == original && !original.isPreparing(),
+                "The original CHANNEL still activates normally"));
+        test.runAfterDelay(18, () -> {
+            test.assertTrue(st.sustains.active(id) == null && !st.pendingWindups.containsKey(id),
+                    "Original CHANNEL expires instead of getting stuck");
+            test.assertValueEqual(1, executePrefixedCommand(server, source, next), "Command works when windup slot is free");
+            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(
+                    "runrender:windup_active_only_gt", EnginePayloads.InputAction.CANCEL, 2));
+            test.succeed();
+        });
+    }
+
+    private static void activeOnlyCancelKeepsTogglePose(GameTestHelper test) {
+        var player = setupArena(test, "TogglePoseOwner");
+        var level = test.getLevel();
+        var server = level.getServer();
+        var st = EngineServerRuntime.state(server);
+        var id = player.getUUID();
+        String toggle = "runrender:toggle_aura_gt";
+        String activeOnly = "runrender:windup_active_only_gt";
+
+        EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(toggle, EnginePayloads.InputAction.PRESS, 1));
+        var active = st.sustains.active(id);
+        var owner = st.skillPoses.get(id);
+        test.assertTrue(active != null && owner != null && owner.sessionId() == active.sessionId(),
+                "TOGGLE owns the current PAL clip");
+        test.assertValueEqual(1, executePrefixedCommand(server, sustainRegressionSource(player),
+                "skill cast " + activeOnly), "A non-sustain skill can wind up while TOGGLE runs");
+        var pending = st.pendingWindups.get(id);
+        test.assertTrue(pending != null && !pending.spec().animation().hasWindup()
+                && pending.spec().animation().hasActive(), "Only the eventual active phase has a clip");
+        test.assertTrue(st.skillPoses.get(id) == owner, "No PLAY replaced the TOGGLE cue");
+
+        EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(activeOnly, EnginePayloads.InputAction.CANCEL, 2));
+        test.assertTrue(!st.pendingWindups.containsKey(id), "The active-only windup is canceled");
+        test.assertTrue(st.sustains.active(id) == active && st.skillPoses.get(id) == owner,
+                "An unrelated cancel must not clear or send STOP to the TOGGLE pose");
+
+        EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(toggle, EnginePayloads.InputAction.PRESS, 3));
+        test.assertTrue(st.sustains.active(id) == null && !st.skillPoses.containsKey(id),
+                "The real owner can still stop its clip normally");
+        test.succeed();
+    }
+
+    private static net.minecraft.commands.CommandSourceStack sustainRegressionSource(FakePlayer player) {
+        var level = player.level();
+        return new net.minecraft.commands.CommandSourceStack(net.minecraft.commands.CommandSource.NULL,
+                player.position(), net.minecraft.world.phys.Vec2.ZERO, level,
+                net.minecraft.server.permissions.LevelBasedPermissionSet.GAMEMASTER,
+                "SustainRegression", net.minecraft.network.chat.Component.literal("SustainRegression"),
+                level.getServer(), player);
     }
 
     private static void package3AExprAndValidator(GameTestHelper test) {
