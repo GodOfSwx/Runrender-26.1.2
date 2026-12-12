@@ -57,6 +57,9 @@ public final class VfxPlayback {
     private long serverStartTick = Long.MIN_VALUE;
     private long serverExpiryTick = Long.MAX_VALUE;
     private long simulatedServerTick;
+    // A partial reconstruction is not a valid render frame. Keep its target across clock corrections.
+    private long catchupTargetTick = Long.MIN_VALUE;
+    private long lastCatchupGameTime = Long.MIN_VALUE;
     private boolean replaySyncedInputs;
     private boolean heldAtEnd;
     private VfxPayloads.Control pendingBeamState;
@@ -137,6 +140,7 @@ public final class VfxPlayback {
     public double phaseDuration() { return session.phaseDuration(); }
     double phaseTimelineDuration() { return session.phaseTimelineDuration(); }
     public double effectTime() { return session.effectTime(); }
+    int sessionTickCount() { return session.tickCount(); }
     public SkillSession.State state() { return session.state(); }
 
     public List<String> phaseIds() {
@@ -267,6 +271,7 @@ public final class VfxPlayback {
         serverStartTick = start.startGameTime();
         serverExpiryTick = start.expiresAtGameTime();
         simulatedServerTick = serverStartTick;
+        catchupTargetTick = lastCatchupGameTime = Long.MIN_VALUE;
         if (start.anchorPose() != null) {
             if (start.anchorPose().action() == VfxPayloads.ControlAction.WORLD_POSITION) {
                 if (space.orbitMotion != null) {
@@ -327,14 +332,18 @@ public final class VfxPlayback {
         return point == null ? null : new dev.runrender.model.Vec3(point.x, point.y, point.z);
     }
 
-    private static final int MAX_CATCHUP_TICKS = 4;
+    // One second covers short corrections in a single update. Longer histories yield after
+    // 120 fixed substeps per playback, regardless of the age of the instance.
+    private static final int MAX_SYNC_TICKS_PER_UPDATE = 20;
 
     void advanceSynced(long gameTime) {
-        if (gameTime < serverStartTick) return;
+        // A Start packet and the client tick can land in the same game tick. Do not drain
+        // a second chunk of a long replay before the clock advances.
+        if (gameTime < serverStartTick || gameTime == lastCatchupGameTime) return;
         if (pendingBeamState != null && pendingBeamState.gameTime() <= gameTime) {
             applyPendingBeamState(gameTime <= simulatedServerTick);
         }
-        long targetTick = Math.max(simulatedServerTick, gameTime);
+        long targetTick = Math.max(catchupTargetTick, Math.max(simulatedServerTick, gameTime));
         if (pendingWorldPosition != null && pendingWorldPosition.gameTime() <= targetTick) {
             applyWorldPosition(pendingWorldPosition);
             if (targetTick == simulatedServerTick && !replaySyncedInputs) {
@@ -342,29 +351,32 @@ public final class VfxPlayback {
             }
             pendingWorldPosition = null;
         }
-        long lagTicks = targetTick - simulatedServerTick;
-        if ((replaySyncedInputs || lagTicks > MAX_CATCHUP_TICKS) && !heldAtEnd) {
-            space.orbitTickOffset = Math.max(0L, targetTick - serverStartTick - 1L);
-            seekSessionWithSubsteps((targetTick - serverStartTick) * TICK_SECONDS);
+        // A forward gap does not invalidate the simulation. Only newly inserted historical
+        // inputs rewind it; SkillSession retains the ordered input timeline across the reset.
+        if (replaySyncedInputs) {
+            seekSessionWithSubsteps(0.0);
+            simulatedServerTick = serverStartTick;
             replaySyncedInputs = false;
-        } else {
-            if (replaySyncedInputs) {
-                seekSessionWithSubsteps(0.0);
-                simulatedServerTick = serverStartTick;
-                replaySyncedInputs = false;
-            }
-            for (long tick = simulatedServerTick; tick < targetTick && session.state() == SkillSession.State.RUNNING; tick++) {
-                space.orbitTickOffset = Math.max(0L, tick - serverStartTick);
-                space.shiftTickAnchor();
-                if (heldAtEnd && session.phaseTime() >= session.phaseDuration()) {
-                    stepOneGameTickWithSubsteps((targetTick - tick) * TICK_SECONDS, false);
-                    break;
-                }
-                stepOneGameTickWithSubsteps(TICK_SECONDS,
-                        space.anchorEntityId >= 0 || space.serverWorldMotion || space.orbitMotion != null);
-            }
         }
-        simulatedServerTick = targetTick;
+        for (int work = 0; work < MAX_SYNC_TICKS_PER_UPDATE && simulatedServerTick < targetTick
+                && session.state() == SkillSession.State.RUNNING; work++) {
+            space.orbitTickOffset = simulatedServerTick - serverStartTick;
+            space.shiftTickAnchor();
+            if (heldAtEnd && session.phaseTime() >= session.phaseDuration()) {
+                // The isolated pose is frozen; only its effect clock and timed inputs advance.
+                stepOneGameTickWithSubsteps((targetTick - simulatedServerTick) * TICK_SECONDS, false);
+                simulatedServerTick = targetTick;
+                break;
+            }
+            stepOneGameTickWithSubsteps(TICK_SECONDS,
+                    space.anchorEntityId >= 0 || space.serverWorldMotion || space.orbitMotion != null,
+                    simulatedServerTick + 1 == targetTick);
+            simulatedServerTick++;
+        }
+        // Completed instances stay addressable for a late signal, but have no more work now.
+        if (session.state() == SkillSession.State.COMPLETED) simulatedServerTick = targetTick;
+        catchupTargetTick = simulatedServerTick < targetTick ? targetTick : Long.MIN_VALUE;
+        lastCatchupGameTime = simulatedServerTick < targetTick ? gameTime : Long.MIN_VALUE;
     }
 
     private void applyWorldPosition(VfxPayloads.Control move) {
@@ -500,7 +512,8 @@ public final class VfxPlayback {
     }
 
     boolean isRenderable() {
-        return session.state() == SkillSession.State.RUNNING || session.state() == SkillSession.State.PAUSED;
+        return catchupTargetTick == Long.MIN_VALUE
+                && (session.state() == SkillSession.State.RUNNING || session.state() == SkillSession.State.PAUSED);
     }
 
     private void captureInitialSubSnapshots() {
@@ -512,9 +525,13 @@ public final class VfxPlayback {
     }
 
     private void stepOneGameTickWithSubsteps(double tickDuration, boolean syncSubstepPose) {
+        stepOneGameTickWithSubsteps(tickDuration, syncSubstepPose, true);
+    }
+
+    private void stepOneGameTickWithSubsteps(double tickDuration, boolean syncSubstepPose, boolean captureFrame) {
         if (tickDuration <= 0.0) return;
         radialEstimate = -1;
-        subSnapshots[0].copyFrom(subSnapshots[SUBSTEPS_PER_TICK]);
+        if (captureFrame) subSnapshots[0].copyFrom(subSnapshots[SUBSTEPS_PER_TICK]);
         double baseSubDt = tickDuration / SUBSTEPS_PER_TICK;
         for (int s = 0; s < SUBSTEPS_PER_TICK; s++) {
             double subDt = (s == SUBSTEPS_PER_TICK - 1)
@@ -531,7 +548,8 @@ public final class VfxPlayback {
             if (session.state() == SkillSession.State.RUNNING) {
                 session.tick(subDt);
             }
-            subSnapshots[s + 1].copyFrom(session.currentSnapshot());
+            // A historical tick only needs its last snapshot as the next tick's baseline.
+            if (captureFrame || s + 1 == SUBSTEPS_PER_TICK) subSnapshots[s + 1].copyFrom(session.currentSnapshot());
         }
     }
 

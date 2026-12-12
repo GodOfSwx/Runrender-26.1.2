@@ -312,7 +312,8 @@ public final class SkillWheelScreen extends Screen {
         } else {
             if (hud != null && !hud.activeSkillId().isEmpty()) {
                 catalog = List.of(new EnginePayloads.SkillOption(
-                        hud.activeSkillId(), hud.displayName(), 0.0, hud.cooldownTotalTicks(), hud.maxCharges()));
+                        hud.activeSkillId(), hud.displayName(), 0.0, hud.cooldownTotalTicks(), hud.maxCharges(),
+                        hud.charging() || hud.channeling(), true, false));
             }
             allPage = Math.min(allPage, WheelFavorites.pageCount(catalog.size()) - 1);
             slots = WheelFavorites.page(catalog, EnginePayloads.SkillOption::skillId, allPage);
@@ -422,8 +423,8 @@ public final class SkillWheelScreen extends Screen {
         g.centeredText(this.font, fittedFocus, (int) cx, (int) cy - 10,
                 hovered >= 0 ? 0xFFFFFFFF : 0xFF8BE8FF);
 
-        String stats = focusOpt == null ? Component.translatable("screen.runrender.skill_wheel.missing").getString() : String.format(Locale.ROOT, "%.0f⚡ · %.1fs",
-                focusOpt.energyCost(), focusOpt.cooldownTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND);
+        String stats = focusOpt == null ? Component.translatable("screen.runrender.skill_wheel.missing").getString()
+                : formatStats(focusOpt, EngineClientState.dock().activeSlots());
         g.centeredText(this.font, stats, (int) cx, (int) cy + 2, 0xFF9BC2DB);
 
         String keyName = EngineClientInput.CYCLE_SKILL_KEY.getTranslatedKeyMessage().getString();
@@ -443,6 +444,26 @@ public final class SkillWheelScreen extends Screen {
             String fittedPassives = this.font.plainSubstrByWidth(line, Math.max(120, this.width - 32));
             g.centeredText(this.font, fittedPassives, (int) cx, controlsY + 11, 0xFF99F6E4);
         }
+    }
+
+    static String formatStats(EnginePayloads.SkillOption option, List<EnginePayloads.ActiveSlotHud> slots) {
+        // Only the server knows current combo, energy and status modifiers. Never use another slot's quote.
+        for (int i = 0; i < slots.size(); i++) {
+            var slot = slots.get(i);
+            if (slot.skillId().equals(option.skillId())) {
+                return String.format(Locale.ROOT, "%.0f⚡ · %.1fs", slot.energyCost(),
+                        slot.cooldownTotalTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND);
+            }
+        }
+        if (!option.dynamicEnergyCost() && !option.dynamicCooldown()) {
+            return String.format(Locale.ROOT, "%.0f⚡ · %.1fs", option.energyCost(),
+                    option.cooldownTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND);
+        }
+        String varies = Component.translatable("screen.runrender.skill_wheel.varies").getString();
+        String energy = option.dynamicEnergyCost() ? varies : String.format(Locale.ROOT, "%.0f", option.energyCost());
+        String cooldown = option.dynamicCooldown() ? varies
+                : String.format(Locale.ROOT, "%.1fs", option.cooldownTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND);
+        return energy + "⚡ · " + cooldown;
     }
 
     private record WheelRenderState(

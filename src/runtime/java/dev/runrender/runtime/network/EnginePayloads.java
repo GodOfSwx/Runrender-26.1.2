@@ -77,8 +77,24 @@ public final class EnginePayloads {
             double energyCost,
             int cooldownTicks,
             int maxCharges,
-            boolean requiresHoldAction
+            boolean requiresHoldAction,
+            boolean dynamicEnergyCost,
+            boolean dynamicCooldown
     ) {
+        private static final int HOLD = 1;
+        private static final int DYNAMIC_ENERGY = 2;
+        private static final int DYNAMIC_COOLDOWN = 4;
+
+        public SkillOption(String skillId, String displayName, double energyCost, int cooldownTicks,
+                           int maxCharges, boolean requiresHoldAction) {
+            this(skillId, displayName, energyCost, cooldownTicks, maxCharges, requiresHoldAction, false, false);
+        }
+
+        private int flags() {
+            return (requiresHoldAction ? HOLD : 0) | (dynamicEnergyCost ? DYNAMIC_ENERGY : 0)
+                    | (dynamicCooldown ? DYNAMIC_COOLDOWN : 0);
+        }
+
         public SkillOption(
                 String skillId,
                 String displayName,
@@ -122,7 +138,7 @@ public final class EnginePayloads {
                 buf.writeDouble(Double.isFinite(opt.energyCost()) ? opt.energyCost() : 0.0);
                 buf.writeVarInt(opt.cooldownTicks());
                 buf.writeVarInt(opt.maxCharges());
-                buf.writeBoolean(opt.requiresHoldAction());
+                buf.writeByte(opt.flags());
             }
         }
 
@@ -130,14 +146,15 @@ public final class EnginePayloads {
             int n = CatalogLimits.checkedSkillCount(buf.readVarInt());
             var list = new java.util.ArrayList<SkillOption>(n);
             for (int i = 0; i < n; i++) {
-                list.add(new SkillOption(
-                        buf.readUtf(CatalogLimits.MAX_OPTION_CHARS),
-                        buf.readUtf(CatalogLimits.MAX_OPTION_CHARS),
-                        buf.readDouble(),
-                        buf.readVarInt(),
-                        buf.readVarInt(),
-                        buf.readBoolean()
-                ));
+                String id = buf.readUtf(CatalogLimits.MAX_OPTION_CHARS);
+                String name = buf.readUtf(CatalogLimits.MAX_OPTION_CHARS);
+                double cost = buf.readDouble();
+                int cooldown = buf.readVarInt();
+                int charges = buf.readVarInt();
+                int flags = buf.readUnsignedByte();
+                list.add(new SkillOption(id, name, cost, cooldown, charges,
+                        (flags & SkillOption.HOLD) != 0, (flags & SkillOption.DYNAMIC_ENERGY) != 0,
+                        (flags & SkillOption.DYNAMIC_COOLDOWN) != 0));
             }
             return new SkillCatalogSync(list);
         }

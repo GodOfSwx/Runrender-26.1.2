@@ -1117,8 +1117,13 @@ public final class GameplayUpgradesGameTest {
 
         test.assertTrue(EngineServerRuntime.castDirect(bypassCaster, bypassBolt, 0.0), "bypass bolt #1");
         test.assertTrue(EngineServerRuntime.castDirect(icdCaster, icdZone, 0.0), "icd zone");
+        test.assertTrue(EngineHudSync.catalogOption(comboSpec).dynamicEnergyCost(),
+                "Combo 5 → 0 → 5 has no single fixed catalog price");
         EngineServerRuntime.handleInput(comboCaster,
                 new EnginePayloads.SkillInput(comboSpec.id(), EnginePayloads.InputAction.PRESS, 1));
+        test.assertTrue(st.sentDocks.get(comboCaster.getUUID()).activeSlots().stream().anyMatch(slot ->
+                        slot.skillId().equals(comboSpec.id()) && slot.comboStep() == 1 && slot.energyCost() == 0.0),
+                "Dock previews the free second combo step instead of the root cost");
         EngineServerRuntime.handleInput(toggleCaster,
                 new EnginePayloads.SkillInput(toggleSpec.id(), EnginePayloads.InputAction.PRESS, 1));
         EngineServerRuntime.handleInput(chanRelCaster,
@@ -1193,6 +1198,9 @@ public final class GameplayUpgradesGameTest {
                                 "Expected combo step 0 (2.0) + buffered step 1 (3.0) = 5.0 (actual=" + comboDmg + ")");
                         test.assertTrue(!st.bufferedPresses.containsKey(comboCaster.getUUID()),
                                 "Buffered combo press consumed cleanly");
+                        test.assertTrue(st.sentDocks.get(comboCaster.getUUID()).activeSlots().stream().anyMatch(slot ->
+                                        slot.skillId().equals(comboSpec.id()) && slot.comboStep() == 2 && slot.energyCost() == 5.0),
+                                "Dock returns to the paid final step after the free step");
 
                         double chanRelDmg = chanRelBefore - chanRelHusk.getHealth();
                         test.assertTrue(chanRelDmg >= 3.9,

@@ -149,8 +149,9 @@ final class EngineHudSync {
         String displayName = spec != null ? spec.displayName() : skillId;
         int maxCharges = spec != null ? spec.maxCharges() : 1;
         var activeCombo = st.combos.active(player.getUUID(), now);
-        int comboStep = (activeCombo != null && activeCombo.skillId().equals(skillId))
-                ? activeCombo.nextStepIndex() : 0;
+        boolean selectedCombo = spec != null && spec.comboChain().enabled()
+                && activeCombo != null && activeCombo.skillId().equals(skillId);
+        int comboStep = selectedCombo ? activeCombo.nextStepFor(spec.comboChain()) : 0;
         int cdTot = spec != null ? EngineExprSupport.evalCooldownTicks(st, spec, player, comboStep, now) : 0;
         int chargesAvail = st.skillCharges.availableCharges(player.getUUID(), skillId, maxCharges, cdTot, now);
         int cdRem = (int) Math.min(Integer.MAX_VALUE,
@@ -164,8 +165,7 @@ final class EngineHudSync {
         int maxTicks = spec != null ? spec.charge().maxTicks() : 0;
 
         UUID playerId = player.getUUID();
-        long comboExpiresTick = (activeCombo != null && activeCombo.skillId().equals(skillId))
-                ? activeCombo.windowExpiresTick() : 0L;
+        long comboExpiresTick = selectedCombo ? activeCombo.windowExpiresTick() : 0L;
         var activeSustain = st.sustains.active(playerId);
         String activeSustainId = activeSustain != null ? activeSustain.skillId() : "";
         boolean channeling = activeSustain != null && activeSustain.spec().isChannel();
@@ -213,9 +213,9 @@ final class EngineHudSync {
             String sid = order.get(winOffset + i);
             SkillSpec s = SkillCatalog.get(sid);
             if (s == null) continue;
-            boolean isComboSkill = activeCombo != null && sid.equals(activeCombo.skillId());
-            int cStep = isComboSkill ? activeCombo.nextStepIndex() : 0;
-            int cTotal = s.comboChain().enabled() ? s.comboChain().steps().size() : 0;
+            boolean isComboSkill = s.comboChain().enabled() && activeCombo != null && sid.equals(activeCombo.skillId());
+            int cStep = isComboSkill ? activeCombo.nextStepFor(s.comboChain()) : 0;
+            int cTotal = s.comboChain().stepCount();
             long cExpires = isComboSkill ? activeCombo.windowExpiresTick() : 0L;
             int cdTot = EngineExprSupport.evalCooldownTicks(st, s, player, cStep, now);
             int avail = st.skillCharges.availableCharges(playerId, sid, s.maxCharges(), cdTot, now);
@@ -223,7 +223,9 @@ final class EngineHudSync {
                     st.skillCharges.rechargeRemainingTicks(playerId, sid, s.maxCharges(), cdTot, now));
             int recastRem = st.recasts.remainingTicks(playerId, sid, now);
             long recastExpires = recastRem > 0 ? now + recastRem : 0L;
-            double eCost = EngineExprSupport.evalEnergyCost(st, s, player, cStep, now);
+            double eCost = s.comboChain().enabled()
+                    ? EngineExprSupport.evalComboStepEnergyCost(st, s, s.comboChain().step(cStep), cStep, player, now)
+                    : EngineExprSupport.evalEnergyCost(st, s, player, 0, now);
             boolean sustaining = activeSustain != null && sid.equals(activeSustain.skillId());
             byte mode = resolveCastMode(s);
             slots.add(new EnginePayloads.ActiveSlotHud(
@@ -284,11 +286,29 @@ final class EngineHudSync {
         for (int i = 0; i < order.size(); i++) {
             SkillSpec spec = SkillCatalog.get(order.get(i));
             if (spec == null) continue;
-            boolean requiresHold = spec.charge().requiresHold() || spec.sustain().isChannel();
-            options.add(new EnginePayloads.SkillOption(
-                    spec.id(), spec.displayName(), spec.energyCost(), spec.cooldownTicks(), spec.maxCharges(), requiresHold));
+            options.add(catalogOption(spec));
         }
         PacketDistributor.sendToPlayer(player, new EnginePayloads.SkillCatalogSync(options));
+    }
+
+    static EnginePayloads.SkillOption catalogOption(SkillSpec spec) {
+        // The catalog is a static snapshot. Only advertise a fixed combo cost if all steps agree.
+        boolean dynamicCost = !spec.energyCostExpr().isConstant();
+        double cost = spec.energyCost();
+        var chain = spec.comboChain();
+        if (chain.enabled()) {
+            cost = chain.step(0).energyCost();
+            dynamicCost = false;
+            for (var step : chain.steps()) {
+                if (!step.energyCostExpr().isConstant() || step.energyCost() != cost) {
+                    dynamicCost = true;
+                    break;
+                }
+            }
+        }
+        return new EnginePayloads.SkillOption(spec.id(), spec.displayName(), cost, spec.cooldownTicks(),
+                spec.maxCharges(), spec.charge().requiresHold() || spec.sustain().isChannel(),
+                dynamicCost, !spec.cooldownExpr().isConstant());
     }
 
     static boolean shouldSendHud(EngineServerState st, UUID playerId, EnginePayloads.HudSync hud) {

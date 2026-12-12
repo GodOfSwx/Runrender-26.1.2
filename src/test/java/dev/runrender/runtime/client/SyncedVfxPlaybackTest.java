@@ -541,7 +541,7 @@ final class SyncedVfxPlaybackTest {
         for (long t = 101; t <= 120; t++) {
             stepped.advanceSynced(t);
         }
-        // Jump > MAX_CATCHUP_TICKS (4) in a single call
+        // A one-second gap still converges in a single bounded call.
         jumped.advanceSynced(120);
 
         var cam = new CameraRenderState();
@@ -552,6 +552,73 @@ final class SyncedVfxPlaybackTest {
                 vertexBounds(stepped.extract(cam, 0.0F).batch(null, false)).avgZ(),
                 vertexBounds(jumped.extract(cam, 0.0F).batch(null, false)).avgZ(),
                 1e-6);
+    }
+
+    @Test
+    void longReplayYieldsWithoutShowingStaleFramesAndKeepsControlsInOrder() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","params":{"power":{"default":1,"min":0,"max":8}},
+                 "phases":{"flight":{"duration":20,"elements":[{"id":"body","duration":20,
+                 "path":{"kind":"LINEAR","space":"LOCAL","from":[0,0,0],"to":[0,0,40]},
+                 "scale":[{"param":"power"},1,1],"plane":{"width":1,"height":1}}]}}}
+                """);
+        var past = VfxPayloads.Control.setParam(1, 112, "power", 2.0);
+        var future = VfxPayloads.Control.setParam(1, 152, "power", 4.0);
+        var reference = playback(def);
+        reference.beginSynced(start(List.of(past, future)), 100);
+        var late = playback(def);
+        late.beginSynced(start(List.of()), 300);
+        assertEquals(20 * VfxPlayback.SUBSTEPS_PER_TICK, late.sessionTickCount());
+        assertEquals(1.0, late.effectTime(), 1e-8);
+        assertFalse(late.isRenderable());
+        late.advanceSynced(300); // Start packet and tick in the same frame.
+        assertEquals(1.0, late.effectTime(), 1e-8);
+        late.advanceSynced(301);
+        assertEquals(2.0, late.effectTime(), 1e-8);
+
+        // A control inside the reconstructed prefix requires a rewind, but one ahead of
+        // the cursor only needs scheduling. Neither may force a full 10s seek in one update.
+        late.acceptSyncedInput(past);
+        late.advanceSynced(302);
+        assertEquals(1.0, late.effectTime(), 1e-8);
+        assertEquals(2.0, late.paramValue("power"));
+        late.acceptSyncedInput(future);
+        for (long t = 303; t <= 312; t++) {
+            int before = late.sessionTickCount();
+            late.advanceSynced(t);
+            assertTrue(late.sessionTickCount() - before <= 20 * VfxPlayback.SUBSTEPS_PER_TICK);
+            assertEquals(t >= 304 ? 4.0 : 2.0, late.paramValue("power"));
+            assertEquals(t == 312, late.isRenderable());
+        }
+        // A further forward gap on an old effect must resume, never start a new replay.
+        int before = late.sessionTickCount();
+        late.advanceSynced(317);
+        assertTrue(late.isRenderable());
+        assertEquals(5 * VfxPlayback.SUBSTEPS_PER_TICK, late.sessionTickCount() - before);
+        for (long t = 101; t <= 317; t++) reference.advanceSynced(t);
+        assertEquals(reference.effectTime(), late.effectTime(), 1e-8);
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        for (float fraction : new float[]{0.0F, 0.5F, 1.0F}) {
+            var expected = vertexBounds(reference.extract(camera, fraction).batch(null, false));
+            var actual = vertexBounds(late.extract(camera, fraction).batch(null, false));
+            assertEquals(expected.avgZ(), actual.avgZ(), 1e-6);
+            assertEquals(expected.maxX(), actual.maxX(), 1e-6);
+        }
+    }
+
+    @Test
+    void heldFinalPoseCanStillSkipAnIdleInterval() {
+        var def = definition();
+        var hold = new VfxPlayback(1, Identifier.parse(def.id()), def, "travel", false,
+                -1, false, Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        hold.beginSynced(new VfxPayloads.Start(1, Identifier.parse(def.id()), "travel", false,
+                100, 340, VfxPayloads.ANCHOR_WORLD, -1, 0, 0, 0, 0, 0, Map.of(), List.of(), 0, true), 300);
+        assertTrue(hold.isRenderable());
+        assertEquals(0.6, hold.phaseTime(), 1e-8);
+        assertEquals(10.0, hold.effectTime(), 1e-8);
+        assertTrue(hold.sessionTickCount() <= 20 * VfxPlayback.SUBSTEPS_PER_TICK);
     }
 
     @Test

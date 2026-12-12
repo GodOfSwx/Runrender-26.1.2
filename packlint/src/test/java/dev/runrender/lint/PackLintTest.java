@@ -116,6 +116,32 @@ class PackLintTest {
         assertTrue(result.contains(CatalogLimits.MAX_JSON_BYTES + "-byte limit"), result);
     }
 
+    @Test void vdfTransitionPayloadDependsOnTriggerForBothForms() throws IOException {
+        String file = "assets/demo/vdf/flare.vdf.json";
+        String valid = """
+                {"vdf_version":2,"id":"demo:flare","phases":{
+                  "show":{"elements":[{"id":"a","plane":{}}],
+                    "next":{"on":"TIME","at":0,"to":"end"},
+                    "transitions":[{"on":"SIGNAL","signal":"hit","to":"end"},{"on":"COMPLETE","to":"end"}]},
+                  "end":{"elements":[{"id":"b","plane":{}}]}
+                }}
+                """;
+        put(file, valid);
+        check(0);
+        put(file, valid.replace("\"at\":0,", ""));
+        String time = check(1);
+        assertTrue(time.contains("$.phases.show.next.at [ERROR]"), time);
+        put(file, valid.replace("\"signal\":\"hit\",", ""));
+        String signal = check(1);
+        assertTrue(signal.contains("$.phases.show.transitions[0].signal [ERROR]"), signal);
+        put(file, valid.replace("\"at\":0", "\"at\":-1"));
+        check(1);
+        put(file, valid.replace("\"hit\"", "\"  \""));
+        check(1);
+        put(file, valid.replace("\"to\":\"end\"", "\"to\":\"  \""));
+        check(1);
+    }
+
     @Test void rejectsOversizedParticlePoolBeforePlayback() throws IOException {
         put("assets/demo/vdf/flare.vdf.json", """
                 {"vdf_version":2,"id":"demo:flare","phases":{"show":{"duration":1,"elements":[

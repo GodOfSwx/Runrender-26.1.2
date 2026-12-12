@@ -349,7 +349,8 @@ public final class VfxPayloads {
 
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        PayloadRegistrar registrar = event.registrar("11");
+        // Protocol 12: the catalog option byte now carries independent hold and dynamic-stat flags.
+        PayloadRegistrar registrar = event.registrar("12");
         registrar.playToClient(Start.TYPE, Start.STREAM_CODEC, ClientPacketHandler::handleStart);
         registrar.playToClient(Control.TYPE, Control.STREAM_CODEC, ClientPacketHandler::handleControl);
         EnginePayloads.register(registrar);

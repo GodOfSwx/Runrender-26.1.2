@@ -191,9 +191,15 @@
         "on": { "type": "string", "enum": ["TIME", "COMPLETE", "SIGNAL"] },
         "at": { "type": "number" },
         "signal": { "type": "string" },
-        "to": { "type": "string", "minLength": 1 },
+        "to": { "type": "string", "pattern": "\\S" },
         "anchor": { "type": "string" }
-      }
+      },
+      "allOf": [
+        { "if": { "required": ["on"], "properties": { "on": { "const": "TIME" } } },
+          "then": { "required": ["at"], "properties": { "at": { "minimum": 0 } } } },
+        { "if": { "required": ["on"], "properties": { "on": { "const": "SIGNAL" } } },
+          "then": { "required": ["signal"], "properties": { "signal": { "pattern": "\\S" } } } }
+      ]
     },
     "phaseSpec": {
       "type": "object",

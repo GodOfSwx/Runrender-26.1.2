@@ -54,6 +54,21 @@ final class EngineClientStateTest {
     }
 
     @Test
+    void skillWheelUsesOnlyMatchingDockStatsAndMarksUnknownFields() {
+        var slots = java.util.List.of(new EnginePayloads.ActiveSlotHud(
+                "test:quoted", "Quoted", EnginePayloads.MODE_COMBO, 5.0, 0, 30, 1, 1, 0L, 2, 3, 30L, false));
+        var quoted = new EnginePayloads.SkillOption("test:quoted", "Quoted", 0, 0, 1, false, true, true);
+        assertEquals("5⚡ · 1.5s", SkillWheelScreen.formatStats(quoted, slots));
+        var free = new EnginePayloads.SkillOption("test:free", "Free", 0, 0, 1);
+        assertEquals("0⚡ · 0.0s", SkillWheelScreen.formatStats(free, slots));
+        String varies = net.minecraft.network.chat.Component.translatable("screen.runrender.skill_wheel.varies").getString();
+        var costExpr = new EnginePayloads.SkillOption("test:cost", "Cost", 0, 20, 1, false, true, false);
+        var cdExpr = new EnginePayloads.SkillOption("test:cd", "CD", 4, 0, 1, false, false, true);
+        assertEquals(varies + "⚡ · 1.0s", SkillWheelScreen.formatStats(costExpr, slots));
+        assertEquals("4⚡ · " + varies, SkillWheelScreen.formatStats(cdExpr, slots));
+    }
+
+    @Test
     void workbenchListOffsetAlwaysClampsWithinDrawerBounds() {
         assertEquals(0, VdfWorkbenchScreen.clampListOffset(-2, 32, 12));
         assertEquals(0, VdfWorkbenchScreen.clampListOffset(-1, 32, 12));

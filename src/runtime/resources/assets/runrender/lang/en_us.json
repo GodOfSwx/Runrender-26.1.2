@@ -18,6 +18,7 @@
   "screen.runrender.skill_wheel.empty_pins": "No pinned skills",
   "screen.runrender.skill_wheel.manage": "Tab: view · F: pin / unpin",
   "screen.runrender.skill_wheel.manage_pages": "Tab: view · F: pin / unpin · PgUp / PgDn: page",
+  "screen.runrender.skill_wheel.varies": "Var.",
   "screen.runrender.skill_wheel.missing": "Unavailable",
   "screen.runrender.skill_wheel.unavailable": "Not in this catalog · F to unpin",
   "screen.runrender.skill_wheel.full": "8 pins used · Unpin one first",

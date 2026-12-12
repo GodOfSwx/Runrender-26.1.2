@@ -193,6 +193,12 @@ final class Package2B2Test {
         var r2 = tracker.resolvePress(caster, combo, 18L);
         assertTrue(r2.ready());
         assertEquals(2, r2.stepIndex());
+        var open = tracker.active(caster, 18L);
+        assertEquals(r2.stepIndex(), open.nextStepFor(combo.comboChain()));
+        var shortened = new dev.runrender.engine.model.ComboChainSpec(combo.comboChain().steps().subList(0, 2));
+        assertEquals(1, open.nextStepFor(shortened));
+        assertEquals(0, open.nextStepFor(dev.runrender.engine.model.ComboChainSpec.NONE));
+        assertSame(open, tracker.active(caster, 18L), "Preview must not advance a combo");
         assertTrue(tracker.recordStepCast(caster, combo, 2, 18L));
         assertNull(tracker.active(caster, 18L));
 

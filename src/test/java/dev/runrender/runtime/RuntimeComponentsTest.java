@@ -162,6 +162,27 @@ final class RuntimeComponentsTest {
     }
 
     @Test
+    void catalogFlagsRoundTripWithoutChangingTheOptionSize() {
+        var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        try {
+            int referenceSize = 0;
+            for (int flags = 0; flags < 8; flags++) {
+                var option = new EnginePayloads.SkillOption("test:skill", "Skill", 0, 0, 1,
+                        (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0);
+                var packet = new EnginePayloads.SkillCatalogSync(List.of(option));
+                EnginePayloads.SkillCatalogSync.STREAM_CODEC.encode(buf, packet);
+                if (flags == 0) referenceSize = buf.readableBytes();
+                assertEquals(referenceSize, buf.readableBytes());
+                assertEquals(flags, buf.getUnsignedByte(buf.writerIndex() - 1));
+                assertEquals(packet, EnginePayloads.SkillCatalogSync.STREAM_CODEC.decode(buf));
+                assertEquals(0, buf.readableBytes());
+            }
+        } finally {
+            buf.release();
+        }
+    }
+
+    @Test
     void catalogWireCountIsSymmetricAtTheBoundary() {
         var option = new EnginePayloads.SkillOption("test:skill", "Skill", 0, 1, 1);
         var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);

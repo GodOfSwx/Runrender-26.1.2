@@ -21,7 +21,12 @@ public final class ComboChainTracker {
             int nextStepIndex,
             long stepReadyTick,
             long windowExpiresTick
-    ) {}
+    ) {
+        /** Shared by press resolution and HUD preview, including after a chain is shortened on reload. */
+        public int nextStepFor(ComboChainSpec chain) {
+            return chain.enabled() ? Math.clamp(nextStepIndex, 0, chain.stepCount() - 1) : 0;
+        }
+    }
 
     public record ExpiredCombo(UUID casterUuid, String skillId) {}
 
@@ -41,7 +46,7 @@ public final class ComboChainTracker {
         }
         ActiveCombo cur = active.get(casterUuid);
         if (cur != null && cur.skillId().equals(spec.id()) && nowTick < cur.windowExpiresTick()) {
-            int idx = Math.clamp(cur.nextStepIndex(), 0, spec.comboChain().stepCount() - 1);
+            int idx = cur.nextStepFor(spec.comboChain());
             if (nowTick < cur.stepReadyTick()) {
                 return new StepResolution(false, idx, cur.stepReadyTick() - nowTick, false);
             }

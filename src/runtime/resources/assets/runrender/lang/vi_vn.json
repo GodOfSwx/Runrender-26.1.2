@@ -18,6 +18,7 @@
   "screen.runrender.skill_wheel.empty_pins": "Chưa ghim kỹ năng",
   "screen.runrender.skill_wheel.manage": "Tab: đổi mục · F: ghim / bỏ ghim",
   "screen.runrender.skill_wheel.manage_pages": "Tab: đổi mục · F: ghim / bỏ · PgUp / PgDn: trang",
+  "screen.runrender.skill_wheel.varies": "Động",
   "screen.runrender.skill_wheel.missing": "Không có",
   "screen.runrender.skill_wheel.unavailable": "Không có trong danh mục · F để bỏ ghim",
   "screen.runrender.skill_wheel.full": "Đã ghim 8 kỹ năng · Bỏ ghim một ô trước",
