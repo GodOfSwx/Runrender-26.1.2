@@ -112,6 +112,12 @@
       "type": "object",
       "properties": {
         "kind": { "type": "string", "enum": ["POINT", "LINEAR", "BEZIER", "HELIX"], "default": "POINT" },
+        "parameterization": {
+          "type": "string",
+          "enum": ["PARAMETRIC", "ARC_LENGTH"],
+          "default": "PARAMETRIC",
+          "description": "Optional Bézier timing. ARC_LENGTH traverses approximately equal distances per unit progress."
+        },
         "space": { "$ref": "#/$defs/space" },
         "offset": { "$ref": "#/$defs/vec3Const" },
         "at": { "$ref": "#/$defs/vec3Const" },
@@ -140,7 +146,12 @@
         "height": { "type": "number" },
         "turns": { "type": "number" },
         "startAngle": { "type": "number" }
-      }
+      },
+      "allOf": [
+        { "if": { "required": ["parameterization"] }, "then": { "required": ["kind"], "properties": { "kind": { "const": "BEZIER" } } } },
+        { "if": { "required": ["parameterization"], "properties": { "parameterization": { "const": "ARC_LENGTH" } } },
+          "then": { "required": ["segments"], "properties": { "segments": { "maxItems": 64 } } } }
+      ]
     },
     "materialSpec": {
       "type": "object",

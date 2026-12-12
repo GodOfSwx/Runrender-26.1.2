@@ -111,6 +111,16 @@ final class VdfValidator {
     static Vec3 optVec3(JsonObject parent, String key, Vec3 fallback, String path) {
         JsonElement el = parent.get(key);
         if (el == null || el.isJsonNull()) return fallback;
+        return vec3(el, path);
+    }
+
+    static Vec3 requiredVec3(JsonObject parent, String key, String path) {
+        JsonElement el = parent.get(key);
+        require(el != null && !el.isJsonNull(), path, "Required [x, y, z]");
+        return vec3(el, path);
+    }
+
+    private static Vec3 vec3(JsonElement el, String path) {
         require(el.isJsonArray() && el.getAsJsonArray().size() == 3, path, "Expected [x, y, z]");
         JsonArray a = el.getAsJsonArray();
         return new Vec3(num(a.get(0), path + "[0]"), num(a.get(1), path + "[1]"), num(a.get(2), path + "[2]"));

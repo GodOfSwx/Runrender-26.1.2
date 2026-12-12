@@ -250,6 +250,22 @@ class PackLintTest {
         assertTrue(result.contains("data/demo/skills/renamed.json:$.vfx.asset [ERROR]"), result);
     }
 
+    @Test void missingBezierHandlesFailWithAssetAndControlPointPath() throws IOException {
+        var asset = "assets/demo/vdf/flare.vdf.json";
+        String broken = """
+                {"vdf_version":2,"id":"demo:flare","paths":{"move":{"kind":"BEZIER","segments":[
+                  {"p0":[10,0,0],"p3":[13,0,0]}]}},
+                 "phases":{"show":{"duration":1,"elements":[
+                   {"id":"a","duration":1,"path":"move","plane":{"width":1,"height":1}}]}}}
+                """;
+        put(asset, broken);
+        String result = check(1);
+        assertTrue(result.contains(asset + ":$.paths.move.segments[0].p1 [ERROR]"), result);
+        assertTrue(result.contains("Required"), result);
+        put(asset, broken.replace("\"p3\":", "\"p1\":[11,0,0],\"p2\":[12,0,0],\"p3\":"));
+        assertTrue(check(0).contains("0 error(s)"));
+    }
+
     @Test void emptyOrUnrelatedFolderFailsRatherThanPassingSilently() throws IOException {
         put("assets/demo/models/block.json", "{}");
         assertTrue(check(1).contains("No RunRender JSON resources"));
