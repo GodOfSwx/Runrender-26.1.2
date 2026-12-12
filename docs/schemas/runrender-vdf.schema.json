@@ -37,14 +37,29 @@
     }
   },
   "$defs": {
+    "timeClock": {
+      "type": "string",
+      "description": "Case-insensitive effect, phase, element or normalized-life clock.",
+      "anyOf": [
+        { "enum": ["EFFECT", "EFFECT_TIME", "PHASE", "PHASE_TIME", "ELEMENT", "AGE", "ELEMENT_AGE", "LIFE", "PROGRESS", "LIFE_PROGRESS"] },
+        { "pattern": "^(?:[Ee][Ff][Ff][Ee][Cc][Tt]|[Pp][Hh][Aa][Ss][Ee])(?:_[Tt][Ii][Mm][Ee])?$" },
+        { "pattern": "^(?:[Ee][Ll][Ee][Mm][Ee][Nn][Tt](?:_[Aa][Gg][Ee])?|[Aa][Gg][Ee])$" },
+        { "pattern": "^(?:[Ll][Ii][Ff][Ee](?:_[Pp][Rr][Oo][Gg][Rr][Ee][Ss][Ss])?|[Pp][Rr][Oo][Gg][Rr][Ee][Ss][Ss])$" }
+      ]
+    },
     "scalarExpr": {
       "oneOf": [
         { "type": "number" },
         {
           "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "if": { "required": ["clock"] },
+          "then": { "required": ["curve"], "maxProperties": 2 },
+          "else": { "maxProperties": 1 },
           "properties": {
-            "time": { "type": "string", "enum": ["EFFECT", "EFFECT_TIME", "PHASE", "PHASE_TIME", "ELEMENT", "AGE", "ELEMENT_AGE", "LIFE", "PROGRESS", "LIFE_PROGRESS"] },
-            "param": { "type": "string" },
+            "time": { "$ref": "#/$defs/timeClock" },
+            "param": { "type": "string", "pattern": "\\S" },
             "neg": { "$ref": "#/$defs/scalarExpr" },
             "abs": { "$ref": "#/$defs/scalarExpr" },
             "sin": { "$ref": "#/$defs/scalarExpr" },
@@ -59,7 +74,7 @@
             "pow": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/scalarExpr" } },
             "clamp": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "$ref": "#/$defs/scalarExpr" } },
             "curve": { "$ref": "#/$defs/curve" },
-            "clock": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/scalarExpr" }] }
+            "clock": { "oneOf": [{ "$ref": "#/$defs/timeClock" }, { "$ref": "#/$defs/scalarExpr" }] }
           }
         }
       ]
@@ -77,7 +92,10 @@
         {
           "type": "array",
           "minItems": 1,
-          "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+          "items": {
+            "type": "array", "minItems": 2, "maxItems": 2,
+            "prefixItems": [{ "type": "number", "minimum": 0, "maximum": 1 }, { "type": "number" }]
+          }
         }
       ]
     },

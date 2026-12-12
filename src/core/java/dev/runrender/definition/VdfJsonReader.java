@@ -217,6 +217,7 @@ public final class VdfJsonReader {
                                         Map<String, VisualSpec.MaterialSpec> sharedMats, String path) {
         onlyKeys(obj, PHASE_KEYS, path);
         double duration = optNum(obj, "duration", 0.0, path + ".duration");
+        require(duration >= 0.0, path + ".duration", "Phase duration must be non-negative (0 = automatic)");
         JsonArray els = arr(obj, "elements", path + ".elements");
         require(!els.isEmpty(), path + ".elements", "Phase requires at least one element");
         List<ElementSpec> elements = new ArrayList<>(els.size());

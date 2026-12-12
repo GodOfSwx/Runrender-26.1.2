@@ -323,6 +323,10 @@ public final class GameplayUpgradesGameTest {
             var st = EngineServerRuntime.state(test.getLevel().getServer());
             UUID id = player.getUUID();
             long now = player.level().getGameTime();
+            var armed = st.sentDocks.get(id);
+            test.assertTrue(armed.activeSlots().stream().anyMatch(slot -> slot.skillId().equals(zone.id())
+                    && slot.energyCost() == 7.0 && slot.recastExpiresServerTick() > now),
+                    "Armed dock quotes the same seven energy as the next press");
             st.energy.adjust(id, -st.energy.maxEnergy(), now);
             EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(zone.id(), EnginePayloads.InputAction.PRESS, 2));
             test.assertTrue(st.recasts.isArmed(id, zone.id(), now), "no energy preserves the recast window");
@@ -332,6 +336,9 @@ public final class GameplayUpgradesGameTest {
             EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(zone.id(), EnginePayloads.InputAction.PRESS, 3));
             test.assertTrue(cow.getHealth() <= hpAfterPulse - 6.0, "retry detonated zone onto cow");
             test.assertTrue(!st.recasts.isArmed(id, zone.id(), now), "successful one-shot recast consumes window");
+            test.assertTrue(st.sentDocks.get(id).activeSlots().stream().anyMatch(slot -> slot.skillId().equals(zone.id())
+                    && slot.energyCost() == zone.energyCost() && slot.recastExpiresServerTick() == 0),
+                    "Disarming the recast restores the base price");
             double expected = st.energy.maxEnergy() - 7.0;
             test.assertTrue(Math.abs(st.energy.current(id, now) - expected) < 1.0e-6, "successful recast costs exactly seven energy");
 

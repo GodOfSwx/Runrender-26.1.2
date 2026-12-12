@@ -8,6 +8,7 @@ import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.engine.definition.*;
 import dev.runrender.engine.model.CatalogIds;
 import dev.runrender.engine.model.SkillSpec;
+import dev.runrender.model.Epsilons;
 import dev.runrender.model.SkillDefinition;
 import dev.runrender.model.VdfException;
 
@@ -128,7 +129,12 @@ public final class PackLint {
                     continue;
                 }
                 try {
-                    if (vdf) { vdfs.put(id, VdfJsonReader.load(json)); continue; }
+                    if (vdf) {
+                        var definition = VdfJsonReader.load(json);
+                        vdfs.put(id, definition);
+                        checkInitialTimeLoop(rel, definition);
+                        continue;
+                    }
                     remember(id, rel);
                     if (engineConfig) { config = SkillJsonReader.parseEngineConfig(json); continue; }
                     if (kind.equals("skills")) skills.put(id, json);
@@ -162,6 +168,29 @@ public final class PackLint {
                 }
             }
         }
+    }
+
+    // Default playback only: locked phase previews bypass automatic transitions.
+    // Stop at any signal opportunity or positive delay instead of guessing which
+    // path is taken later. Follow the first eligible TIME in declaration order.
+    private void checkInitialTimeLoop(String file, SkillDefinition definition) {
+        Set<String> visited = new HashSet<>();
+        String phase = definition.initialPhase();
+        while (visited.add(phase)) {
+            String next = null;
+            for (var transition : definition.phase(phase).transitions()) {
+                if (transition.trigger() == SkillDefinition.TransitionTrigger.SIGNAL) return;
+                if (next == null && transition.trigger() == SkillDefinition.TransitionTrigger.TIME
+                        && transition.atSeconds() <= Epsilons.TIME) {
+                    if (transition.atSeconds() > 0.0) return;
+                    next = transition.targetPhase();
+                }
+            }
+            if (next == null) return;
+            phase = next;
+        }
+        issue(false, file, "$.phases." + phase,
+                "Default playback loops through TIME transitions at 0 without advancing the clock");
     }
 
     private void remember(String id, String file) {

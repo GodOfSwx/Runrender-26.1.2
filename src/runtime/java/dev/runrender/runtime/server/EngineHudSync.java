@@ -111,14 +111,15 @@ final class EngineHudSync {
         return st.energy.tick(now, now % 2L == 0L);
     }
 
-    private static boolean dockNeedsPeriodicTick(EnginePayloads.DockSync dock, long now) {
+    static boolean dockNeedsPeriodicTick(EnginePayloads.DockSync dock, long now) {
         if (dock == null) return false;
         if (dock.statusFlags() != 0) return true;
         var slots = dock.activeSlots();
         for (int i = 0; i < slots.size(); i++) {
             var s = slots.get(i);
             if (s.cooldownRemainingTicks() > 0 || s.sustaining()
-                    || (s.recastExpiresServerTick() > 0L && now <= s.recastExpiresServerTick() + 2L)
+                    // Keep polling until the published recast quote has been replaced with its base price.
+                    || s.recastExpiresServerTick() > 0L
                     || (s.comboExpiresServerTick() > 0L && now <= s.comboExpiresServerTick() + 2L)) {
                 return true;
             }
@@ -160,7 +161,7 @@ final class EngineHudSync {
         int chargesAvail = st.skillCharges.availableCharges(player.getUUID(), skillId, maxCharges, cdTot, now);
         int cdRem = (int) Math.min(Integer.MAX_VALUE,
                 st.skillCharges.rechargeRemainingTicks(player.getUUID(), skillId, maxCharges, cdTot, now));
-        int recastRem = st.recasts.remainingTicks(player.getUUID(), skillId, now);
+        int recastRem = recastDisplayTicks(st, player.getUUID(), spec, now);
 
         var held = st.charges.held(player.getUUID());
         boolean charging = held != null && held.skillId().equals(skillId);
@@ -217,24 +218,7 @@ final class EngineHudSync {
             String sid = order.get(winOffset + i);
             SkillSpec s = SkillCatalog.get(sid);
             if (s == null) continue;
-            boolean isComboSkill = s.comboChain().enabled() && activeCombo != null && sid.equals(activeCombo.skillId());
-            int cStep = isComboSkill ? activeCombo.nextStepFor(s.comboChain()) : 0;
-            int cTotal = s.comboChain().stepCount();
-            long cExpires = isComboSkill ? activeCombo.windowExpiresTick() : 0L;
-            int cdTot = EngineExprSupport.evalCooldownTicks(st, s, player, cStep, now);
-            int avail = st.skillCharges.availableCharges(playerId, sid, s.maxCharges(), cdTot, now);
-            int cdRem = (int) Math.min(Integer.MAX_VALUE,
-                    st.skillCharges.rechargeRemainingTicks(playerId, sid, s.maxCharges(), cdTot, now));
-            int recastRem = st.recasts.remainingTicks(playerId, sid, now);
-            long recastExpires = recastRem > 0 ? now + recastRem : 0L;
-            double eCost = s.comboChain().enabled()
-                    ? EngineExprSupport.evalComboStepEnergyCost(st, s, s.comboChain().step(cStep), cStep, player, now)
-                    : EngineExprSupport.evalEnergyCost(st, s, player, 0, now);
-            boolean sustaining = activeSustain != null && sid.equals(activeSustain.skillId());
-            byte mode = resolveCastMode(s);
-            slots.add(new EnginePayloads.ActiveSlotHud(
-                    sid, s.displayName(), mode, eCost, cdRem, cdTot,
-                    avail, s.maxCharges(), recastExpires, cStep, cTotal, cExpires, sustaining));
+            slots.add(activeSlot(st, playerId, player, s, activeCombo, activeSustain, now));
         }
 
         GrantedPassivesSavedData.ensureLoaded(player.level().getServer(), st);
@@ -275,6 +259,47 @@ final class EngineHudSync {
         }
     }
 
+    // Recasts are legal through the expiry tick. The HUD counts the current tick and uses an exclusive end.
+    static int recastDisplayTicks(EngineServerState st, UUID playerId, SkillSpec spec, long now) {
+        if (spec == null || !spec.recast().enabled() || !st.recasts.isArmed(playerId, spec.id(), now)) return 0;
+        return 1 + st.recasts.remainingTicks(playerId, spec.id(), now);
+    }
+
+    static EnginePayloads.ActiveSlotHud activeSlot(
+            EngineServerState st, UUID playerId, ServerPlayer player, SkillSpec s,
+            dev.runrender.engine.rules.ComboChainTracker.ActiveCombo activeCombo,
+            dev.runrender.engine.rules.SustainTracker.ActiveSustain activeSustain, long now
+    ) {
+        String sid = s.id();
+        boolean isComboSkill = s.comboChain().enabled() && activeCombo != null && sid.equals(activeCombo.skillId());
+        int cStep = isComboSkill ? activeCombo.nextStepFor(s.comboChain()) : 0;
+        int cTotal = s.comboChain().stepCount();
+        long cExpires = isComboSkill ? activeCombo.windowExpiresTick() : 0L;
+        int cdTot = EngineExprSupport.evalCooldownTicks(st, s, player, cStep, now);
+        int avail = st.skillCharges.availableCharges(playerId, sid, s.maxCharges(), cdTot, now);
+        int cdRem = (int) Math.min(Integer.MAX_VALUE,
+                st.skillCharges.rechargeRemainingTicks(playerId, sid, s.maxCharges(), cdTot, now));
+        int recastRem = recastDisplayTicks(st, playerId, s, now);
+        long recastExpires = 0L;
+        double eCost;
+        if (recastRem > 0) {
+            recastExpires = Math.min(now, Long.MAX_VALUE - recastRem) + recastRem;
+            // As in handlePress, the active stage owns the recast rule, even after a catalog reload.
+            // TOO_EARLY previews the upcoming recast cost without consuming or bypassing the delay.
+            var recast = st.recasts.peek(playerId, sid, now);
+            eCost = EngineExprSupport.evalRecastEnergyCost(st, s, recast.spec(), player, now);
+        } else if (s.comboChain().enabled()) {
+            eCost = EngineExprSupport.evalComboStepEnergyCost(st, s, s.comboChain().step(cStep), cStep, player, now);
+        } else {
+            eCost = EngineExprSupport.evalEnergyCost(st, s, player, 0, now);
+        }
+        boolean sustaining = activeSustain != null && sid.equals(activeSustain.skillId());
+        byte mode = resolveCastMode(s);
+        return new EnginePayloads.ActiveSlotHud(
+                sid, s.displayName(), mode, eCost, cdRem, cdTot,
+                avail, s.maxCharges(), recastExpires, cStep, cTotal, cExpires, sustaining);
+    }
+
     private static byte resolveCastMode(SkillSpec spec) {
         if (spec.sustain().isToggle()) return EnginePayloads.MODE_TOGGLE;
         if (spec.sustain().isChannel()) return EnginePayloads.MODE_CHANNEL;
@@ -309,6 +334,10 @@ final class EngineHudSync {
                     break;
                 }
             }
+        }
+        var recast = spec.recast();
+        if (recast.enabled() && (!recast.energyCostExpr().isConstant() || recast.energyCost() != cost)) {
+            dynamicCost = true;
         }
         return new EnginePayloads.SkillOption(spec.id(), spec.displayName(), cost, spec.cooldownTicks(),
                 spec.maxCharges(), spec.charge().requiresHold() || spec.sustain().isChannel(),

@@ -9,6 +9,11 @@ public final class EngineClientState {
     private static EnginePayloads.HudSync current = defaultSync();
     private static EnginePayloads.DockSync dock = emptyDock();
     private static java.util.List<EnginePayloads.SkillOption> catalog = java.util.List.of();
+    // SelectSkill has no sequence field. Consume acknowledgements in order so an old A HUD
+    // cannot acknowledge the final choice in A -> B -> A before B has arrived.
+    private static final java.util.ArrayDeque<String> pendingSelections = new java.util.ArrayDeque<>();
+    private static final int MAX_PENDING_SELECTIONS = 16;
+    private static int selectionTtl;
     private static boolean hasSync;
     private static String feedbackKey = "";
     private static long feedbackExpiresAtMs;
@@ -30,6 +35,7 @@ public final class EngineClientState {
         if (msg == null) return;
         EnginePayloads.HudSync prev = current;
         current = msg;
+        if (msg.activeSkillId().equals(pendingSelections.peekFirst())) pendingSelections.removeFirst();
         hasSync = true;
         if (!msg.feedbackKey().isEmpty()) {
             feedbackKey = msg.feedbackKey();
@@ -37,8 +43,9 @@ public final class EngineClientState {
         }
         boolean wasServerHeld = prev != null && (prev.charging() || prev.channeling());
         boolean serverHeldNow = msg.charging() || msg.channeling();
-        if (!serverHeldNow && (wasServerHeld || !msg.feedbackKey().isEmpty())) {
-            EngineClientInput.onServerHoldEnded();
+        if (!serverHeldNow && pendingSelections.isEmpty()) {
+            if (wasServerHeld) EngineClientInput.onServerHoldEnded(prev.activeSkillId());
+            if (!msg.feedbackKey().isEmpty()) EngineClientInput.onServerHoldEnded(msg.activeSkillId());
         }
         if (msg.controlLockMask() == 0 || msg.controlLockDurationTicks() <= 0 || msg.controlLockExpiresServerTick() <= 0L) {
             clearControlLock(false);
@@ -52,6 +59,7 @@ public final class EngineClientState {
     }
 
     static void tickClientState(long levelGameTime) {
+        if (!pendingSelections.isEmpty() && --selectionTtl <= 0) pendingSelections.clear();
         if (activeLockMask == 0) return;
         if (localLockRemainingTicks > 0) {
             localLockRemainingTicks--;
@@ -96,9 +104,26 @@ public final class EngineClientState {
         lastLockExpiresServerTick = 0L;
     }
 
+    static EnginePayloads.SelectSkill wheelSelection(String skillId) {
+        // Selecting an already equipped skill can suppress the unchanged HUD on the server.
+        if (!skillId.equals(inputSkillId())) {
+            if (pendingSelections.size() == MAX_PENDING_SELECTIONS) pendingSelections.removeFirst();
+            pendingSelections.addLast(skillId);
+            selectionTtl = 100; // Fall back to the authoritative HUD if a selection is never acknowledged.
+        }
+        return new EnginePayloads.SelectSkill(skillId);
+    }
+
+    static String inputSkillId() {
+        return pendingSelections.isEmpty() ? current.activeSkillId() : pendingSelections.getLast();
+    }
+
     static boolean shouldSendReleaseOnKeyUp() {
-        if (current.charging() || current.channeling()) return true;
-        String activeId = current.activeSkillId();
+        return shouldSendReleaseOnKeyUp(inputSkillId());
+    }
+
+    static boolean shouldSendReleaseOnKeyUp(String activeId) {
+        if (activeId.equals(current.activeSkillId()) && (current.charging() || current.channeling())) return true;
         if (activeId.isEmpty()) return false;
         for (int i = 0; i < catalog.size(); i++) {
             var opt = catalog.get(i);
@@ -162,6 +187,7 @@ public final class EngineClientState {
 
     public static void applyCatalog(java.util.List<EnginePayloads.SkillOption> options) {
         catalog = options == null ? java.util.List.of() : java.util.List.copyOf(options);
+        pendingSelections.removeIf(id -> catalog.stream().noneMatch(option -> option.skillId().equals(id)));
     }
 
     public static java.util.List<EnginePayloads.SkillOption> catalog() {
@@ -201,6 +227,8 @@ public final class EngineClientState {
     }
 
     public static void clear() {
+        pendingSelections.clear();
+        selectionTtl = 0;
         hasSync = false;
         catalog = java.util.List.of();
         feedbackKey = "";
