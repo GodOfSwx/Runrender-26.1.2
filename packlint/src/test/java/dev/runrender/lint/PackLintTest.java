@@ -116,6 +116,18 @@ class PackLintTest {
         assertTrue(result.contains(CatalogLimits.MAX_JSON_BYTES + "-byte limit"), result);
     }
 
+    @Test void rejectsOversizedParticlePoolBeforePlayback() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", """
+                {"vdf_version":2,"id":"demo:flare","phases":{"show":{"duration":1,"elements":[
+                  {"id":"a","duration":1,"emit":{"particle":{"capacity":4096,"lifetime":1}}},
+                  {"id":"b","duration":1,"emit":{"particle":{"capacity":1,"lifetime":1}}}
+                ]}}}
+                """);
+        String result = check(1);
+        assertTrue(result.contains("assets/demo/vdf/flare.vdf.json:$.phases.show.elements [ERROR]"), result);
+        assertTrue(result.contains("Total particle capacity per phase exceeds 4096"), result);
+    }
+
     @Test void rejectsVdfOverClientFileLimit() throws IOException {
         int limit = dev.runrender.contract.VdfReadBudget.MAX_FILE_BYTES;
         put("assets/demo/vdf/flare.vdf.json", VDF + " ".repeat(limit + 1 - VDF.length()));

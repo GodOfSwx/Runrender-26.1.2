@@ -102,8 +102,9 @@ public final class EmitterSpec {
     ) {
         public ParticleTrail {
             if (!Double.isFinite(lifetime) || lifetime <= 0 || !Double.isFinite(sampleSpacing)
-                    || sampleSpacing <= 0 || maxPoints < 2) {
-                throw new VdfException("MODEL_EMIT", "trail", "ParticleTrail requires positive lifetime/spacing and maxPoints >= 2");
+                    || sampleSpacing <= 0 || maxPoints < 2 || maxPoints > VdfLimits.MAX_PARTICLE_TRAIL_POINTS) {
+                throw new VdfException("MODEL_EMIT", "trail", "ParticleTrail requires positive lifetime/spacing and maxPoints in 2.."
+                        + VdfLimits.MAX_PARTICLE_TRAIL_POINTS);
             }
         }
     }
@@ -188,7 +189,11 @@ public final class EmitterSpec {
         }
 
         public Spec {
-            if (burst < 0 || capacity < 1 || !Double.isFinite(particleLifetime) || particleLifetime <= 0
+            if (burst < 0 || burst > VdfLimits.MAX_BURST_PER_PHASE) {
+                throw new VdfException("MODEL_EMIT", "emit.burst", "Burst must be in 0.." + VdfLimits.MAX_BURST_PER_PHASE);
+            }
+            if (capacity < 1 || capacity > VdfLimits.MAX_POOL_CAPACITY
+                    || !Double.isFinite(particleLifetime) || particleLifetime <= 0
                     || !Double.isFinite(drag) || drag < 0
                     || !Double.isFinite(radialSpeed) || !Double.isFinite(spinSpeed)
                     || !Double.isFinite(turbulence) || turbulence < 0.0

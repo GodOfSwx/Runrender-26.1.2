@@ -107,11 +107,6 @@ public final class EngineServerRuntime {
         if (server == null) return;
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {
             UUID id = player.getUUID();
-            var held = st.charges.held(id);
-            if (held != null && SkillCatalog.get(held.skillId()) == null) {
-                st.charges.forceClearHold(id);
-                VfxServerRuntime.stop(held.vfxInstanceId());
-            }
             String selected = st.selectedSkills.get(id);
             if (selected != null && SkillCatalog.get(selected) == null) st.selectedSkills.remove(id);
             SkillSpec selectedSpec = SkillCatalog.get(EngineHudSync.getSelectedSkillId(st, id));

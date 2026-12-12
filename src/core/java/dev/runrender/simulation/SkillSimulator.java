@@ -69,30 +69,21 @@ public final class SkillSimulator {
         this.space = space != null ? space : SpaceTransform.IDENTITY;
 
         int maxElements = 4;
-        int maxPhaseEmitterCap = 0;
-        int maxTrailPts = 2;
+        var pool = VdfLimits.particlePool(def.phases().values());
         int ribbonElementCount = 0;
         int maxRibbonPts = 8;
 
         for (SkillDefinition.PhaseSpec phase : def.phases().values()) {
             maxElements = Math.max(maxElements, phase.elements().size());
-            int phaseEmitterCap = 0;
             for (SkillDefinition.ElementSpec el : phase.elements()) {
-                if (el.emitter() != null) {
-                    phaseEmitterCap += el.emitter().capacity();
-                    if (el.emitter().trail() != null) {
-                        maxTrailPts = Math.max(maxTrailPts, el.emitter().trail().maxPoints());
-                    }
-                }
                 if (el.visual() instanceof VisualSpec.Ribbon r) {
                     ribbonElementCount++;
                     maxRibbonPts = Math.max(maxRibbonPts, r.maxPoints());
                 }
             }
-            maxPhaseEmitterCap = Math.max(maxPhaseEmitterCap, phaseEmitterCap);
         }
 
-        this.particles = new ParticleSimulator(Math.max(VdfLimits.MIN_POOL_CAPACITY, maxPhaseEmitterCap), maxTrailPts);
+        this.particles = new ParticleSimulator(pool.capacity(), pool.maxTrailPoints());
         this.ribbons = new RibbonSimulator(Math.max(8, ribbonElementCount * 2), maxRibbonPts);
 
         int cap = Math.max(8, maxElements);

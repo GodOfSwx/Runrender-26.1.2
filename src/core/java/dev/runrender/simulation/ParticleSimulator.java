@@ -60,6 +60,7 @@ public final class ParticleSimulator {
     public ParticleSimulator(int totalPoolCapacity, int maxTrailPointsPerParticle) {
         this.poolCapacity = Math.max(VdfLimits.MIN_POOL_CAPACITY, totalPoolCapacity);
         this.maxTrailPoints = Math.max(2, maxTrailPointsPerParticle);
+        int totalTrailSlots = VdfLimits.checkedTrailSlots(poolCapacity, maxTrailPoints);
 
         this.alive = new boolean[poolCapacity];
         this.epoch = new int[poolCapacity];
@@ -99,7 +100,6 @@ public final class ParticleSimulator {
         this.baseA = new float[poolCapacity];
         this.emitterScale = new float[poolCapacity];
 
-        int totalTrailSlots = poolCapacity * maxTrailPoints;
         this.trX = new double[totalTrailSlots];
         this.trY = new double[totalTrailSlots];
         this.trZ = new double[totalTrailSlots];

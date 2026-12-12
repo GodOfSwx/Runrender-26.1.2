@@ -425,10 +425,11 @@
         },
         "emit": {
           "type": "object",
+          "description": "Per phase: summed burst <= 4096 and summed particle capacity <= 4096. Across phases: max(32, largest phase capacity) x maximum particle trail points <= 65536. Aggregate limits are enforced by PackLint and the loader.",
           "additionalProperties": false,
           "required": ["particle"],
           "properties": {
-            "burst": { "type": "integer", "minimum": 0 },
+            "burst": { "type": "integer", "minimum": 0, "maximum": 4096 },
             "rate": { "$ref": "#/$defs/scalarExpr" },
             "motion": {
               "type": "object",
@@ -484,7 +485,7 @@
               "additionalProperties": false,
               "required": ["lifetime"],
               "properties": {
-                "capacity": { "type": "integer", "minimum": 1 },
+                "capacity": { "type": "integer", "minimum": 1, "maximum": 4096, "default": 64 },
                 "lifetime": { "type": "number", "exclusiveMinimum": 0 },
                 "tiles": { "type": "integer", "minimum": 1 },
                 "sizeJitter": { "type": "number", "minimum": 0 },
@@ -525,7 +526,7 @@
                   "properties": {
                     "lifetime": { "type": "number", "exclusiveMinimum": 0 },
                     "spacing": { "type": "number", "exclusiveMinimum": 0 },
-                    "maxPoints": { "type": "integer", "minimum": 2 },
+                    "maxPoints": { "type": "integer", "minimum": 2, "maximum": 256, "default": 20 },
                     "widthOverLife": { "$ref": "#/$defs/curve" },
                     "colorOverLife": { "$ref": "#/$defs/colorCurve" }
                   }

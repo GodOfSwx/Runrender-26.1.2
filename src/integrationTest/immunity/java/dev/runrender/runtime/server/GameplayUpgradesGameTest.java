@@ -7,6 +7,7 @@ import dev.runrender.engine.model.CastPhaseSpec;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.model.StatModifiersSpec;
 import dev.runrender.engine.model.StatusSpec;
+import dev.runrender.runtime.api.VfxAnchor;
 import dev.runrender.runtime.network.EnginePayloads;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
@@ -48,6 +49,7 @@ public final class GameplayUpgradesGameTest {
         register(event, "package_2b1_displacement_reactions", GameplayUpgradesGameTest::package2B1DisplacementReactions);
         register(event, "package_2b2_combat_flow", GameplayUpgradesGameTest::package2B2CombatFlow);
         register(event, "sustain_windup_lifecycle", GameplayUpgradesGameTest::sustainWindupLifecycle);
+        register(event, "charge_catalog_reload", GameplayUpgradesGameTest::chargeCatalogReload);
         register(event, "direct_cast_windup_ownership", GameplayUpgradesGameTest::directCastWindupOwnership);
         register(event, "active_only_cancel_keeps_toggle_pose", GameplayUpgradesGameTest::activeOnlyCancelKeepsTogglePose);
         register(event, "package_3a_expr_and_validator", GameplayUpgradesGameTest::package3AExprAndValidator);
@@ -134,6 +136,49 @@ public final class GameplayUpgradesGameTest {
             test.assertTrue(st.trace == null, "Clearing trace restores disabled state");
         } finally {
             if (st.trace != null && st.trace.owner.equals(player.getUUID())) st.clearTrace();
+        }
+        test.succeed();
+    }
+
+    private static void chargeCatalogReload(GameTestHelper test) {
+        var player = setupArena(test, "ChargeReload");
+        var level = test.getLevel();
+        var state = new EngineServerState(); // Never replace the shared catalog or cancel other GameTests' casts.
+        long now = level.getGameTime();
+        UUID caster = player.getUUID();
+        UUID compatible = UUID.randomUUID();
+        UUID removed = UUID.randomUUID();
+        String before = """
+                {"schema_version":2,"charge":{"min_ticks":2,"max_ticks":20},
+                 "stage":{"motion":{"mode":"STATIONARY"}},"vfx":{"asset":"runrender:prism_javelin"}}
+                """;
+        var old = SkillJsonReader.parseSkill(before, "runrender:zone_gt");
+        var missing = SkillJsonReader.parseSkill(before, "test:removed_charge");
+        var instant = SkillCatalog.get(old.id());
+        var charged = SkillCatalog.get("runrender:status_charge_test");
+        test.assertTrue(instant != null && !instant.charge().requiresHold(), "Replacement is instant");
+        test.assertTrue(charged != null && charged.charge().requiresHold(), "Other skill still charges");
+
+        long vfx = VfxServerRuntime.start(Identifier.parse(old.vfx().asset()), VfxAnchor.entityEyes(player));
+        try {
+            state.charges.press(caster, old.id(), old, vfx, now, 1);
+            state.charges.press(compatible, charged.id(), charged, -1L, now, 2);
+            state.charges.press(removed, missing.id(), missing, -1L, now, 3);
+            var kept = state.charges.held(compatible);
+            CastCoordinator.onCatalogReloaded(level.getServer(), state, now);
+            test.assertTrue(state.charges.held(caster) == null, "Same-ID change to instant clears the hold");
+            test.assertTrue(!VfxServerRuntime.extendMinimumSeconds(vfx, 1.0), "Old charge VFX was stopped");
+            test.assertTrue(state.charges.held(removed) == null, "Deleted skill clears its hold");
+            test.assertTrue(kept != null && kept == state.charges.held(compatible), "Compatible hold survives");
+
+            CastCoordinator.handleInput(state, player, new EnginePayloads.SkillInput(old.id(), EnginePayloads.InputAction.RELEASE, 1));
+            test.assertTrue(state.activeStages.isEmpty(), "Stale release does not cast the replacement");
+            CastCoordinator.handleInput(state, player, new EnginePayloads.SkillInput(old.id(), EnginePayloads.InputAction.PRESS, 4));
+            test.assertTrue(state.activeStages.stream().anyMatch(s -> caster.equals(s.casterUuid) && s.spec == instant),
+                    "Next press casts the replacement without reselecting it");
+        } finally {
+            VfxServerRuntime.stop(vfx);
+            for (var stage : state.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
         }
         test.succeed();
     }

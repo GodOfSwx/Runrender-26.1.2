@@ -19,6 +19,7 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
   - `ARC`: Tia điện 3D phân nhánh (`SPHERE`, `CYLINDER`, `CONE`, `AXIAL`, `RADIAL`, `surfaceFollow`, đổ nhiệt lõi trắng-xanh).
   - `DISTORTION`: Vòng sóng khúc xạ framebuffer (`DistortionPipeline`, tán sắc R/G/B).
   - `PARTICLE`: Hệ hạt 3D mesh/sprite hỗ trợ `vortex`, `bounce` (nảy địa hình & mặt block), `terrainTint`, `terrainTexture`, `trail`.
+    Giới hạn mô phỏng trên mỗi hiệu ứng (kiểm tra ngay khi nạp VDF và bằng PackLint): trong mỗi phase, tổng `burst` và tổng `particle.capacity` không vượt quá 4.096 cho từng loại. `capacity` mặc định là 64, nên 64 emitter mặc định vẫn vừa một pool. `burst` có thể lớn hơn `capacity`. Mỗi `particle.trail.maxPoints` nằm trong khoảng 2–256 (mặc định 20). Pool dùng chung lấy tổng capacity lớn nhất giữa các phase (tối thiểu 32) nhân số điểm vệt lớn nhất toàn VDF (tối thiểu 2), tối đa 65.536 ô. Đây là giới hạn bộ nhớ mô phỏng, không phải ngân sách vẽ mỗi khung hình.
     Trong `emit.motion`, `"shape": "RING_STRATIFIED"` chia lần phát `burst` theo góc, thêm lệch nhỏ theo seed. Giữ cách lấy bán kính và kiểu phát liên tục bằng `rate` của `RING`. Mỗi burst giữ đủ các góc trong giới hạn pool ở thời điểm phát; hạt phát sau vẫn có thể thay thế hạt cũ. Không đổi gameplay.
   - `PLANE`, `RADIAL`, `BEAM`, `BILLBOARD` (chỉ nên dùng cho chi tiết phụ trợ nhỏ).
 - **Ngân sách đồng bộ (`SyncedVfxBudget`):** Giới hạn số VFX đồng bộ từ server hoạt động đồng thời và số lượng tạo mới mỗi tick, ưu tiên theo khoảng cách và độ quan trọng.

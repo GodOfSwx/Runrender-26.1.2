@@ -105,6 +105,7 @@ public final class VdfJsonReader {
             require(entry.getValue().isJsonObject(), "phases." + pid, "Phase must be an object");
             phases.put(pid, parsePhase(pid, entry.getValue().getAsJsonObject(), sharedPaths, sharedMaterials, "phases." + pid));
         }
+        VdfLimits.particlePool(phases.values());
         String initialPhase = optStr(root, "initial_phase", firstPhase, "initial_phase");
         require(phases.containsKey(initialPhase), "initial_phase", "Unknown initial_phase: " + initialPhase);
 
@@ -733,9 +734,24 @@ public final class VdfJsonReader {
         };
     }
 
+    /** Reject oversized work before conversion; do not silently narrow a JSON number to int. */
+    private static int emitterInt(JsonObject o, String key, int fallback, int min, int max, String parentPath) {
+        JsonElement value = o.get(key);
+        if (value == null || value.isJsonNull()) return fallback;
+        String path = parentPath + "." + key;
+        require(value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber(), path, "Expected integer");
+        try {
+            int result = value.getAsBigDecimal().intValueExact();
+            if (result >= min && result <= max) return result;
+        } catch (ArithmeticException | NumberFormatException ignored) {
+            // Report the same field and supported range for fractions and out-of-range integers.
+        }
+        throw new VdfException("DEF_EMIT", path, "Expected integer in " + min + ".." + max);
+    }
+
     private static EmitterSpec.Spec parseEmitter(JsonObject o, String path) {
         onlyKeys(o, EMIT_KEYS, path);
-        int burst = optInt(o, "burst", 0, path + ".burst");
+        int burst = emitterInt(o, "burst", 0, 0, VdfLimits.MAX_BURST_PER_PHASE, path);
         ScalarExpr rate = o.has("rate") ? VdfExprParser.parseScalar(o.get("rate"), path + ".rate") : ScalarExpr.constant(0.0);
         JsonObject mo = optObj(o, "motion", path + ".motion");
         if (mo != null) onlyKeys(mo, MOTION_KEYS, path + ".motion");
@@ -806,7 +822,7 @@ public final class VdfJsonReader {
         JsonObject po = obj(o, "particle", path + ".particle");
         String pp = path + ".particle";
         onlyKeys(po, PARTICLE_KEYS, pp);
-        int cap = optInt(po, "capacity", 64, pp + ".capacity");
+        int cap = emitterInt(po, "capacity", 64, 1, VdfLimits.MAX_POOL_CAPACITY, pp);
         double pLife = num(po, "lifetime", pp + ".lifetime");
         int tiles = optInt(po, "tiles", 1, pp + ".tiles");
         sizeJitter = optNum(po, "sizeJitter", sizeJitter, pp + ".sizeJitter");
@@ -866,7 +882,7 @@ public final class VdfJsonReader {
             trail = new EmitterSpec.ParticleTrail(
                     optNum(to, "lifetime", 0.5, tp + ".lifetime"),
                     optNum(to, "spacing", 0.033, tp + ".spacing"),
-                    optInt(to, "maxPoints", 20, tp + ".maxPoints"),
+                    emitterInt(to, "maxPoints", 20, 2, VdfLimits.MAX_PARTICLE_TRAIL_POINTS, tp),
                     VdfExprParser.parseCurve(to.get("widthOverLife"), tp + ".widthOverLife"),
                     VdfExprParser.parseColorCurve(to.get("colorOverLife"), tp + ".colorOverLife"));
         }

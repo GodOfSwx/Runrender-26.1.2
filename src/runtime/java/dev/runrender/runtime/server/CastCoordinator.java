@@ -810,6 +810,15 @@ final class CastCoordinator {
         }
     }
 
+    // A skill may keep its ID but switch to a mode that no longer consumes charge RELEASE.
+    private static SkillSpec reconcileHeldCharge(EngineServerState st, ChargeSessionManager.HeldCharge hold) {
+        SkillSpec spec = SkillCatalog.get(hold.skillId());
+        if (spec != null && spec.charge().requiresHold()) return spec;
+        st.charges.forceClearHold(hold.caster());
+        VfxServerRuntime.stop(hold.vfxInstanceId());
+        return null;
+    }
+
     static void stepHeldCharges(MinecraftServer server, EngineServerState st) {
         for (ChargeSessionManager.HeldCharge hold : st.charges.allHeld()) {
             try {
@@ -819,12 +828,8 @@ final class CastCoordinator {
                     VfxServerRuntime.stop(hold.vfxInstanceId());
                     continue;
                 }
-                SkillSpec spec = SkillCatalog.get(hold.skillId());
-                if (spec == null) {
-                    st.charges.forceClearHold(hold.caster());
-                    VfxServerRuntime.stop(hold.vfxInstanceId());
-                    continue;
-                }
+                SkillSpec spec = reconcileHeldCharge(st, hold);
+                if (spec == null) continue;
                 int held = (int) Math.max(0L, player.level().getGameTime() - hold.pressTick());
                 if (spec.charge().autoReleaseAtMax() && held >= spec.charge().maxTicks()) {
                     var rel = st.charges.release(player.getUUID(), spec.id(), spec,
@@ -947,6 +952,8 @@ final class CastCoordinator {
     }
 
     static void onCatalogReloaded(MinecraftServer server, EngineServerState st, long now) {
+        // Reconcile every active hold before any HUD sync, not just players in the online list.
+        for (var hold : st.charges.allHeld()) reconcileHeldCharge(st, hold);
         st.bufferedPresses.clear();
         st.combos.clearMissingSkills(id -> SkillCatalog.get(id) != null);
         if (!st.sustains.activeTargetIds().isEmpty()) {
