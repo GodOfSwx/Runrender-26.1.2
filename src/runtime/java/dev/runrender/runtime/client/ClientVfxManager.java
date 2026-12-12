@@ -767,9 +767,13 @@ public final class ClientVfxManager {
                 ? EngineTelegraphRenderer.extract(game, state.cameraRenderState, fraction, FRAME_BUDGET) : null;
         state.setRenderData(TELEGRAPH, telegraph);
         VfxPerfMonitor.endTelegraphExtract(telegraphStart, telegraph);
+        long attachedStart = VfxPerfMonitor.beginSample();
+        long attachedHeapStart = VfxPerfMonitor.beginHeapSample();
         VfxGeometry attachedFx = event.getLevel() == game.level
                 ? ClientEntityAttachedVfx.extract(game.level, state.cameraRenderState, fraction, FRAME_BUDGET) : null;
         state.setRenderData(ATTACHED_FX, attachedFx);
+        VfxPerfMonitor.HeapStage.EXTRACT.finish(attachedHeapStart);
+        VfxPerfMonitor.endAuxiliaryExtract(attachedStart, attachedFx, false);
         boolean showMarker = markerEnabled && (game.screen instanceof VdfWorkbenchScreen || game.screen instanceof VdfParameterScreen)
                 && game.player != null && event.getLevel() == game.level;
         if (showMarker) {
@@ -817,9 +821,13 @@ public final class ClientVfxManager {
             }
             state.setRenderData(GEOMETRY, null);
         }
+        long terrainStart = VfxPerfMonitor.beginSample();
+        long terrainHeapStart = VfxPerfMonitor.beginHeapSample();
         VfxGeometry terrainFx = event.getLevel() == game.level
                 ? ClientTerrainEffects.extract(game.level, state.cameraRenderState, fraction, frameGeometries, FRAME_BUDGET) : null;
         state.setRenderData(TERRAIN_FX, terrainFx);
+        VfxPerfMonitor.HeapStage.EXTRACT.finish(terrainHeapStart);
+        VfxPerfMonitor.endAuxiliaryExtract(terrainStart, terrainFx, true);
         VfxPerfMonitor.endBudget(FRAME_BUDGET);
     }
 

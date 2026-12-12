@@ -25,6 +25,7 @@ final class VfxFrameBudget {
 
     int usedVertices() { return vertices; }
     boolean limited() { return limited; }
+    void noteLimited() { limited = true; }
     int simplifiedRadials() { return simplifiedRadials; }
 
     void planRadials(int count) {

@@ -24,16 +24,19 @@ import java.util.Locale;
 
 /**
  * Opt-in runtime profiler for VFX simulation, per-stage CPU times,
- * and per-frame grouped GPU pass timestamps ({@code gpu_mesh} + {@code distortion}), toggled via {@code /vdf perf}.
+ * and per-frame timestamps for the instrumented custom GPU passes, toggled via {@code /vdf perf}.
  */
 @EventBusSubscriber(modid = RunRenderMod.ID, value = Dist.CLIENT)
 public final class VfxPerfMonitor {
     static final int GPU_PASS_MESH = 0;
     static final int GPU_PASS_DISTORTION = 1;
+    static final int GPU_PASS_RAYMARCH = 2;
+    static final int GPU_PASS_SOFT_VOLUME = 3;
+    private static final int GPU_PASS_COUNT = 4;
 
     private static final Identifier HUD_LAYER_ID = Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vfx_perf_hud");
     private static final int WINDOW_SAMPLES = 120;
-    private static final int QUERY_RING_SIZE = 64;
+    private static final int QUERY_RING_SIZE = 128; // Preserve the same slack for four passes.
     private static final int FRAME_SLOT_COUNT = 64; // power of 2
     private static final int FRAME_SLOT_MASK = FRAME_SLOT_COUNT - 1;
     private static final long HUD_REFRESH_NS = 200_000_000L;
@@ -75,6 +78,7 @@ public final class VfxPerfMonitor {
     // Active frame CPU accumulators
     private static long frameExtractSubmitCpuNs;
     private static long framePassCpuNs;
+    private static long frameTerrainExtractNs, frameAttachedExtractNs;
     private static boolean frameHadVfx;
     private static int frameActiveEffects;
     private static int frameParticles;
@@ -98,7 +102,9 @@ public final class VfxPerfMonitor {
 
     private static double cpuEmaMs, cpuP95Ms;
     private static double extractSubmitCpuEmaMs, passCpuEmaMs;
-    private static double gpuMeshEmaMs, gpuDistEmaMs, gpuP95Ms;
+    private static double terrainExtractEmaMs, attachedExtractEmaMs;
+    private static final double[] GPU_PASS_EMA_MS = new double[GPU_PASS_COUNT];
+    private static double gpuP95Ms;
     private static double tickEmaMs, tickP95Ms;
     private static double targetQueryEmaMs;
     private static int lastTelegraphQuads;
@@ -120,8 +126,7 @@ public final class VfxPerfMonitor {
     private static final int[] FRAME_COMPLETED = new int[FRAME_SLOT_COUNT];
     private static final boolean[] FRAME_CLOSED = new boolean[FRAME_SLOT_COUNT];
     private static final boolean[] FRAME_DROPPED = new boolean[FRAME_SLOT_COUNT];
-    private static final long[] FRAME_MESH_NS = new long[FRAME_SLOT_COUNT];
-    private static final long[] FRAME_DIST_NS = new long[FRAME_SLOT_COUNT];
+    private static final long[][] FRAME_PASS_NS = new long[FRAME_SLOT_COUNT][GPU_PASS_COUNT];
     private static long currentGpuFrameSeq = 1L;
     private static long droppedGpuFrames;
 
@@ -129,6 +134,7 @@ public final class VfxPerfMonitor {
     private static long lastHudFormatNs;
     private static String line1 = "VFX Perf: chờ khung hình...";
     private static String line2 = "";
+    private static String line3 = "";
 
     private VfxPerfMonitor() {}
 
@@ -177,8 +183,9 @@ public final class VfxPerfMonitor {
         cpuP95Ms = 0.0;
         extractSubmitCpuEmaMs = 0.0;
         passCpuEmaMs = 0.0;
-        gpuMeshEmaMs = 0.0;
-        gpuDistEmaMs = 0.0;
+        terrainExtractEmaMs = 0.0;
+        attachedExtractEmaMs = 0.0;
+        Arrays.fill(GPU_PASS_EMA_MS, 0.0);
         gpuP95Ms = 0.0;
         tickEmaMs = 0.0;
         tickP95Ms = 0.0;
@@ -201,13 +208,13 @@ public final class VfxPerfMonitor {
         Arrays.fill(FRAME_COMPLETED, 0);
         Arrays.fill(FRAME_CLOSED, false);
         Arrays.fill(FRAME_DROPPED, false);
-        Arrays.fill(FRAME_MESH_NS, 0L);
-        Arrays.fill(FRAME_DIST_NS, 0L);
+        for (long[] passes : FRAME_PASS_NS) Arrays.fill(passes, 0L);
         droppedGpuFrames = 0L;
 
         lastHudFormatNs = 0L;
         line1 = "VFX Perf: đang đo...";
         line2 = "";
+        line3 = "";
     }
 
     @SubscribeEvent
@@ -240,6 +247,8 @@ public final class VfxPerfMonitor {
         lastBudgetVertices = frameBudgetVertices;
         lastSimplified = frameSimplified;
         lastLimited = frameLimited;
+        terrainExtractEmaMs = updateAuxExtractAverage(terrainExtractEmaMs, frameTerrainExtractNs);
+        attachedExtractEmaMs = updateAuxExtractAverage(attachedExtractEmaMs, frameAttachedExtractNs);
         recordCpuFrameSample(
                 frameHadVfx, frameExtractSubmitCpuNs, framePassCpuNs,
                 frameActiveEffects, frameParticles, frameGpuDraws, frameQuads, frameDistortions);
@@ -262,13 +271,13 @@ public final class VfxPerfMonitor {
         FRAME_COMPLETED[fSlot] = 0;
         FRAME_CLOSED[fSlot] = false;
         FRAME_DROPPED[fSlot] = false;
-        FRAME_MESH_NS[fSlot] = 0L;
-        FRAME_DIST_NS[fSlot] = 0L;
+        Arrays.fill(FRAME_PASS_NS[fSlot], 0L);
     }
 
     private static void clearCpuFrame() {
         frameExtractSubmitCpuNs = 0L;
         framePassCpuNs = 0L;
+        frameTerrainExtractNs = frameAttachedExtractNs = 0L;
         frameHadVfx = false;
         frameActiveEffects = 0;
         frameParticles = 0;
@@ -304,18 +313,34 @@ public final class VfxPerfMonitor {
         frameActiveEffects = effectCount;
         if (geometries != null) {
             for (int i = 0; i < geometries.size(); i++) {
-                VfxGeometry g = geometries.get(i);
-                if (g.hasGeometry()) {
-                    frameHadVfx = true;
-                }
-                frameParticles += g.particles;
-                frameGpuDraws += g.gpuMeshDrawCount();
-                frameDistortions += g.distortionDrawCount();
-                frameDroppedQuads += g.droppedQuads();
-                frameQuads += g.batchVertexCount() / 4 + g.softVolumeQuadCount()
-                        + g.raymarchVolumeCount() * VfxFrameBudget.RAYMARCH_QUADS + g.distortionQuads;
+                countGeometry(geometries.get(i));
             }
         }
+    }
+
+    static void endAuxiliaryExtract(long startNs, VfxGeometry geometry, boolean terrain) {
+        if (startNs == 0L || !enabled) return;
+        long elapsed = System.nanoTime() - startNs;
+        frameExtractSubmitCpuNs += elapsed;
+        if (terrain) frameTerrainExtractNs += elapsed;
+        else frameAttachedExtractNs += elapsed;
+        if (geometry != null) countGeometry(geometry);
+    }
+
+    private static double updateAuxExtractAverage(double previous, long elapsedNs) {
+        if (!frameHadVfx) return previous * 0.85;
+        double ms = elapsedNs / 1_000_000.0;
+        return cpuCount == 0 ? ms : previous * 0.88 + ms * 0.12;
+    }
+
+    private static void countGeometry(VfxGeometry geometry) {
+        frameHadVfx |= geometry.hasGeometry() || geometry.droppedQuads() != 0;
+        frameParticles += geometry.particles;
+        frameGpuDraws += geometry.gpuMeshDrawCount();
+        frameDistortions += geometry.distortionDrawCount();
+        frameDroppedQuads += geometry.droppedQuads();
+        frameQuads += geometry.batchVertexCount() / 4 + geometry.softVolumeQuadCount()
+                + geometry.raymarchVolumeCount() * VfxFrameBudget.RAYMARCH_QUADS + geometry.distortionQuads;
     }
 
     static void endBudget(VfxFrameBudget budget) {
@@ -453,11 +478,7 @@ public final class VfxPerfMonitor {
         if (epoch != resetEpoch) return;
         int fSlot = (int) (seq & FRAME_SLOT_MASK);
         if (FRAME_SEQ[fSlot] != seq || FRAME_EPOCH[fSlot] != epoch || FRAME_DROPPED[fSlot]) return;
-        if (kind == GPU_PASS_DISTORTION) {
-            FRAME_DIST_NS[fSlot] += elapsedNs;
-        } else {
-            FRAME_MESH_NS[fSlot] += elapsedNs;
-        }
+        FRAME_PASS_NS[fSlot][kind] += elapsedNs;
         FRAME_COMPLETED[fSlot]++;
         tryFlushCompletedFrame(fSlot, epoch);
     }
@@ -466,12 +487,13 @@ public final class VfxPerfMonitor {
         if (epoch != resetEpoch || !FRAME_CLOSED[fSlot] || FRAME_DROPPED[fSlot]) return;
         int submitted = FRAME_SUBMITTED[fSlot];
         if (submitted > 0 && FRAME_COMPLETED[fSlot] >= submitted) {
-            recordGpuFrameSample(FRAME_MESH_NS[fSlot], FRAME_DIST_NS[fSlot]);
+            long[] passes = FRAME_PASS_NS[fSlot];
+            recordGpuFrameSample(passes[GPU_PASS_MESH], passes[GPU_PASS_DISTORTION],
+                    passes[GPU_PASS_RAYMARCH], passes[GPU_PASS_SOFT_VOLUME]);
             FRAME_CLOSED[fSlot] = false;
             FRAME_SUBMITTED[fSlot] = 0;
             FRAME_COMPLETED[fSlot] = 0;
-            FRAME_MESH_NS[fSlot] = 0L;
-            FRAME_DIST_NS[fSlot] = 0L;
+            Arrays.fill(passes, 0L);
         }
     }
 
@@ -500,8 +522,7 @@ public final class VfxPerfMonitor {
             cpuEmaMs *= 0.85;
             extractSubmitCpuEmaMs *= 0.85;
             passCpuEmaMs *= 0.85;
-            gpuMeshEmaMs *= 0.85;
-            gpuDistEmaMs *= 0.85;
+            for (int i = 0; i < GPU_PASS_COUNT; i++) GPU_PASS_EMA_MS[i] *= 0.85;
             return;
         }
         long totalCpuNs = extractSubmitNs + passCpuNs;
@@ -517,15 +538,20 @@ public final class VfxPerfMonitor {
         if (cpuCount < WINDOW_SAMPLES) cpuCount++;
     }
 
-    static void recordGpuFrameSample(long meshNs, long distNs) {
-        double meshMs = meshNs / 1_000_000.0;
-        double distMs = distNs / 1_000_000.0;
-        gpuMeshEmaMs = gpuCount == 0 ? meshMs : gpuMeshEmaMs * 0.88 + meshMs * 0.12;
-        gpuDistEmaMs = gpuCount == 0 ? distMs : gpuDistEmaMs * 0.88 + distMs * 0.12;
+    static void recordGpuFrameSample(long meshNs, long distNs, long raymarchNs, long softNs) {
+        updateGpuPassAverage(GPU_PASS_MESH, meshNs);
+        updateGpuPassAverage(GPU_PASS_DISTORTION, distNs);
+        updateGpuPassAverage(GPU_PASS_RAYMARCH, raymarchNs);
+        updateGpuPassAverage(GPU_PASS_SOFT_VOLUME, softNs);
 
-        GPU_HISTORY[gpuCursor] = meshNs + distNs;
+        GPU_HISTORY[gpuCursor] = meshNs + distNs + raymarchNs + softNs;
         gpuCursor = (gpuCursor + 1) % WINDOW_SAMPLES;
         if (gpuCount < WINDOW_SAMPLES) gpuCount++;
+    }
+
+    private static void updateGpuPassAverage(int kind, long elapsedNs) {
+        double ms = elapsedNs / 1_000_000.0;
+        GPU_PASS_EMA_MS[kind] = gpuCount == 0 ? ms : GPU_PASS_EMA_MS[kind] * 0.88 + ms * 0.12;
     }
 
     static void recordTickSample(long tickNs) {
@@ -552,17 +578,17 @@ public final class VfxPerfMonitor {
                 gameFps, frameDeltaEmaMs, VfxPlayback.MIN_VFX_FPS, framesPerTick,
                 VfxPlayback.MIN_VFX_FPS, tickEmaMs, tickP95Ms, targetQueryEmaMs,
                 HeapStage.TICK.meanBytes(), HeapStage.EXTRACT.meanBytes(), HeapStage.SUBMIT.meanBytes(), HeapStage.DRAW.meanBytes());
-        line2 = lastDroppedQuads > 0
-                ? String.format(Locale.ROOT,
-                        "CPU %.2fms (p95 %.2f) [Ext %.2f · Pass %.2f] · GPU* %.2fms (Mesh %.2f · Dist %.2f · p95 %.2f · bỏ %d) | E%d P%d G%d Q%d D%d T%d · Cắt %dQ",
-                        cpuEmaMs, cpuP95Ms, extractSubmitCpuEmaMs, passCpuEmaMs,
-                        gpuMeshEmaMs + gpuDistEmaMs, gpuMeshEmaMs, gpuDistEmaMs, gpuP95Ms, droppedGpuFrames,
-                        lastEffects, lastParticles, lastGpuDraws, lastQuads, lastDistortions, lastTelegraphQuads, lastDroppedQuads)
-                : String.format(Locale.ROOT,
-                        "CPU %.2fms (p95 %.2f) [Ext %.2f · Pass %.2f] · GPU* %.2fms (Mesh %.2f · Dist %.2f · p95 %.2f · bỏ %d) | E%d P%d G%d Q%d D%d T%d",
-                        cpuEmaMs, cpuP95Ms, extractSubmitCpuEmaMs, passCpuEmaMs,
-                        gpuMeshEmaMs + gpuDistEmaMs, gpuMeshEmaMs, gpuDistEmaMs, gpuP95Ms, droppedGpuFrames,
-                        lastEffects, lastParticles, lastGpuDraws, lastQuads, lastDistortions, lastTelegraphQuads);
+        double measuredGpuMs = 0.0;
+        for (double ms : GPU_PASS_EMA_MS) measuredGpuMs += ms;
+        line2 = String.format(Locale.ROOT,
+                "CPU %.2fms (p95 %.2f) [Ext %.2f · Pass %.2f] · GPU đo* %.2fms (Mesh %.2f · Dist %.2f · p95 %.2f · bỏ %d) | E%d P%d G%d Q%d D%d T%d",
+                cpuEmaMs, cpuP95Ms, extractSubmitCpuEmaMs, passCpuEmaMs,
+                measuredGpuMs, GPU_PASS_EMA_MS[GPU_PASS_MESH], GPU_PASS_EMA_MS[GPU_PASS_DISTORTION], gpuP95Ms, droppedGpuFrames,
+                lastEffects, lastParticles, lastGpuDraws, lastQuads, lastDistortions, lastTelegraphQuads);
+        if (lastDroppedQuads > 0) line2 += " · Cắt " + lastDroppedQuads + "Q";
+        line3 = String.format(Locale.ROOT,
+                "CPU extract: Địa hình %.2fms · Gắn thực thể %.2fms | GPU đo*: Raymarch %.2fms · Soft %.2fms (chỉ các pass đã đo)",
+                terrainExtractEmaMs, attachedExtractEmaMs, GPU_PASS_EMA_MS[GPU_PASS_RAYMARCH], GPU_PASS_EMA_MS[GPU_PASS_SOFT_VOLUME]);
         if (lastLimited) line2 += " · Giới hạn VFX (" + lastBudgetVertices + "V)";
         if (lastSimplified > 0) line2 += " · LOD " + lastSimplified;
     }
@@ -583,12 +609,17 @@ public final class VfxPerfMonitor {
         return line2;
     }
 
+    static String hudLine3() {
+        return line3;
+    }
+
     static void drawHudCentered(GuiGraphicsExtractor g, Font font, int screenW, int y, int maxRightEdge, int fallbackY) {
         if (!enabled) return;
         String l1 = line1;
         String l2 = line2;
+        String l3 = line3;
         int w1 = font.width(l1);
-        int w2 = l2.isEmpty() ? 0 : font.width(l2);
+        int w2 = Math.max(font.width(l2), font.width(l3));
         int boxW = Math.max(w1, w2) + 12;
         int x = Math.max(8, (screenW - boxW) / 2);
         int drawY = y;
@@ -596,25 +627,29 @@ public final class VfxPerfMonitor {
             x = 8;
             drawY = fallbackY;
         }
-        drawHudAt(g, font, x, drawY, boxW, l1, l2);
+        drawHudAt(g, font, x, drawY, boxW, l1, l2, l3);
     }
 
     static void drawHud(GuiGraphicsExtractor g, Font font, int x, int y) {
         if (!enabled) return;
         String l1 = line1;
         String l2 = line2;
+        String l3 = line3;
         int w1 = font.width(l1);
-        int w2 = l2.isEmpty() ? 0 : font.width(l2);
-        drawHudAt(g, font, x, y, Math.max(w1, w2) + 12, l1, l2);
+        int w2 = Math.max(font.width(l2), font.width(l3));
+        drawHudAt(g, font, x, y, Math.max(w1, w2) + 12, l1, l2, l3);
     }
 
-    private static void drawHudAt(GuiGraphicsExtractor g, Font font, int x, int y, int boxW, String l1, String l2) {
-        int boxH = l2.isEmpty() ? 18 : 29;
+    private static void drawHudAt(GuiGraphicsExtractor g, Font font, int x, int y, int boxW, String l1, String l2, String l3) {
+        int boxH = l2.isEmpty() ? 18 : l3.isEmpty() ? 29 : 40;
         g.fill(x, y, x + boxW, y + boxH, 0xCC0D1420);
         g.fill(x, y, x + boxW, y + 1, 0xFF4BE8FF);
         g.text(font, l1, x + 6, y + 5, 0xFFE6F7FF);
         if (!l2.isEmpty()) {
             g.text(font, l2, x + 6, y + 16, 0xFFA4C6E6);
+        }
+        if (!l3.isEmpty()) {
+            g.text(font, l3, x + 6, y + 27, 0xFFA4C6E6);
         }
     }
 }

@@ -214,7 +214,7 @@ final class ArcGeometryTest {
             assertTrue(playback.tick(null));
         }
         assertEquals("flight", playback.currentPhase());
-        VfxGeometry flightGeom = playback.extract(cameraAt(new Vec3(-4.0, 0.8, 5.0)), 1.0F);
+        VfxGeometry flightGeom = playback.extract(cameraAt(new Vec3(-4.0, 0.8, 5.0)), 1.0F, false, null, () -> true);
         assertTrue(flightGeom.arcQuads > 0, "Expected wake arcs, got " + flightGeom.arcQuads);
         assertTrue(flightGeom.distortionQuads >= 72 && flightGeom.distortionDrawCount() == 1,
                 "Expected perpendicular element-facing distortion shockwave, got quads=" + flightGeom.distortionQuads);
@@ -226,7 +226,7 @@ final class ArcGeometryTest {
             assertTrue(playback.tick(null));
         }
         assertEquals("impact", playback.currentPhase());
-        VfxGeometry impactGeom = playback.extract(cameraAt(new Vec3(-4.0, 0.8, 5.0)), 1.0F);
+        VfxGeometry impactGeom = playback.extract(cameraAt(new Vec3(-4.0, 0.8, 5.0)), 1.0F, false, null, () -> true);
         assertTrue(impactGeom.distortionQuads >= 80, "Expected horizontal impact distortion shockwave");
         assertTrue(impactGeom.volumeQuads > 0, "Expected impact afterglow volume");
         assertTrue(impactGeom.particleTrailQuads > 0, "Expected impact spark trails");

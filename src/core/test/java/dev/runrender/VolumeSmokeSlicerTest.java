@@ -112,6 +112,28 @@ final class VolumeSmokeSlicerTest {
     }
 
     @Test
+    void overflowSlicesOnlyTheUnrenderedSuffixAtLowerDetail() {
+        var smoke = new VisualSpec.VolumeSmoke(VisualSpec.VolumeSmoke.Shape.SPHERE,
+                1.0, 2.0, 1.5, 0.9, 0.5, 0.2, 12, 9, Vec3.ZERO, 0.3, Curve.ONE, Curve.ONE, Vec3.ONE, Vec3.ONE);
+        double[] identity = new double[9];
+        Orientation.setIdentity(identity, 0);
+        var both = new VolumeBuffer(2);
+        both.add(0, 1, smoke, 0, 0, 3, 1, 1, 1, identity, 0, 0.5, 0.4);
+        both.add(1, 1, smoke, 0, 0, 12, 1, 1, 1, identity, 0, 0.5, 0.4);
+        var suffix = new VolumeBuffer(1);
+        suffix.add(1, 1, smoke, 0, 0, 12, 1, 1, 1, identity, 0, 0.5, 0.4);
+        var slicer = new VolumeSlicer();
+        var out = new VolumeSlicer.QuadOutput(128);
+        slicer.sliceInto(suffix, 0, 0, 0, out);
+        int fullQuads = out.quadCount();
+        slicer.sliceOverflow(both, 1, 0, 0, 0, out, 128);
+        assertTrue(out.quadCount() > 0 && out.quadCount() < fullQuads);
+        for (int v = 0; v < out.quadCount() * 4; v++) assertTrue(out.vz(v) > 10);
+        slicer.sliceOverflow(both, 2, 0, 0, 0, out, 128);
+        assertEquals(0, out.quadCount());
+    }
+
+    @Test
     void sculpturalVolumeShapesTorusGalaxyAndShockShellEmitValidHollowAndSpiralQuads() {
         VisualSpec.VolumeSmoke torus = new VisualSpec.VolumeSmoke(
                 VisualSpec.VolumeSmoke.Shape.TORUS, 3.0, 2.0, 1.5, 1.8, 0.9, 1.5,

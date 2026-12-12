@@ -220,29 +220,34 @@ final class SoftVolumePipeline {
         if (writtenQuads == 0) return;
 
         cpuVertices.limit(writtenQuads * 4 * STRIDE).position(0);
-        var encoder = device.createCommandEncoder();
-        encoder.copyTextureToTexture(srcDepth, depthSnapshot, 0, 0, 0, 0, 0, w, h);
-        encoder.writeToBuffer(vertices.slice(0, (long) writtenQuads * 4 * STRIDE), cpuVertices);
+        int gpuToken = VfxPerfMonitor.beginGpuPass(VfxPerfMonitor.GPU_PASS_SOFT_VOLUME);
+        try {
+            var encoder = device.createCommandEncoder();
+            encoder.copyTextureToTexture(srcDepth, depthSnapshot, 0, 0, 0, 0, 0, w, h);
+            encoder.writeToBuffer(vertices.slice(0, (long) writtenQuads * 4 * STRIDE), cpuVertices);
 
-        GpuBufferSlice transformSlice = RenderSystem.getDynamicUniforms()
-                .writeTransform(cameraModelView, SCRATCH_ONE, SCRATCH_ZERO, SCRATCH_IDENTITY);
-        GpuSampler depthSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+            GpuBufferSlice transformSlice = RenderSystem.getDynamicUniforms()
+                    .writeTransform(cameraModelView, SCRATCH_ONE, SCRATCH_ZERO, SCRATCH_IDENTITY);
+            GpuSampler depthSampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
 
-        try (RenderPass pass = encoder.createRenderPass(
-                () -> "RunRender Soft Volume Smoke",
-                colorTarget, OptionalInt.empty(),
-                depthTarget, OptionalDouble.empty())) {
-            ScissorState scissorState = RenderSystem.getScissorStateForRenderTypeDraws();
-            if (scissorState.enabled()) {
-                pass.enableScissor(scissorState.x(), scissorState.y(), scissorState.width(), scissorState.height());
+            try (RenderPass pass = encoder.createRenderPass(
+                    () -> "RunRender Soft Volume Smoke",
+                    colorTarget, OptionalInt.empty(),
+                    depthTarget, OptionalDouble.empty())) {
+                ScissorState scissorState = RenderSystem.getScissorStateForRenderTypeDraws();
+                if (scissorState.enabled()) {
+                    pass.enableScissor(scissorState.x(), scissorState.y(), scissorState.width(), scissorState.height());
+                }
+                RenderSystem.bindDefaultUniforms(pass);
+                pass.setPipeline(PIPELINE);
+                pass.setUniform("DynamicTransforms", transformSlice);
+                pass.bindTexture("Sampler0", depthSnapshotView, depthSampler);
+                pass.setVertexBuffer(0, vertices);
+                pass.setIndexBuffer(indexBuffer, VertexFormat.IndexType.SHORT);
+                pass.drawIndexed(0, 0, writtenQuads * 6, 1);
             }
-            RenderSystem.bindDefaultUniforms(pass);
-            pass.setPipeline(PIPELINE);
-            pass.setUniform("DynamicTransforms", transformSlice);
-            pass.bindTexture("Sampler0", depthSnapshotView, depthSampler);
-            pass.setVertexBuffer(0, vertices);
-            pass.setIndexBuffer(indexBuffer, VertexFormat.IndexType.SHORT);
-            pass.drawIndexed(0, 0, writtenQuads * 6, 1);
+        } finally {
+            VfxPerfMonitor.endGpuPass(gpuToken);
         }
     }
 
