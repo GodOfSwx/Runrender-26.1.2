@@ -167,6 +167,14 @@ final class CastCoordinator {
             return PressOutcome.HARD_REJECTED;
         }
 
+        var windup = st.pendingWindups.get(id);
+        if (spec.sustain().isToggle() && windup != null && windup.cancelable()
+                && windup.sustainSessionId() > 0 && windup.spec().id().equals(spec.id())
+                && st.sustains.isSustaining(id, spec.id())) {
+            st.bufferedPresses.remove(id);
+            stopSustain(st, player, spec, SustainTracker.StopReason.MANUAL_TOGGLE_OFF, now);
+            return PressOutcome.EXECUTED;
+        }
         var lock = st.controlLocks.get(id);
         if (lock != null && !lock.isExpired(now) && (lock.lockMask() & CastPhaseSpec.LOCK_CAST_BIT) != 0) {
             long rem = lock.expiresTick() - now;
@@ -175,7 +183,6 @@ final class CastCoordinator {
             }
             return PressOutcome.WAITING_TEMPORAL;
         }
-        var windup = st.pendingWindups.get(id);
         if (windup != null && now < windup.releaseTick()) {
             long rem = windup.releaseTick() - now;
             if (allowBuffer && rem <= bufferWindowTicks()) {
@@ -354,8 +361,8 @@ final class CastCoordinator {
             stopSustain(st, player, SkillCatalog.get(existing.skillId()), SustainTracker.StopReason.REPLACED, now);
         }
         long sessionId = st.nextSustainSessionId++;
-        st.sustains.start(id, spec, now, sessionId);
         if (direct || spec.castPhase().windupTicks() <= 0) {
+            st.sustains.start(id, spec, now, sessionId);
             if (!StageRunner.launchStage(st, player, spec, 0, 1.0, -1L, sessionId, true, 0, now)) {
                 st.sustains.stop(id, SustainTracker.StopReason.CANCEL);
                 st.energy.refund(id, cost, now);
@@ -363,13 +370,18 @@ final class CastCoordinator {
                 return false;
             }
             applyControlLock(st, player, spec.castPhase(), now);
+            if (ownsActiveSustain(st, id, sessionId)) {
+                SkillPoseSync.sendActive(st, player, spec, sessionId);
+            }
             EngineHudSync.syncHud(st, player, "");
             return true;
         }
+        st.sustains.prepare(id, spec, sessionId);
         applyControlLock(st, player, spec.castPhase(), now);
         st.pendingWindups.put(id, new EngineServerState.PendingWindup(
                 player.level(), id, spec, 0, 1.0, cost, false, 0,
                 sessionId, spec.castPhase().cancelable(), now + spec.castPhase().windupTicks()));
+        SkillPoseSync.sendWindup(st, player, spec, sessionId);
         EngineHudSync.syncHud(st, player, "");
         return true;
     }
@@ -393,7 +405,7 @@ final class CastCoordinator {
             st.pendingWindups.put(player.getUUID(), new EngineServerState.PendingWindup(
                     player.level(), player.getUUID(), spec, stageIndex, chargeRatio, energySpent,
                     isComboStep, comboStepIndex, sustainSessionId, phase.cancelable(), now + phase.windupTicks()));
-            SkillPoseSync.sendWindup(player, spec);
+            SkillPoseSync.sendWindup(st, player, spec, sustainSessionId);
             EngineHudSync.syncHud(st, player, "");
             return true;
         }
@@ -417,14 +429,16 @@ final class CastCoordinator {
         if (!StageRunner.launchStage(st, player, spec, stageIndex, chargeRatio, vfxId, sustainSessionId, true, comboStepIndex, now)) {
             if (vfxId > 0L) VfxServerRuntime.stop(vfxId);
             st.energy.refund(player.getUUID(), energySpent, now);
-            if (sustainSessionId > 0L) {
+            if (sustainSessionId > 0L && ownsActiveSustain(st, player.getUUID(), sustainSessionId)) {
                 st.sustains.stop(player.getUUID(), SustainTracker.StopReason.CANCEL);
             }
             clearControlLock(st, player);
             EngineHudSync.syncHud(st, player, "");
             return false;
         }
-        SkillPoseSync.sendActive(player, spec);
+        if (sustainSessionId == 0L || ownsActiveSustain(st, player.getUUID(), sustainSessionId)) {
+            SkillPoseSync.sendActive(st, player, spec, sustainSessionId);
+        }
         if (isComboStep) {
             boolean completed = st.combos.recordStepCast(player.getUUID(), spec, comboStepIndex, now);
             if (completed) {
@@ -445,12 +459,6 @@ final class CastCoordinator {
         long now = level.getGameTime();
         if (spec.sustain().isChannel()) {
             st.bufferedPresses.remove(id);
-            var windup = st.pendingWindups.get(id);
-            if (windup != null && windup.spec().id().equals(spec.id()) && windup.sustainSessionId() > 0L) {
-                st.pendingWindups.remove(id);
-                st.energy.refund(id, windup.energySpent(), now);
-                clearControlLock(st, player);
-            }
             if (st.sustains.isSustaining(id, spec.id())) {
                 stopSustain(st, player, spec, SustainTracker.StopReason.RELEASE, now);
             } else {
@@ -495,13 +503,7 @@ final class CastCoordinator {
         }
         var windup = st.pendingWindups.get(id);
         if (windup != null && windup.cancelable()) {
-            st.pendingWindups.remove(id);
-            SkillPoseSync.sendCancel(player, windup.spec());
-            st.energy.refund(id, windup.energySpent(), now);
-            clearControlLock(st, player);
-            if (windup.sustainSessionId() > 0L) {
-                st.sustains.stop(id, SustainTracker.StopReason.CANCEL);
-            }
+            cancelPendingWindup(st, windup, player, SustainTracker.StopReason.CANCEL, now);
             changed = true;
         }
         if (st.sustains.isChanneling(id)) {
@@ -556,7 +558,7 @@ final class CastCoordinator {
             EngineHudSync.syncHud(st, player, "");
             return;
         }
-        SkillPoseSync.sendActive(player, spec);
+        SkillPoseSync.sendActive(st, player, spec, 0L);
         st.skillCharges.tryConsumeCharge(player.getUUID(), spec.id(), spec.maxCharges(), cdTicks, now);
         EngineHudSync.syncHud(st, player, "");
     }
@@ -654,24 +656,38 @@ final class CastCoordinator {
         }
         for (int i = 0; i < st.windupReadyScratch.size(); i++) {
             var w = st.windupReadyScratch.get(i);
-            st.pendingWindups.remove(w.casterUuid());
+            if (st.pendingWindups.get(w.casterUuid()) != w) continue;
             ServerPlayer player = resolvePlayer(server, st, w.casterUuid());
+            if (w.sustainSessionId() > 0L) {
+                var sustain = st.sustains.active(w.casterUuid());
+                if (sustain == null || sustain.sessionId() != w.sustainSessionId() || !sustain.isPreparing()) {
+                    // A queued windup can never launch on behalf of a replaced or stopped session.
+                    discardWindup(st, w, player, now);
+                    continue;
+                }
+            }
             if (player == null || player.level() != w.level() || !EngineHudSync.canCast(player)) {
                 if (w.sustainSessionId() > 0L) {
-                    st.sustains.stop(w.casterUuid(), SustainTracker.StopReason.DISCONNECTED);
+                    stopSustain(st, w.casterUuid(), player, w.spec(), SustainTracker.StopReason.DISCONNECTED, now);
+                } else {
+                    st.pendingWindups.remove(w.casterUuid());
                 }
                 continue;
             }
             if (st.status.isStunned(w.casterUuid(), now) || st.status.isSilenced(w.casterUuid(), now)) {
-                SkillPoseSync.sendCancel(player, w.spec());
-                st.energy.refund(w.casterUuid(), w.energySpent(), now);
                 if (w.sustainSessionId() > 0L) {
-                    st.sustains.stop(w.casterUuid(), SustainTracker.StopReason.INTERRUPTED);
+                    stopSustain(st, w.casterUuid(), player, w.spec(), SustainTracker.StopReason.INTERRUPTED, now);
+                } else {
+                    discardWindup(st, w, player, now);
+                    EngineHudSync.syncHud(st, player, "");
                 }
-                clearControlLock(st, player);
-                EngineHudSync.syncHud(st, player, "");
                 continue;
             }
+            if (w.sustainSessionId() > 0L && !st.sustains.activate(w.casterUuid(), w.sustainSessionId(), now)) {
+                discardWindup(st, w, player, now);
+                continue;
+            }
+            st.pendingWindups.remove(w.casterUuid());
             // Restore tracing only for the exact windup created by the traced command.
             CastTrace trace = st.tracedWindup == w ? st.trace : null;
             if (trace != null) {
@@ -686,7 +702,7 @@ final class CastCoordinator {
                 if (trace != null) trace.dispatching = false;
             }
             if (!dispatched) {
-                SkillPoseSync.sendCancel(player, w.spec());
+                SkillPoseSync.sendCancel(st, player, w.spec(), w.sustainSessionId());
             }
         }
     }
@@ -706,13 +722,8 @@ final class CastCoordinator {
         st.sustains.stepTick(now, st.energy, st.status, st.sustainStoppedScratch, st.sustainRepeatsScratch);
         for (int i = 0; i < st.sustainStoppedScratch.size(); i++) {
             var stop = st.sustainStoppedScratch.get(i);
-            StageRunner.stopSustainedStages(st, stop.casterUuid(), stop.sessionId());
             ServerPlayer player = resolvePlayer(server, st, stop.casterUuid());
-            SkillSpec spec = SkillCatalog.get(stop.skillId());
-            if (spec != null) {
-                int cdTicks = EngineExprSupport.evalCooldownTicks(st, spec, player, 0, now);
-                st.skillCharges.tryConsumeCharge(stop.casterUuid(), spec.id(), spec.maxCharges(), cdTicks, now);
-            }
+            settleSustainStop(st, stop, player, SkillCatalog.get(stop.skillId()), now);
             if (player != null) {
                 String fb = switch (stop.reason()) {
                     case NO_ENERGY -> "skill.runrender.feedback.no_energy";
@@ -728,6 +739,7 @@ final class CastCoordinator {
         }
         for (int i = 0; i < st.sustainRepeatsScratch.size(); i++) {
             var rep = st.sustainRepeatsScratch.get(i);
+            if (!ownsActiveSustain(st, rep.casterUuid(), rep.sessionId())) continue;
             ServerPlayer player = resolvePlayer(server, st, rep.casterUuid());
             SkillSpec spec = SkillCatalog.get(rep.skillId());
             if (player == null || spec == null || !EngineHudSync.canCast(player)) {
@@ -816,15 +828,54 @@ final class CastCoordinator {
     ) {
         var stop = st.sustains.stop(playerUuid, reason);
         if (stop == null) return;
-        StageRunner.stopSustainedStages(st, playerUuid, stop.sessionId());
-        SkillSpec resolved = spec != null ? spec : SkillCatalog.get(stop.skillId());
-        if (resolved != null) {
-            ServerPlayer p = player != null ? player : resolvePlayer(null, st, playerUuid);
-            int cdTicks = EngineExprSupport.evalCooldownTicks(st, resolved, p, 0, now);
-            st.skillCharges.tryConsumeCharge(playerUuid, resolved.id(), resolved.maxCharges(), cdTicks, now);
+        SkillSpec resolved = spec != null && spec.id().equals(stop.skillId()) ? spec : SkillCatalog.get(stop.skillId());
+        ServerPlayer livePlayer = player != null ? player : resolvePlayer(null, st, playerUuid);
+        settleSustainStop(st, stop, livePlayer, resolved, now);
+        if (player != null) EngineHudSync.syncHud(st, player, "");
+    }
+
+    private static boolean ownsActiveSustain(EngineServerState st, UUID id, long sessionId) {
+        var sustain = st.sustains.active(id);
+        return sustain != null && sustain.sessionId() == sessionId && !sustain.isPreparing();
+    }
+
+    private static void discardWindup(EngineServerState st, EngineServerState.PendingWindup windup,
+                                      ServerPlayer player, long now) {
+        UUID id = windup.casterUuid();
+        if (!st.pendingWindups.remove(id, windup)) return;
+        st.energy.refund(id, windup.energySpent(), now);
+        SkillPoseSync.sendCancel(st, player, windup.spec(), windup.sustainSessionId());
+        if (player != null) clearControlLock(st, player);
+        else st.controlLocks.remove(id);
+    }
+
+    private static void settleSustainStop(EngineServerState st, SustainTracker.StopEvent stop,
+                                          ServerPlayer player, SkillSpec spec, long now) {
+        UUID id = stop.casterUuid();
+        var pending = st.pendingWindups.get(id);
+        boolean interrupted = stop.reason() == SustainTracker.StopReason.INTERRUPTED
+                || stop.reason() == SustainTracker.StopReason.CANCEL;
+        SkillPoseSync.stopSustain(st, id, player, stop.sessionId(), interrupted);
+        if (pending != null && pending.sustainSessionId() == stop.sessionId()) {
+            discardWindup(st, pending, player, now);
         }
-        if (player != null) {
-            EngineHudSync.syncHud(st, player, "");
+        if (!stop.wasPreparing()) {
+            StageRunner.stopSustainedStages(st, id, stop.sessionId());
+            if (spec != null) {
+                int cdTicks = EngineExprSupport.evalCooldownTicks(st, spec, player, 0, now);
+                st.skillCharges.tryConsumeCharge(id, spec.id(), spec.maxCharges(), cdTicks, now);
+            }
+        }
+    }
+
+    private static void cancelPendingWindup(EngineServerState st, EngineServerState.PendingWindup windup,
+                                            ServerPlayer player, SustainTracker.StopReason reason, long now) {
+        var sustain = st.sustains.active(windup.casterUuid());
+        if (windup.sustainSessionId() > 0L && sustain != null && sustain.sessionId() == windup.sustainSessionId()) {
+            var stop = st.sustains.stop(windup.casterUuid(), reason);
+            settleSustainStop(st, stop, player, windup.spec(), now);
+        } else {
+            discardWindup(st, windup, player, now);
         }
     }
 
@@ -832,26 +883,15 @@ final class CastCoordinator {
         if (player == null) return;
         var w = st.pendingWindups.get(player.getUUID());
         if (w != null && w.cancelable()) {
-            st.pendingWindups.remove(player.getUUID());
-            SkillPoseSync.sendCancel(player, w.spec());
-            st.energy.refund(player.getUUID(), w.energySpent(), player.level().getGameTime());
-            if (w.sustainSessionId() > 0L) {
-                st.sustains.stop(player.getUUID(), SustainTracker.StopReason.CANCEL);
-            }
-            clearControlLock(st, player);
+            cancelPendingWindup(st, w, player, SustainTracker.StopReason.SWITCHED_SKILL, player.level().getGameTime());
         }
     }
 
     static void cancelWindupOnCc(EngineServerState st, ServerPlayer player) {
         if (player == null) return;
-        var w = st.pendingWindups.remove(player.getUUID());
+        var w = st.pendingWindups.get(player.getUUID());
         if (w != null) {
-            SkillPoseSync.sendCancel(player, w.spec());
-            st.energy.refund(player.getUUID(), w.energySpent(), player.level().getGameTime());
-            if (w.sustainSessionId() > 0L) {
-                st.sustains.stop(player.getUUID(), SustainTracker.StopReason.INTERRUPTED);
-            }
-            clearControlLock(st, player);
+            cancelPendingWindup(st, w, player, SustainTracker.StopReason.INTERRUPTED, player.level().getGameTime());
         }
     }
 
@@ -868,20 +908,17 @@ final class CastCoordinator {
         if (player == null) return;
         UUID id = player.getUUID();
         st.bufferedPresses.remove(id);
+        stopSustain(st, id, player, null, SustainTracker.StopReason.DISCONNECTED, now);
         var windup = st.pendingWindups.remove(id);
-        if (windup != null) SkillPoseSync.sendCancel(player, windup.spec());
+        if (windup != null) SkillPoseSync.sendCancel(st, player, windup.spec(), windup.sustainSessionId());
         if (st.trace != null && st.trace.owner.equals(id)) st.clearTrace();
         st.combos.clearPlayer(id);
-        stopSustain(st, id, player, null, SustainTracker.StopReason.DISCONNECTED, now);
+        st.sustainPoses.remove(id);
         clearControlLock(st, player);
     }
 
     static void onCatalogReloaded(MinecraftServer server, EngineServerState st, long now) {
         st.bufferedPresses.clear();
-        for (var windup : st.pendingWindups.values()) {
-            SkillPoseSync.sendCancel(resolvePlayer(server, st, windup.casterUuid()), windup.spec());
-        }
-        st.pendingWindups.clear();
         st.combos.clearMissingSkills(id -> SkillCatalog.get(id) != null);
         if (!st.sustains.activeTargetIds().isEmpty()) {
             st.lockPruneScratch.clear();
@@ -893,6 +930,10 @@ final class CastCoordinator {
             st.lockPruneScratch.clear();
         }
         st.sustains.clearAll();
+        for (var windup : st.pendingWindups.values()) {
+            SkillPoseSync.sendCancel(st, resolvePlayer(server, st, windup.casterUuid()), windup.spec(), windup.sustainSessionId());
+        }
+        st.pendingWindups.clear();
     }
 
     private static void applyControlLock(EngineServerState st, ServerPlayer player, CastPhaseSpec phase, long now) {

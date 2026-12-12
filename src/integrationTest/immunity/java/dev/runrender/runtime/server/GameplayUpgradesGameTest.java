@@ -47,6 +47,7 @@ public final class GameplayUpgradesGameTest {
         register(event, "package_2a_composability", GameplayUpgradesGameTest::package2AComposability);
         register(event, "package_2b1_displacement_reactions", GameplayUpgradesGameTest::package2B1DisplacementReactions);
         register(event, "package_2b2_combat_flow", GameplayUpgradesGameTest::package2B2CombatFlow);
+        register(event, "sustain_windup_lifecycle", GameplayUpgradesGameTest::sustainWindupLifecycle);
         register(event, "package_3a_expr_and_validator", GameplayUpgradesGameTest::package3AExprAndValidator);
         register(event, "package_3b_passives_and_modifiers", GameplayUpgradesGameTest::package3BPassivesAndModifiers);
     }
@@ -1182,6 +1183,53 @@ public final class GameplayUpgradesGameTest {
                         });
                     });
                 });
+            });
+        });
+    }
+
+    private static void sustainWindupLifecycle(GameTestHelper test) {
+        var player = setupArena(test, "SustainWindup");
+        var level = test.getLevel();
+        var st = EngineServerRuntime.state(level.getServer());
+        var id = player.getUUID();
+        var skillId = "runrender:sustain_windup_gt";
+        test.assertTrue(SkillCatalog.get(skillId) != null, "Windup fixture loaded");
+        double initialEnergy = st.energy.current(id, level.getGameTime());
+        EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(skillId, EnginePayloads.InputAction.PRESS, 1));
+        var original = st.sustains.active(id);
+        test.assertTrue(original != null && original.isPreparing(), "Windup reserves the session");
+        test.assertTrue(st.sustainPoses.containsKey(id), "Windup owns its PAL cue");
+
+        test.runAfterDelay(4, () -> {
+            test.assertTrue(st.sustains.active(id) == original && original.isPreparing(), "No repeat during windup");
+            test.assertTrue(st.activeStages.stream().noneMatch(stage -> id.equals(stage.casterUuid)),
+                    "No stage exists before activation");
+            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(skillId, EnginePayloads.InputAction.RELEASE, 1));
+            test.assertTrue(!st.pendingWindups.containsKey(id) && st.sustains.active(id) == null
+                    && !st.sustainPoses.containsKey(id), "Release cancels the pending stage and its PAL cue");
+            test.assertTrue(Math.abs(st.energy.current(id, level.getGameTime()) - initialEnergy) < 1e-6,
+                    "Release refunds the entry cost");
+
+            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(skillId, EnginePayloads.InputAction.PRESS, 2));
+            var current = st.sustains.active(id);
+            test.assertTrue(current != null && current != original && current.isPreparing(),
+                    "Canceled windup consumed no cooldown/charge");
+            test.runAfterDelay(8, () -> {
+                test.assertTrue(st.sustains.active(id) == current && current.isPreparing()
+                        && st.activeStages.stream().noneMatch(stage -> id.equals(stage.casterUuid)),
+                        "Old windup deadline cannot activate replacement");
+            });
+            test.runAfterDelay(11, () -> {
+                test.assertTrue(st.sustains.active(id) == current && !current.isPreparing()
+                        && st.activeStages.stream().anyMatch(stage -> id.equals(stage.casterUuid)),
+                        "Skill launches only after its own windup");
+                test.assertTrue(st.sustainPoses.containsKey(id), "Active PAL cue is owned by the cast");
+            });
+            test.runAfterDelay(18, () -> {
+                test.assertTrue(st.sustains.active(id) == null && !st.sustainPoses.containsKey(id)
+                        && st.activeStages.stream().noneMatch(stage -> id.equals(stage.casterUuid)),
+                        "Expiry stops all stages and the owned PAL cue");
+                test.succeed();
             });
         });
     }
