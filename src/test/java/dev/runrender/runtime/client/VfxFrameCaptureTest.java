@@ -50,6 +50,27 @@ final class VfxFrameCaptureTest {
     }
 
     @Test
+    void cancellationKeepsPassMaskAndCannotAffectAReusedSequenceInAnotherEpoch() throws Exception {
+        var trace = new VfxFrameCapture(1);
+        trace.start();
+        cpu(trace, 42, 7, 100, true, VfxFrameCapture.GPU_PENDING, 5);
+        assertFalse(trace.isRecording());
+        trace.cancelGpu(42, 7);
+        trace.recordGpu(42, 7, 12, 0, 34, 0);
+        trace.dropGpu(42, 7);
+        assertEquals(List.of("canceled", "5", "", "", "", ""), csv(trace).get(1).subList(19, 25));
+
+        trace.discard();
+        trace.start();
+        cpu(trace, 42, 8, 200, true, VfxFrameCapture.GPU_PENDING, 5);
+        trace.cancelGpu(42, 7);
+        trace.recordGpu(42, 7, 99, 0, 99, 0);
+        trace.recordGpu(42, 8, 7, 0, 23, 0);
+        trace.cancelGpu(42, 8);
+        assertEquals(List.of("complete", "5", "7", "", "23", ""), csv(trace).get(1).subList(19, 25));
+    }
+
+    @Test
     void capacityFreezesCpuCollectionButAllowsLateGpuThenDiscardsSafely() throws Exception {
         var trace = new VfxFrameCapture(1);
         trace.start();

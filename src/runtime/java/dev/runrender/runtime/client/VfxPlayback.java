@@ -192,6 +192,10 @@ public final class VfxPlayback {
         return out;
     }
 
+    void throwIfFailed() {
+        if (session.state() == SkillSession.State.FAILED) throw session.failure();
+    }
+
     public boolean tick(ClientLevel level) {
         boolean synced = serverStartTick != Long.MIN_VALUE;
         long gameTime = synced ? level.getGameTime() : 0L;
@@ -202,9 +206,7 @@ public final class VfxPlayback {
         }
         space.setLevel(level);
         space.syncWithEntity(level);
-        if (session.state() == SkillSession.State.FAILED) {
-            throw session.failure();
-        }
+        throwIfFailed();
         if (session.state() == SkillSession.State.PAUSED) {
             return true;
         }
@@ -214,9 +216,7 @@ public final class VfxPlayback {
             space.shiftTickAnchor();
             stepOneGameTickWithSubsteps(TICK_SECONDS, space.anchorEntityId >= 0);
         }
-        if (session.state() == SkillSession.State.FAILED) {
-            throw session.failure();
-        }
+        throwIfFailed();
         return synced || session.state() == SkillSession.State.RUNNING || session.state() == SkillSession.State.PAUSED;
     }
 

@@ -15,8 +15,8 @@ final class VfxFrameCapture {
     private static final int COLUMNS = 25;
     private static final int GPU_STATUS = 19;
     private static final int GPU_MESH = 21;
-    static final int GPU_NONE = 0, GPU_PENDING = 1, GPU_COMPLETE = 2, GPU_DROPPED = 3;
-    private static final String[] GPU_STATUS_NAMES = {"none", "pending", "complete", "dropped"};
+    static final int GPU_NONE = 0, GPU_PENDING = 1, GPU_COMPLETE = 2, GPU_DROPPED = 3, GPU_CANCELED = 4;
+    private static final String[] GPU_STATUS_NAMES = {"none", "pending", "complete", "dropped", "canceled"};
 
     private final int capacity;
     private long[] rows;
@@ -94,6 +94,11 @@ final class VfxFrameCapture {
     void dropGpu(long seq, long epoch) {
         int i = pendingRow(seq, epoch);
         if (i >= 0) rows[i + GPU_STATUS] = GPU_DROPPED;
+    }
+
+    void cancelGpu(long seq, long epoch) {
+        int i = pendingRow(seq, epoch);
+        if (i >= 0) rows[i + GPU_STATUS] = GPU_CANCELED;
     }
 
     private int pendingRow(long seq, long epoch) {

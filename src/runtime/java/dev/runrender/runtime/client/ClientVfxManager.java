@@ -496,37 +496,40 @@ public final class ClientVfxManager {
     static VfxPlayback spawnFromWorkbench(Identifier asset, String isolatedPhase, boolean lock, boolean loop,
                                           ResourceManager resources, Vec3 origin, VfxPlayback.Placement placement,
                                           int entityId) {
-        // Resolve before replacing the stack or evicting its oldest instance.
-        double dx = wbOffX(), dy = wbOffY(), dz = wbOffZ(), yaw = wbYawDeg();
-        if (!stackMode) {
-            stopAllLocal();
-        }
-        if (LOCAL.size() >= MAX_LOCAL) {
-            var it = LOCAL.entrySet().iterator();
-            if (it.hasNext()) {
-                it.next().getValue().stop();
-                it.remove();
-            }
-        }
+        // Prepare at t=0 while the current preview still owns its transform and local ID.
+        int id = nextLocalId;
+        VfxPlayback candidate;
         try {
             SkillDefinition def = VdfAssetCatalog.loadOrReload(resources, asset);
             def = def.withBoundParameters(previewOverrides(asset, def));
-            int id = nextLocalId++;
-            VfxPlayback pb = new VfxPlayback(
+            boolean startAtPhase = isolatedPhase != null && !isolatedPhase.isBlank();
+            if (startAtPhase && !def.phases().containsKey(isolatedPhase)) {
+                throw new IllegalArgumentException("Unknown Workbench phase: " + isolatedPhase);
+            }
+            candidate = new VfxPlayback(
                     id, asset, def, lock ? isolatedPhase : null, loop,
                     entityId, attachFromEyes, origin, placement, Map.of());
-            pb.setPositionOffset(dx, dy, dz);
-            pb.setYawOffsetDeg(yaw);
-            if (!lock && isolatedPhase != null && !isolatedPhase.isBlank()) {
-                pb.isolatePhase(isolatedPhase, false, loop);
-            }
-            LOCAL.put(id, pb);
-            selectLocal(id);
-            return pb;
+            candidate.setPositionOffset(wbOffX(), wbOffY(), wbOffZ());
+            candidate.setYawOffsetDeg(wbYawDeg());
+            if (!lock && startAtPhase) candidate.isolatePhase(isolatedPhase, false, loop);
+            // Initial expression failures are captured by SkillSession, not thrown by its constructor.
+            candidate.throwIfFailed();
         } catch (IOException | RuntimeException ex) {
             LOGGER.error("Workbench failed to start {}", asset, ex);
             return null;
         }
+
+        if (!stackMode) {
+            stopAllLocal();
+        } else if (LOCAL.size() >= MAX_LOCAL) {
+            var it = LOCAL.values().iterator();
+            it.next().stop();
+            it.remove();
+        }
+        nextLocalId++;
+        LOCAL.put(id, candidate);
+        selectLocal(id);
+        return candidate;
     }
 
     static void handleSyncedStart(VfxPayloads.Start msg) {
