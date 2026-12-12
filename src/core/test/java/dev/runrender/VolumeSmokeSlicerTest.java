@@ -134,6 +134,43 @@ final class VolumeSmokeSlicerTest {
     }
 
     @Test
+    void cameraRelativeOutputPreservesWorldLatticeNearTheBorderForOverflowAndFullSlices() {
+        var spec = new VisualSpec.VolumeSmoke(VisualSpec.VolumeSmoke.Shape.SPHERE,
+                .375, .75, 1.5, .9, .5, .2, 12, 9, Vec3.ZERO, .3, Curve.ONE, Curve.ONE, Vec3.ONE, Vec3.ONE);
+        double q = Math.sqrt(.5);
+        double[] basis = {q, 0, -q, 0, 1, 0, q, 0, q};
+        var slicer = new VolumeSlicer();
+        var world = new VolumeSlicer.QuadOutput(256);
+        var relative = VolumeSlicer.QuadOutput.cameraRelative(128);
+        var volumes = new VolumeBuffer(2);
+        for (boolean overflow : new boolean[]{true, false, true}) {
+            for (double shift : new double[]{0, -29_000_000, 20_000_000}) {
+                volumes.clear();
+                volumes.add(0, 1, spec, shift, 0, -shift + 2, 1, 1, 1, basis, 0, .5, .4);
+                volumes.add(1, 1, spec, shift + .375, .25, -shift + .5, .8, 1.2, .9, basis, 0, .5, .4);
+                if (overflow) {
+                    if (shift == 0) slicer.sliceOverflow(volumes, 1, .125, .625, -4.25, world, 128);
+                    slicer.sliceOverflow(volumes, 1, shift + .125, .625, -shift - 4.25, relative, 128);
+                } else {
+                    if (shift == 0) slicer.sliceInto(volumes, .125, .625, -4.25, world);
+                    slicer.sliceInto(volumes, shift + .125, .625, -shift - 4.25, relative);
+                }
+                assertTrue(world.quadCount() > (overflow ? 0 : 256));
+                assertEquals(world.quadCount(), relative.quadCount());
+                for (int v = 0; v < world.quadCount() * 4; v++) {
+                    assertEquals(world.vx(v) - .125, relative.vx(v), 1e-6);
+                    assertEquals(world.vy(v) - .625, relative.vy(v), 1e-6);
+                    assertEquals(world.vz(v) + 4.25, relative.vz(v), 1e-6);
+                    assertEquals(world.vr(v), relative.vr(v));
+                    assertEquals(world.vg(v), relative.vg(v));
+                    assertEquals(world.vb(v), relative.vb(v));
+                    assertEquals(world.va(v), relative.va(v));
+                }
+            }
+        }
+    }
+
+    @Test
     void sculpturalVolumeShapesTorusGalaxyAndShockShellEmitValidHollowAndSpiralQuads() {
         VisualSpec.VolumeSmoke torus = new VisualSpec.VolumeSmoke(
                 VisualSpec.VolumeSmoke.Shape.TORUS, 3.0, 2.0, 1.5, 1.8, 0.9, 1.5,

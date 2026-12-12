@@ -1005,7 +1005,7 @@ public final class VfxPlayback {
         int limit = geometry.remainingVolumeQuads(useSoftVolume);
         if (volumeSlicer == null) {
             volumeSlicer = new VolumeSlicer();
-            volumeQuads = new VolumeSlicer.QuadOutput(raymarchAvailable ? 129 : 2048);
+            volumeQuads = VolumeSlicer.QuadOutput.cameraRelative(raymarchAvailable ? 129 : 2048);
         }
         if (raymarchAvailable) {
             // Keep overflow cheap even if every volume after the quota uses slices.
@@ -1027,13 +1027,13 @@ public final class VfxPlayback {
             int c2 = color(volumeQuads.va(v + 2), volumeQuads.vr(v + 2), volumeQuads.vg(v + 2), volumeQuads.vb(v + 2));
             int c3 = color(volumeQuads.va(v + 3), volumeQuads.vr(v + 3), volumeQuads.vg(v + 3), volumeQuads.vb(v + 3));
             if (useSoftVolume) {
-                geometry.softVolumeQuad(
+                geometry.softVolumeQuadRelative(
                         volumeQuads.vx(v),     volumeQuads.vy(v),     volumeQuads.vz(v),     c0,
                         volumeQuads.vx(v + 1), volumeQuads.vy(v + 1), volumeQuads.vz(v + 1), c1,
                         volumeQuads.vx(v + 2), volumeQuads.vy(v + 2), volumeQuads.vz(v + 2), c2,
                         volumeQuads.vx(v + 3), volumeQuads.vy(v + 3), volumeQuads.vz(v + 3), c3);
             } else {
-                geometry.volumeQuad(smokeBatch,
+                geometry.volumeQuadRelative(smokeBatch,
                         volumeQuads.vx(v),     volumeQuads.vy(v),     volumeQuads.vz(v),     c0,
                         volumeQuads.vx(v + 1), volumeQuads.vy(v + 1), volumeQuads.vz(v + 1), c1,
                         volumeQuads.vx(v + 2), volumeQuads.vy(v + 2), volumeQuads.vz(v + 2), c2,

@@ -99,7 +99,7 @@ final class VdfAssetCatalogTest {
         }
     }
 
-    private static ResourceManager singleResource(String json) {
+    static ResourceManager singleResource(String json) {
         return (ResourceManager) Proxy.newProxyInstance(ResourceManager.class.getClassLoader(),
                 new Class<?>[]{ResourceManager.class}, (proxy, method, args) -> {
                     if (!method.getName().equals("getResourceOrThrow")) throw new AssertionError(method);

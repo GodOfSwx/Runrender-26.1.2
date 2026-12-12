@@ -653,24 +653,24 @@ public final class VfxGeometry {
         }
     }
 
-    void volumeQuad(QuadBatch batch,
-                    float x0, float y0, float z0, int c0,
-                    float x1, float y1, float z1, int c1,
-                    float x2, float y2, float z2, int c2,
-                    float x3, float y3, float z3, int c3) {
-        double cx = camera.x, cy = camera.y, cz = camera.z;
-        batch.vertex(x0 - cx, y0 - cy, z0 - cz, c0, 0, 0);
-        batch.vertex(x1 - cx, y1 - cy, z1 - cz, c1, 1, 0);
-        batch.vertex(x2 - cx, y2 - cy, z2 - cz, c2, 1, 1);
-        batch.vertex(x3 - cx, y3 - cy, z3 - cz, c3, 0, 1);
+    /** The CPU slicer already subtracted the camera before packing these vertices. */
+    void volumeQuadRelative(QuadBatch batch,
+                            float x0, float y0, float z0, int c0,
+                            float x1, float y1, float z1, int c1,
+                            float x2, float y2, float z2, int c2,
+                            float x3, float y3, float z3, int c3) {
+        batch.vertex(x0, y0, z0, c0, 0, 0);
+        batch.vertex(x1, y1, z1, c1, 1, 0);
+        batch.vertex(x2, y2, z2, c2, 1, 1);
+        batch.vertex(x3, y3, z3, c3, 0, 1);
         volumeQuads++;
     }
 
     /** Queues a camera-relative smoke quad for the depth-aware {@link SoftVolumePipeline} pass. */
-    void softVolumeQuad(float x0, float y0, float z0, int c0,
-                        float x1, float y1, float z1, int c1,
-                        float x2, float y2, float z2, int c2,
-                        float x3, float y3, float z3, int c3) {
+    void softVolumeQuadRelative(float x0, float y0, float z0, int c0,
+                                float x1, float y1, float z1, int c1,
+                                float x2, float y2, float z2, int c2,
+                                float x3, float y3, float z3, int c3) {
         if (softVolumeQuadCount >= MAX_SOFT_VOLUME_QUADS_PER_EFFECT || (frame != null && !frame.trySoftQuad())) {
             droppedVertices += 4;
             return;
@@ -681,20 +681,19 @@ public final class VfxGeometry {
             softVolumePos = Arrays.copyOf(softVolumePos, newCap * 12);
             softVolumeCol = Arrays.copyOf(softVolumeCol, newCap * 4);
         }
-        double cx = camera.x, cy = camera.y, cz = camera.z;
         int p = softVolumeQuadCount * 12;
-        softVolumePos[p]      = (float) (x0 - cx);
-        softVolumePos[p + 1]  = (float) (y0 - cy);
-        softVolumePos[p + 2]  = (float) (z0 - cz);
-        softVolumePos[p + 3]  = (float) (x1 - cx);
-        softVolumePos[p + 4]  = (float) (y1 - cy);
-        softVolumePos[p + 5]  = (float) (z1 - cz);
-        softVolumePos[p + 6]  = (float) (x2 - cx);
-        softVolumePos[p + 7]  = (float) (y2 - cy);
-        softVolumePos[p + 8]  = (float) (z2 - cz);
-        softVolumePos[p + 9]  = (float) (x3 - cx);
-        softVolumePos[p + 10] = (float) (y3 - cy);
-        softVolumePos[p + 11] = (float) (z3 - cz);
+        softVolumePos[p]      = x0;
+        softVolumePos[p + 1]  = y0;
+        softVolumePos[p + 2]  = z0;
+        softVolumePos[p + 3]  = x1;
+        softVolumePos[p + 4]  = y1;
+        softVolumePos[p + 5]  = z1;
+        softVolumePos[p + 6]  = x2;
+        softVolumePos[p + 7]  = y2;
+        softVolumePos[p + 8]  = z2;
+        softVolumePos[p + 9]  = x3;
+        softVolumePos[p + 10] = y3;
+        softVolumePos[p + 11] = z3;
         int c = softVolumeQuadCount * 4;
         softVolumeCol[c]     = c0;
         softVolumeCol[c + 1] = c1;

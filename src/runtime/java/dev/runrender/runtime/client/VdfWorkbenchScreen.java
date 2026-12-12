@@ -159,7 +159,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 "Chuyển điểm neo: Thân / Mắt.", null);
         zeroYawBtn = btn("Xoay=0°", layout.popRightColX(), layout.pointRowY(), layout.popRightColWidth(), 16,
                 () -> {
-                    ClientVfxManager.setWorkbenchTransform(ClientVfxManager.wbOffX(), ClientVfxManager.wbOffY(), ClientVfxManager.wbOffZ(), 0.0);
+                    setAxis(3, 0.0);
                     syncSlidersFromState();
                 }, "Đưa góc xoay Yaw về 0°.", null);
 
@@ -242,20 +242,13 @@ public final class VdfWorkbenchScreen extends Screen {
         return Math.clamp(offset, 0, maxOffset);
     }
 
-    private VfxPlayback selectedOrMatchingPlayback() {
-        VfxPlayback direct = ClientVfxManager.selectedPlayback();
-        Identifier asset = ClientVfxManager.getSelectedAsset();
-        if (direct != null && (asset == null || direct.asset().equals(asset))) return direct;
-        return ClientVfxManager.findLocalByAsset(asset);
-    }
-
     private boolean isSelectedRunningUnpaused() {
-        VfxPlayback pb = selectedOrMatchingPlayback();
+        VfxPlayback pb = ClientVfxManager.selectedPlayback();
         return pb != null && !pb.isPaused();
     }
 
     private void openParameters() {
-        var pb = selectedOrMatchingPlayback();
+        var pb = ClientVfxManager.selectedPlayback();
         var asset = pb != null ? pb.asset() : ClientVfxManager.getSelectedAsset();
         var definition = findDefinition(asset);
         if (definition == null || definition.params().isEmpty()) return;
@@ -264,10 +257,11 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private void syncDynamicState() {
-        VfxPlayback pb = selectedOrMatchingPlayback();
+        VfxPlayback pb = ClientVfxManager.selectedPlayback();
         Identifier sel = pb != null ? pb.asset() : ClientVfxManager.getSelectedAsset();
         String curPhase = pb != null ? pb.currentPhase() : (ClientVfxManager.getSelectedPhaseFilter() == null ? "" : ClientVfxManager.getSelectedPhaseFilter());
 
+        if (builtForPlayback != pb) syncSlidersFromState();
         if (!Objects.equals(builtForAsset, sel) || !Objects.equals(builtForPhase, curPhase) || builtForPlayback != pb
                 || (pb == null && builtForCatalogGen != VdfAssetCatalog.generation())) {
             rebuildPhaseAndSignalButtons(sel, curPhase, pb);
@@ -329,7 +323,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 }
                 playSelected();
             }, pid == null ? "Chạy trọn toàn bộ các pha." : "Khóa & chạy pha " + pid + " (phím " + i + ").",
-                    () -> isPhaseActive(pid, selectedOrMatchingPlayback()));
+                    () -> isPhaseActive(pid, ClientVfxManager.selectedPlayback()));
             phaseButtons.add(b);
             phaseIds.add(pid);
             x += w + 2;
@@ -342,7 +336,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 if (w < 34) break;
                 WorkbenchButton sb = btn(this.font.plainSubstrByWidth(lbl, w - 4), x, layout.row1Y(), w, 18,
                         () -> {
-                            VfxPlayback live = selectedOrMatchingPlayback();
+                            VfxPlayback live = ClientVfxManager.selectedPlayback();
                             if (live != null) live.signal(sig);
                         }, "Gửi tín hiệu '" + sig + "' sang pha tiếp theo.", () -> true);
                 phaseButtons.add(sb);
@@ -366,7 +360,7 @@ public final class VdfWorkbenchScreen extends Screen {
     private void toggleLockPhase() {
         boolean next = !ClientVfxManager.isLockPhaseMode();
         ClientVfxManager.setLockPhaseMode(next);
-        VfxPlayback pb = selectedOrMatchingPlayback();
+        VfxPlayback pb = ClientVfxManager.selectedPlayback();
         if (pb != null) {
             pb.isolatePhase(pb.currentPhase(), next, ClientVfxManager.isLoopPhaseMode());
         }
@@ -375,12 +369,12 @@ public final class VdfWorkbenchScreen extends Screen {
     private void toggleLoopPhase() {
         boolean next = !ClientVfxManager.isLoopPhaseMode();
         ClientVfxManager.setLoopPhaseMode(next);
-        VfxPlayback pb = selectedOrMatchingPlayback();
+        VfxPlayback pb = ClientVfxManager.selectedPlayback();
         if (pb != null) pb.setLooping(next);
     }
 
     private void playOrPauseSelected() {
-        VfxPlayback pb = selectedOrMatchingPlayback();
+        VfxPlayback pb = ClientVfxManager.selectedPlayback();
         if (pb != null) {
             pb.setPaused(!pb.isPaused());
         } else {
@@ -395,15 +389,15 @@ public final class VdfWorkbenchScreen extends Screen {
         ClientVfxManager.spawnFromWorkbench(asset, ph, ClientVfxManager.isLockPhaseMode() && ph != null, ClientVfxManager.isLoopPhaseMode());
     }
 
-    private void stepSelected(int delta) {
-        VfxPlayback pb = selectedOrMatchingPlayback();
+    static void stepSelected(int delta) {
+        VfxPlayback pb = ClientVfxManager.selectedPlayback();
         if (pb != null) pb.stepTicks(delta);
     }
 
     private void reloadCatalog() {
         if (minecraft == null || reloadInFlight) return;
         finishScrub();
-        var current = selectedOrMatchingPlayback();
+        var current = ClientVfxManager.selectedPlayback();
         reloadInFlight = true;
         reloadBtn.active = false;
         VdfAssetCatalog.reloadAsync(minecraft.getResourceManager(), minecraft).whenCompleteAsync((snap, error) -> {
@@ -445,7 +439,7 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private void respawnOrSyncSelected() {
-        if (selectedOrMatchingPlayback() != null) {
+        if (ClientVfxManager.selectedPlayback() != null) {
             playSelected();
         }
     }
@@ -461,7 +455,15 @@ public final class VdfWorkbenchScreen extends Screen {
         }
     }
 
-    private static double readAxis(int axis) {
+    static void setAxis(int axis, double snapped) {
+        double x = axis == 0 ? snapped : ClientVfxManager.wbOffX();
+        double y = axis == 1 ? snapped : ClientVfxManager.wbOffY();
+        double z = axis == 2 ? snapped : ClientVfxManager.wbOffZ();
+        double yaw = axis == 3 ? snapped : ClientVfxManager.wbYawDeg();
+        ClientVfxManager.setWorkbenchTransform(x, y, z, yaw);
+    }
+
+    static double readAxis(int axis) {
         return switch (axis) {
             case 0 -> ClientVfxManager.wbOffX();
             case 1 -> ClientVfxManager.wbOffY();
@@ -507,7 +509,7 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private void drawTopLeftStatusPill(GuiGraphicsExtractor g) {
-        VfxPlayback pb = selectedOrMatchingPlayback();
+        VfxPlayback pb = ClientVfxManager.selectedPlayback();
         String keyTag = "[" + ClientVfxManager.workbenchKeyName() + "]";
         String text;
         boolean err = false;
@@ -607,7 +609,7 @@ public final class VdfWorkbenchScreen extends Screen {
             g.text(this.font, "Pha: Chọn một VDF ở Bảng VFX", layout.phasesX() + 2, layout.row1Y() + 5, 0xFF8BA0BA);
         }
 
-        VfxPlayback pb = selectedOrMatchingPlayback();
+        VfxPlayback pb = ClientVfxManager.selectedPlayback();
         int tx = layout.scrubberX(), tw = layout.scrubberTrackWidth(), ty = layout.row2Y() + layout.controlHeight() / 2;
         double curT = pb != null ? pb.phaseTime() : 0.0;
         double totT = pb != null ? pb.phaseTimelineDuration() : 1.0;
@@ -635,6 +637,11 @@ public final class VdfWorkbenchScreen extends Screen {
         }
     }
 
+    static boolean selectEntry(VdfAssetCatalog.Entry entry, boolean doubled) {
+        ClientVfxManager.setSelectedAsset(entry.id());
+        return entry.isValid() && (ClientVfxManager.isSingleClickPlay() || doubled);
+    }
+
     @Override
     public boolean mouseClicked(MouseButtonEvent e, boolean doubled) {
         if (ClientVfxManager.WORKBENCH_KEY.matchesMouse(e)) {
@@ -650,7 +657,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 setFocused(null);
                 if (search != null) search.setFocused(false);
                 finishScrub();
-                scrubPlayback = selectedOrMatchingPlayback();
+                scrubPlayback = ClientVfxManager.selectedPlayback();
                 if (scrubPlayback != null) {
                     resumeAfterScrub = !scrubPlayback.isPaused();
                     scrubPlayback.setPaused(true);
@@ -670,8 +677,7 @@ public final class VdfWorkbenchScreen extends Screen {
                     syncDynamicState();
                     return true;
                 }
-                ClientVfxManager.setSelectedAsset(clicked.id());
-                if (clicked.isValid() && (ClientVfxManager.isSingleClickPlay() || doubled)) {
+                if (selectEntry(clicked, doubled)) {
                     playSelected();
                 }
                 syncDynamicState();
@@ -783,11 +789,11 @@ public final class VdfWorkbenchScreen extends Screen {
             if (entries.get(i).id().equals(cur)) { curIdx = i; break; }
         }
         int next = curIdx < 0 ? 0 : Math.floorMod(curIdx + delta, entries.size());
-        ClientVfxManager.setSelectedAsset(entries.get(next).id());
+        boolean play = selectEntry(entries.get(next), false);
         if (next < listOffset) listOffset = next;
         else if (next >= listOffset + layout.rows()) listOffset = next - layout.rows() + 1;
         listOffset = clampListOffset(listOffset, entries.size(), layout.rows());
-        if (ClientVfxManager.isSingleClickPlay() && entries.get(next).isValid()) {
+        if (play) {
             playSelected();
         }
         syncDynamicState();
@@ -860,11 +866,7 @@ public final class VdfWorkbenchScreen extends Screen {
             double snapped = axis == 3
                     ? Math.round((min + value * (max - min)) / 5.0) * 5.0
                     : Math.round((min + value * (max - min)) * 10.0) / 10.0;
-            double x = axis == 0 ? snapped : ClientVfxManager.wbOffX();
-            double y = axis == 1 ? snapped : ClientVfxManager.wbOffY();
-            double z = axis == 2 ? snapped : ClientVfxManager.wbOffZ();
-            double yaw = axis == 3 ? snapped : ClientVfxManager.wbYawDeg();
-            ClientVfxManager.setWorkbenchTransform(x, y, z, yaw);
+            setAxis(axis, snapped);
         }
 
         @Override

@@ -358,11 +358,11 @@ final class Batch3RuntimeTest {
         assertFalse(geom.hasGeometry());
         assertEquals(0, geom.softVolumeQuadCount());
 
-        geom.softVolumeQuad(
-                11f, 21f, 31f, 0x80AABBCC,
-                12f, 21f, 31f, 0x80AABBCC,
-                12f, 22f, 31f, 0x80AABBCC,
-                11f, 22f, 31f, 0x80AABBCC);
+        geom.softVolumeQuadRelative(
+                1f, 1f, 1f, 0x80AABBCC,
+                2f, 1f, 1f, 0x80AABBCC,
+                2f, 2f, 1f, 0x80AABBCC,
+                1f, 2f, 1f, 0x80AABBCC);
         assertTrue(geom.hasGeometry());
         assertEquals(1, geom.softVolumeQuadCount());
         assertEquals(1, geom.volumeQuads);
