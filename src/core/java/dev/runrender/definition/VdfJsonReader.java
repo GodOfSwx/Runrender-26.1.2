@@ -20,7 +20,7 @@ public final class VdfJsonReader {
             "enabled", "offsetY", "stepUp", "maxDrop", "alignNormal", "tintFromBlock", "whenMissing");
     private static final Set<String> PATH_POINT_KEYS = Set.of("kind", "space", "offset", "at");
     private static final Set<String> PATH_LINEAR_KEYS = Set.of("kind", "space", "from", "to");
-    private static final Set<String> PATH_BEZIER_KEYS = Set.of("kind", "space", "segments", "parameterization");
+    private static final Set<String> PATH_BEZIER_KEYS = Set.of("kind", "space", "segments", "parameterization", "orientationMode");
     private static final Set<String> PATH_BEZIER_SEG_KEYS = Set.of("p0", "p1", "p2", "p3");
     private static final Set<String> PATH_HELIX_KEYS = Set.of(
             "kind", "space", "center", "axis", "startRadius", "radius", "endRadius", "height", "turns", "startAngle");
@@ -417,8 +417,13 @@ public final class VdfJsonReader {
                         path + ".parameterization", "Expected PARAMETRIC or ARC_LENGTH");
                 JsonArray segs = arr(o, "segments", path + ".segments");
                 boolean byDistance = parameterization.equals("ARC_LENGTH");
-                require(!byDistance || segs.size() <= ArcLengthBezier.MAX_SEGMENTS, path + ".segments",
-                        "ARC_LENGTH supports at most " + ArcLengthBezier.MAX_SEGMENTS + " segments");
+                String orientationMode = optStr(o, "orientationMode", "REFERENCE_UP", path + ".orientationMode")
+                        .toUpperCase(Locale.ROOT);
+                require(orientationMode.equals("REFERENCE_UP") || orientationMode.equals("TRANSPORT"),
+                        path + ".orientationMode", "Expected REFERENCE_UP or TRANSPORT");
+                boolean transport = orientationMode.equals("TRANSPORT");
+                require(!(byDistance || transport) || segs.size() <= ArcLengthBezier.MAX_SEGMENTS, path + ".segments",
+                        "ARC_LENGTH and TRANSPORT support at most " + ArcLengthBezier.MAX_SEGMENTS + " segments");
                 List<PathSpec.BezierSegment> list = new ArrayList<>(segs.size());
                 for (int i = 0; i < segs.size(); i++) {
                     String sp = path + ".segments[" + i + "]";
@@ -432,8 +437,9 @@ public final class VdfJsonReader {
                             requiredVec3(so, "p3", sp + ".p3")));
                 }
                 var bezier = new PathSpec.Bezier(space, list);
-                if (!byDistance) yield bezier;
+                if (!byDistance && !transport) yield bezier;
                 try {
+                    if (transport) yield new TransportedBezier(bezier, byDistance);
                     yield new ArcLengthBezier(bezier);
                 } catch (VdfException ex) {
                     throw new VdfException("DEF_PATH", path + "." + ex.path(), ex.getMessage());

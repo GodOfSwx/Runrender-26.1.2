@@ -46,18 +46,37 @@ public final class ArcLengthBezier implements PathSpec {
 
     @Override
     public void sampleInto(double progress, double[] outPos, double[] outBasis) {
-        if (endDistance.length == 0 || Double.isNaN(progress) || progress <= 0.0 || progress >= 1.0) {
+        double target = targetDistance(progress);
+        if (Double.isNaN(target)) {
             curve.sampleInto(progress, outPos, outBasis);
             return;
         }
-        double target = progress * endDistance[endDistance.length - 1];
-        int interval = Arrays.binarySearch(endDistance, target);
-        if (interval < 0) interval = -interval - 1;
+        int interval = intervalAtDistance(target);
+        int segment = segmentAtInterval(interval);
+        double t = localParameterAt(interval, target);
+        PathSpec.Bezier.sampleSegmentInto(curve.segments().get(segment), t, outPos, outBasis);
+    }
+
+    // NaN delegates endpoints, stationary paths and invalid progress to the base curve.
+    double targetDistance(double progress) {
+        return progress > 0.0 && progress < 1.0 && endDistance.length != 0
+                ? progress * endDistance[endDistance.length - 1] : Double.NaN;
+    }
+
+    int intervalAtDistance(double target) {
+        int found = Arrays.binarySearch(endDistance, target);
+        // Exact ties belong to the interval ending at the target, not the next interval.
+        return found < 0 ? -found - 1 : found;
+    }
+
+    int segmentAtInterval(int interval) {
+        return (int) from[interval];
+    }
+
+    double localParameterAt(int interval, double target) {
         double start = interval == 0 ? 0.0 : endDistance[interval - 1];
         double ratio = (target - start) / (endDistance[interval] - start);
-        int segment = (int) from[interval];
-        double t = (from[interval] - segment) + (to[interval] - from[interval]) * ratio;
-        PathSpec.Bezier.sampleSegmentInto(curve.segments().get(segment), t, outPos, outBasis);
+        return (from[interval] - segmentAtInterval(interval)) + (to[interval] - from[interval]) * ratio;
     }
 
     private static void subdivide(Vec3 a, Vec3 b, Vec3 c, Vec3 d, double t0, double t1,
