@@ -424,7 +424,11 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "shape": { "type": "string", "enum": ["POINT", "SPHERE", "BOX", "RING"] },
+                "shape": {
+                  "type": "string",
+                  "enum": ["POINT", "SPHERE", "BOX", "RING", "RING_STRATIFIED"],
+                  "description": "RING_STRATIFIED spreads burst particles into angular sectors; rate emission stays random."
+                },
                 "spread": { "$ref": "#/$defs/vec3Const" },
                 "vel": { "$ref": "#/$defs/vec3Const" },
                 "velJitter": { "$ref": "#/$defs/vec3Const" },

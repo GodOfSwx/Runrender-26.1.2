@@ -17,6 +17,7 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
   - `ARC`: Tia điện 3D phân nhánh (`SPHERE`, `CYLINDER`, `CONE`, `AXIAL`, `RADIAL`, `surfaceFollow`, đổ nhiệt lõi trắng-xanh).
   - `DISTORTION`: Vòng sóng khúc xạ framebuffer (`DistortionPipeline`, tán sắc R/G/B).
   - `PARTICLE`: Hệ hạt 3D mesh/sprite hỗ trợ `vortex`, `bounce` (nảy địa hình & mặt block), `terrainTint`, `terrainTexture`, `trail`.
+    Trong `emit.motion`, `"shape": "RING_STRATIFIED"` chia lần phát `burst` theo góc, thêm lệch nhỏ theo seed. Giữ bán kính và cách phát liên tục theo `rate` như `RING`. Không đổi số hạt hoặc gameplay.
   - `PLANE`, `RADIAL`, `BEAM`, `BILLBOARD` (chỉ nên dùng cho chi tiết phụ trợ nhỏ).
 - **Ngân sách đồng bộ (`SyncedVfxBudget`):** Giới hạn số VFX đồng bộ từ server hoạt động đồng thời và số lượng tạo mới mỗi tick, ưu tiên theo khoảng cách và độ quan trọng.
 - **Hiệu ứng gắn thế giới & thực thể (0 custom shader):**

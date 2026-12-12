@@ -1,0 +1,89 @@
+package dev.runrender;
+
+import dev.runrender.definition.VdfJsonReader;
+import dev.runrender.model.SkillDefinition;
+import dev.runrender.presentation.ParticleBuffer;
+import dev.runrender.presentation.TrailBuffer;
+import dev.runrender.simulation.ParticleSimulator;
+import dev.runrender.simulation.SpaceTransform;
+import org.junit.jupiter.api.Test;
+
+import java.util.Arrays;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class StratifiedRingTest {
+    @Test
+    void burstSpreadsEverySeedAcrossTheRingWithoutChangingRadiusOrHeight() {
+        for (long seed : new long[] {7, 42, -9, 0}) {
+            for (int n : new int[] {2, 8, 12, 24}) {
+                var legacy = points("RING", n, seed, 64, 0, 1);
+                var spread = points("RING_STRATIFIED", n, seed, 64, 0, 1);
+                assertEquals(n, spread.length);
+                assertGaps(spread);
+                for (int i = 0; i < n; i++) {
+                    assertEquals(Math.hypot(legacy[i][0], legacy[i][2]), Math.hypot(spread[i][0], spread[i][2]), 1e-12);
+                    assertEquals(legacy[i][1], spread[i][1], 0.0);
+                }
+            }
+        }
+    }
+
+    @Test
+    void sameSeedAndPhaseRepeatExactlyAndDifferentSeedOrPhaseChangeTheRing() {
+        var a = points("RING_STRATIFIED", 12, 7, 64, 0, 1);
+        var b = points("RING_STRATIFIED", 12, 7, 64, 0, 1);
+        assertTrue(Arrays.deepEquals(a, b));
+        assertFalse(Arrays.deepEquals(a, points("RING_STRATIFIED", 12, 8, 64, 0, 1)));
+        assertFalse(Arrays.deepEquals(a, points("RING_STRATIFIED", 12, 7, 64, 0, 2)));
+        assertEquals(1, points("RING_STRATIFIED", 1, 7, 64, 0, 1).length);
+    }
+
+    @Test
+    void oversubscribedBurstStillUsesOneSectorPerSurvivingPoolSlot() {
+        var spread = points("RING_STRATIFIED", 80, 42, 32, 0, 1);
+        assertEquals(32, spread.length);
+        assertGaps(spread);
+    }
+
+    @Test
+    void rateOnlyRingKeepsLegacyPositionsAndRadialMotionBitForBit() {
+        var old = points("RING", 0, 99, 64, 80, 1);
+        var next = points("RING_STRATIFIED", 0, 99, 64, 80, 1);
+        assertEquals(4, next.length);
+        assertTrue(Arrays.deepEquals(old, next));
+    }
+
+    static SkillDefinition.ElementSpec element(String shape, int burst, long seed) {
+        return VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:ring","phases":{"show":{"duration":3,"elements":[
+                  {"id":"ember","duration":3,"emit":{"burst":%d,"motion":{"shape":"%s","seed":%d,
+                  "spread":[1,0.15,1],"radialSpeed":2.0},
+                  "particle":{"capacity":128,"lifetime":2}}}]}}}
+                """.formatted(burst, shape, seed)).phase("show").elements().getFirst();
+    }
+
+    static double[][] points(String shape, int burst, long seed, int pool, double rate, int phase) {
+        var e = element(shape, burst, seed);
+        var sim = new ParticleSimulator(pool, 2);
+        sim.beginTick(phase, 0.0);
+        sim.emitForElement(0, phase, e.emitter(), e.material(), 0, 0, 0, 1, 1, 1, 1, 1, rate, 0.05, SpaceTransform.IDENTITY);
+        if (rate > 0) sim.beginTick(phase, 0.05);
+        var out = new ParticleBuffer(pool, pool);
+        sim.exportTo(out, new TrailBuffer(16, 64));
+        var coords = new double[out.count()][3];
+        for (int i = 0; i < out.count(); i++) coords[i] = new double[]{out.x(i), out.y(i), out.z(i)};
+        return coords;
+    }
+
+    private static void assertGaps(double[][] coords) {
+        double[] angles = Arrays.stream(coords).mapToDouble(p -> Math.atan2(p[2], p[0])).sorted().toArray();
+        double sector = (2.0 * Math.PI) / angles.length;
+        for (int i = 0; i < angles.length; i++) {
+            double next = i == angles.length - 1 ? angles[0] + 2.0 * Math.PI : angles[i + 1];
+            double gap = next - angles[i];
+            assertTrue(gap >= 0.5 * sector - 1e-12 && gap <= 1.5 * sector + 1e-12,
+                    "Out-of-band angular gap: " + gap + " for sector " + sector);
+        }
+    }
+}
