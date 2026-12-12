@@ -38,6 +38,9 @@ public final class ParticleSimulator {
     // Per-particle ring buffer of trail samples
     private final double[] trX, trY, trZ;
     private final float[] trAge;
+    // Birth clocks order interpolation knots, independently of the existing bulk fade ages.
+    private final double[] trBorn, trExpiredThrough;
+    private double simulationTime;
     private final int[] trHead, trCount;
     private final int[] activeSlots;
     private final int[] activePos;
@@ -104,6 +107,8 @@ public final class ParticleSimulator {
         this.trY = new double[totalTrailSlots];
         this.trZ = new double[totalTrailSlots];
         this.trAge = new float[totalTrailSlots];
+        this.trBorn = new double[totalTrailSlots];
+        this.trExpiredThrough = new double[poolCapacity];
         this.trHead = new int[poolCapacity];
         this.trCount = new int[poolCapacity];
         this.activeSlots = new int[poolCapacity];
@@ -136,6 +141,7 @@ public final class ParticleSimulator {
         Arrays.fill(emitAccum, 0.0);
         Arrays.fill(activePos, -1);
         activeCount = 0;
+        simulationTime = 0;
         currentEmitterVisit = -1;
         nextAllocCursor = 0;
     }
@@ -171,6 +177,7 @@ public final class ParticleSimulator {
 
     private void advanceAlive(double dt, SpaceTransform space) {
         if (dt <= 0.0) return;
+        simulationTime += dt;
         for (int a = activeCount - 1; a >= 0; a--) {
             int i = activeSlots[a];
             if (trCount[i] > 0) {
@@ -277,7 +284,7 @@ public final class ParticleSimulator {
                     }
                 }
                 if (spec.trail() != null) {
-                    maybePushTrailSample(i, spec.trail(), px[i], py[i], pz[i]);
+                    maybePushTrailSample(i, spec.trail(), px[i], py[i], pz[i], simulationTime);
                 }
                 if (velocityOriented) {
                     double speedSq = vx[i] * vx[i] + vy[i] * vy[i] + vz[i] * vz[i];
@@ -624,8 +631,9 @@ public final class ParticleSimulator {
 
             trCount[slot] = 0;
             trHead[slot] = 0;
+            trExpiredThrough[slot] = Double.NEGATIVE_INFINITY;
             if (spec.trail() != null) {
-                maybePushTrailSample(slot, spec.trail(), px[slot], py[slot], pz[slot]);
+                maybePushTrailSample(slot, spec.trail(), px[slot], py[slot], pz[slot], simulationTime);
             }
         }
     }
@@ -676,7 +684,7 @@ public final class ParticleSimulator {
         return takeCursorSlot();
     }
 
-    private void maybePushTrailSample(int slot, EmitterSpec.ParticleTrail trail, double x, double y, double z) {
+    private void maybePushTrailSample(int slot, EmitterSpec.ParticleTrail trail, double x, double y, double z, double at) {
         int base = slot * maxTrailPoints;
         int cap = Math.min(maxTrailPoints, trail.maxPoints());
         int count = trCount[slot];
@@ -695,6 +703,7 @@ public final class ParticleSimulator {
         trY[base + writeIdx] = y;
         trZ[base + writeIdx] = z;
         trAge[base + writeIdx] = 0.0f;
+        trBorn[base + writeIdx] = at;
         if (count == cap) {
             trHead[slot] = (trHead[slot] + 1) % maxTrailPoints;
         } else {
@@ -713,6 +722,7 @@ public final class ParticleSimulator {
         while (trCount[slot] > 0) {
             int oldestIdx = base + trHead[slot];
             if (trAge[oldestIdx] > maxAge) {
+                trExpiredThrough[slot] = trBorn[oldestIdx];
                 trHead[slot] = (trHead[slot] + 1) % maxTrailPoints;
                 trCount[slot]--;
             } else {
@@ -723,7 +733,7 @@ public final class ParticleSimulator {
 
     public void exportTo(ParticleBuffer pOut, TrailBuffer tOut) {
         pOut.clear();
-        tOut.clear();
+        tOut.beginSnapshot(simulationTime);
 
         for (int a = 0; a < activeCount; a++) {
             int i = activeSlots[a];
@@ -771,7 +781,7 @@ public final class ParticleSimulator {
 
             EmitterSpec.ParticleTrail trail = spec.trail();
             if (trail != null && trCount[i] >= 2) {
-                int strip = tOut.beginStrip(i, epoch[i], pPhaseVisit[i], additive, mat.texture());
+                int strip = tOut.beginStrip(i, epoch[i], pPhaseVisit[i], additive, mat.texture(), trExpiredThrough[i]);
                 int base = i * maxTrailPoints;
                 int head = trHead[i];
                 int count = trCount[i];
@@ -784,7 +794,7 @@ public final class ParticleSimulator {
                     float gg = (float) Math.clamp(trailRgbaTmp[1] * baseG[i], 0.0, 1.0);
                     float bb = (float) Math.clamp(trailRgbaTmp[2] * baseB[i], 0.0, 1.0);
                     float aa = (float) Math.clamp(trailRgbaTmp[3] * baseA[i] * (1.0 - ageFrac * 0.25), 0.0, 1.0);
-                    tOut.appendPoint(strip, trX[idx], trY[idx], trZ[idx], w, rr, gg, bb, aa);
+                    tOut.appendPoint(strip, trX[idx], trY[idx], trZ[idx], w, rr, gg, bb, aa, trBorn[idx]);
                 }
                 tOut.discardStripIfSinglePoint(strip);
             }
@@ -843,7 +853,8 @@ public final class ParticleSimulator {
             pz[i] = vorOz[i] + az * hNext + rotZ;
 
             if (spec.trail() != null) {
-                maybePushTrailSample(i, spec.trail(), px[i], py[i], pz[i]);
+                double at = simulationTime - (substeps - 1 - step) * subDt;
+                maybePushTrailSample(i, spec.trail(), px[i], py[i], pz[i], at);
             }
         }
     }

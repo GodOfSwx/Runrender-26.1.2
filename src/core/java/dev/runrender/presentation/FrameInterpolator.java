@@ -184,28 +184,82 @@ public final class FrameInterpolator {
             int outStrip = out.beginStrip(pIdx, epoch, visit, curr.stripAdditive(s), curr.stripTexture(s));
             int start = curr.stripStart(s);
             int prevStrip = prev.findMatchingStrip(pIdx, epoch, visit);
-            boolean canLerpHead = prevStrip >= 0 && prev.stripLength(prevStrip) >= 1;
-            int prevHeadIdx = canLerpHead ? prev.stripStart(prevStrip) + prev.stripLength(prevStrip) - 1 : -1;
-
-            for (int k = 0; k < len; k++) {
-                int cp = start + k;
-                if (k == len - 1 && canLerpHead) {
-                    out.appendPoint(outStrip,
-                            lerp(prev.x(prevHeadIdx), curr.x(cp), t),
-                            lerp(prev.y(prevHeadIdx), curr.y(cp), t),
-                            lerp(prev.z(prevHeadIdx), curr.z(cp), t),
-                            lerpF(prev.width(prevHeadIdx), curr.width(cp), t),
-                            lerpF(prev.r(prevHeadIdx), curr.r(cp), t),
-                            lerpF(prev.g(prevHeadIdx), curr.g(cp), t),
-                            lerpF(prev.b(prevHeadIdx), curr.b(cp), t),
-                            lerpF(prev.a(prevHeadIdx), curr.a(cp), t));
-                } else {
-                    out.appendPoint(outStrip,
-                            curr.x(cp), curr.y(cp), curr.z(cp),
-                            curr.width(cp), curr.r(cp), curr.g(cp), curr.b(cp), curr.a(cp));
+            int end = start + len;
+            if (t < 1 && prev.snapshotTime() < curr.snapshotTime()) {
+                revealTrail(prev, curr, prevStrip, s, start, end, t, out, outStrip);
+            } else {
+                for (int p = start; p < end; p++) {
+                    // Untimed buffers retain the original single moving-head behavior.
+                    if (p == end - 1 && prevStrip >= 0 && prev.stripLength(prevStrip) > 0
+                            && Double.isNaN(curr.snapshotTime()) && t < 1) {
+                        blendTrailPoint(prev, prev.stripStart(prevStrip) + prev.stripLength(prevStrip) - 1,
+                                curr, p, t, out, outStrip);
+                    } else {
+                        copyTrailPoint(curr, p, out, outStrip);
+                    }
                 }
             }
         }
+    }
+
+    private static void revealTrail(TrailBuffer prev, TrailBuffer curr, int prevStrip, int strip,
+                                    int start, int end, double t, TrailBuffer out, int outStrip) {
+        double before = prev.snapshotTime();
+        double at = lerp(before, curr.snapshotTime(), t);
+        double eps = 4 * Math.ulp(curr.snapshotTime());
+        // The ring is chronological. Its retained prefix is a suffix of the previous strip.
+        int fresh = end;
+        while (fresh > start && curr.born(fresh - 1) > before) fresh--;
+        int prevStart = prevStrip < 0 ? 0 : prev.stripStart(prevStrip);
+        int prevEnd = prevStrip < 0 ? 0 : prevStart + prev.stripLength(prevStrip);
+        int match = prevEnd - (fresh - start);
+        double expired = curr.expiredThrough(strip);
+        boolean continuous = prevEnd > prevStart && match >= prevStart && prev.born(prevEnd - 1) > expired;
+
+        // Reveal in actual sample-time order, including an uneven input/phase split.
+        int arrived = fresh;
+        while (arrived < end && curr.born(arrived) <= at + eps) arrived++;
+        double tipStart = arrived == fresh ? before : curr.born(arrived - 1);
+        boolean partial = arrived < end && (arrived > start || continuous) && at > tipStart + eps;
+
+        // Each not-yet-visible replacement leaves room for one ring-displaced row.
+        // Rows removed by lifetime expiry, rather than capacity, must stay gone.
+        if (continuous) {
+            int pending = end - arrived - (partial ? 1 : 0);
+            for (int p = Math.max(prevStart, match - pending); p < match; p++) {
+                if (prev.born(p) > expired) copyTrailPoint(prev, p, out, outStrip);
+            }
+        }
+        // Historical positions are immutable. Keep the existing stepped styling on
+        // interior rows, but return exact previous attributes at the left endpoint.
+        if (continuous && t == 0) {
+            for (int p = match; p < prevEnd; p++) copyTrailPoint(prev, p, out, outStrip);
+        } else {
+            boolean fadeHead = continuous && fresh == end;
+            int copyEnd = fadeHead ? arrived - 1 : arrived;
+            for (int p = start; p < copyEnd; p++) copyTrailPoint(curr, p, out, outStrip);
+            if (fadeHead) blendTrailPoint(prev, prevEnd - 1, curr, end - 1, t, out, outStrip);
+        }
+        if (partial) {
+            double blend = (at - tipStart) / (curr.born(arrived) - tipStart);
+            if (arrived == fresh && continuous) {
+                blendTrailPoint(prev, prevEnd - 1, curr, arrived, blend, out, outStrip);
+            } else {
+                blendTrailPoint(curr, arrived - 1, curr, arrived, blend, out, outStrip);
+            }
+        }
+        out.discardStripIfSinglePoint(outStrip);
+    }
+
+    private static void copyTrailPoint(TrailBuffer b, int p, TrailBuffer out, int strip) {
+        out.appendPoint(strip, b.x(p), b.y(p), b.z(p), b.width(p), b.r(p), b.g(p), b.b(p), b.a(p));
+    }
+
+    private static void blendTrailPoint(TrailBuffer a, int i, TrailBuffer b, int j,
+                                        double t, TrailBuffer out, int strip) {
+        out.appendPoint(strip, lerp(a.x(i), b.x(j), t), lerp(a.y(i), b.y(j), t), lerp(a.z(i), b.z(j), t),
+                lerpF(a.width(i), b.width(j), t), lerpF(a.r(i), b.r(j), t),
+                lerpF(a.g(i), b.g(j), t), lerpF(a.b(i), b.b(j), t), lerpF(a.a(i), b.a(j), t));
     }
 
     private static void interpolateRibbons(RibbonBuffer prev, RibbonBuffer curr, double t, RibbonBuffer out) {
