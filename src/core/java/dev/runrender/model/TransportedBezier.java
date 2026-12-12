@@ -145,17 +145,30 @@ public final class TransportedBezier implements PathSpec {
 
     @Override
     public void sampleInto(double progress, double[] outPos, double[] outBasis) {
-        if (distance == null) curve.sampleInto(progress, outPos, outBasis);
-        else distance.sampleInto(progress, outPos, outBasis);
-        if (Double.isNaN(progress)) return;
-        int count = curve.segments().size();
-        double raw = distance == null ? Math.clamp(progress, 0.0, 1.0) * count : distance.rawParameterAt(progress);
-        int segment = Math.min(count - 1, (int) raw);
-        double t = raw - segment;
+        if (Double.isNaN(progress)) {
+            curve.sampleInto(progress, outPos, outBasis);
+            return;
+        }
+        double target = distance == null ? Double.NaN : distance.targetDistance(progress);
+        int segment;
+        double t;
+        if (Double.isNaN(target)) {
+            double raw = Math.clamp(progress, 0.0, 1.0) * segments.length;
+            segment = Math.min(segments.length - 1, (int) raw);
+            t = raw - segment;
+        } else {
+            // Keep the segment index separate from t: summing them can round up
+            // to the outgoing segment even when the arc-length interval is incoming.
+            int interval = distance.intervalAtDistance(target);
+            segment = distance.segmentAtInterval(interval);
+            t = distance.localParameterAt(interval, target);
+        }
+        var cubic = curve.segments().get(segment);
+        PathSpec.Bezier.positionInto(cubic, t, outPos);
         var table = segments[segment];
         int found = Arrays.binarySearch(table.times, t);
         int knot = found < 0 ? -found - 2 : found;
-        PathSpec.Bezier.tangentInto(curve.segments().get(segment), t, outBasis);
+        PathSpec.Bezier.tangentInto(cubic, t, outBasis);
         boolean valid = usable(outBasis);
         double tx = outBasis[0], ty = outBasis[1], tz = outBasis[2];
         System.arraycopy(table.frames, knot * 9, outBasis, 0, 9);

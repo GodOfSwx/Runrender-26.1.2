@@ -2,6 +2,9 @@ package dev.runrender;
 
 import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.*;
+import dev.runrender.presentation.RenderSnapshot;
+import dev.runrender.simulation.SkillSimulator;
+import dev.runrender.simulation.SpaceTransform;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -132,6 +135,63 @@ final class TransportedBezierTest {
         }
         stable.sampleInto(1.0, pos, basis);
         assertArrayEquals(new double[]{segment.p3().x(), segment.p3().y(), segment.p3().z()}, pos);
+    }
+
+    private static final String CORNER_DOCUMENT = """
+            {"vdf_version":2,"id":"test:corner","phases":{"show":{"duration":2,"elements":[
+              {"id":"marker","duration":2,"path":{"kind":"BEZIER","parameterization":"%s",
+              "orientationMode":"%s","segments":[%s]},"mesh":{"shape":"CUBE"}}]}}}
+            """;
+    private static final String STATIONARY_SEGMENT = """
+            {"p0":[0,0,0],"p1":[0,0,0],"p2":[0,0,0],"p3":[0,0,0]},
+            """;
+    private static final String CORNER_SEGMENTS = """
+            {"p0":[0,0,0],"p1":[1,0,0],"p2":[2,0,0],"p3":[3,0,0]},
+            {"p0":[3,0,0],"p1":[3,0,1],"p2":[3,0,2],"p3":[3,0,3]}
+            """;
+
+    @Test
+    void arcLengthPositionsAndTransportedFramesUseTheSameSideAtARightAngle() {
+        for (int padding : new int[]{0, 31, 62}) {
+            assertCorner("ARC_LENGTH", padding, true);
+        }
+    }
+
+    @Test
+    void parametricRightAngleStillSelectsOutgoingSideAtTheExactJoin() {
+        assertCorner("PARAMETRIC", 0, false);
+    }
+
+    private static void assertCorner(String timing, int padding, boolean incomingAtJoin) {
+        var ref = corner(timing, "REFERENCE_UP", padding).phase("show").elements().getFirst().path();
+        var definition = corner(timing, "TRANSPORT", padding);
+        var sim = new SkillSimulator(definition, SpaceTransform.IDENTITY);
+        var snapshot = RenderSnapshot.createDefault();
+        var phase = definition.phase("show");
+        var position = new double[3];
+        var basis = new double[9];
+        var keys = new String[0];
+        var values = new double[0];
+        for (double t : new double[]{Math.nextUp(0.5), 0.5, Math.nextDown(0.5), 0.5 - 1.0/240, 0.5 + 1.0/240}) {
+            ref.sampleInto(t, position, basis);
+            sim.stepPhaseTick(phase, 1, t * 2, t * 2, 0, keys, values, 0, snapshot);
+            var element = snapshot.elements();
+            assertTrue(element.active(0));
+            assertEquals(position[0], element.x(0));
+            assertEquals(position[1], element.y(0));
+            assertEquals(position[2], element.z(0));
+            if (t == 0.5) assertArrayEquals(new double[]{3, 0, 0}, position);
+            boolean incoming = t < 0.5 || (t == 0.5 && incomingAtJoin);
+            assertEquals(incoming ? 1.0 : 0.0, element.rawBasis()[6], 1e-12, "Forward X at " + t);
+            assertEquals(0.0, element.rawBasis()[7], 1e-12, "Forward Y at " + t);
+            assertEquals(incoming ? 0.0 : 1.0, element.rawBasis()[8], 1e-12, "Forward Z at " + t);
+            assertEquals(1.0, dot(basis, 6, element.rawBasis(), 6), 1e-12);
+        }
+    }
+
+    static SkillDefinition corner(String timing, String orientation, int padding) {
+        return VdfJsonReader.load(CORNER_DOCUMENT.formatted(timing, orientation,
+                STATIONARY_SEGMENT.repeat(padding) + CORNER_SEGMENTS));
     }
 
     @Test

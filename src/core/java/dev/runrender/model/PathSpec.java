@@ -43,6 +43,12 @@ public sealed interface PathSpec permits PathSpec.Point, PathSpec.Linear, PathSp
         }
 
         static void sampleSegmentInto(BezierSegment s, double t, double[] outPos, double[] outBasis) {
+            positionInto(s, t, outPos);
+            tangentInto(s, t, outBasis);
+            Orientation.fromForward(outBasis[0], outBasis[1], outBasis[2], outBasis, 0);
+        }
+
+        static void positionInto(BezierSegment s, double t, double[] outPos) {
             double inv = 1.0 - t;
             double b0 = inv * inv * inv;
             double b1 = 3.0 * inv * inv * t;
@@ -51,9 +57,6 @@ public sealed interface PathSpec permits PathSpec.Point, PathSpec.Linear, PathSp
             outPos[0] = b0 * s.p0().x() + b1 * s.p1().x() + b2 * s.p2().x() + b3 * s.p3().x();
             outPos[1] = b0 * s.p0().y() + b1 * s.p1().y() + b2 * s.p2().y() + b3 * s.p3().y();
             outPos[2] = b0 * s.p0().z() + b1 * s.p1().z() + b2 * s.p2().z() + b3 * s.p3().z();
-
-            tangentInto(s, t, outBasis);
-            Orientation.fromForward(outBasis[0], outBasis[1], outBasis[2], outBasis, 0);
         }
 
         static void tangentInto(BezierSegment s, double t, double[] out) {
