@@ -4,6 +4,7 @@ import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.*;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -67,6 +68,72 @@ final class TransportedBezierTest {
         }
     }
 
+    static final String TIGHT_TURN = """
+            {"kind":"BEZIER"%s,"segments":[{
+              "p0":[0,0,0],"p1":[-0.16933333333333334,0.00017204266666666669,1e-7],
+              "p2":[-0.17200000000000001,0.000005418666666666683,2e-7],
+              "p3":[-0.008000000000000007,0.00016679466666666664,3e-7]}]}
+            """;
+
+    @Test
+    void smoothNearReversalDoesNotRollAbruptlyInEitherTimingMode() {
+        for (boolean arcLength : new boolean[]{false, true}) {
+            String timing = arcLength ? ",\"parameterization\":\"ARC_LENGTH\"" : "";
+            var legacy = load(TIGHT_TURN.formatted(timing));
+            var stable = load(TIGHT_TURN.formatted(timing + ",\"orientationMode\":\"TRANSPORT\""));
+            double a = arcLength ? 0.515996111215803 : 0.5109345;
+            double b = arcLength ? 0.515996111590794 : 0.510935;
+            var position = new double[3];
+            var expected = new double[3];
+            var before = new double[9];
+            var after = new double[9];
+            var scratch = new double[9];
+            stable.sampleInto(a, position, before);
+            legacy.sampleInto(a, expected, scratch);
+            assertArrayEquals(expected, position);
+            stable.sampleInto(b, position, after);
+            legacy.sampleInto(b, expected, scratch);
+            assertArrayEquals(expected, position);
+            assertEquals(1.0, dot(after, 6, scratch, 6), 1e-10);
+            assertTrue(dot(before, 0, after, 0) > 0.999999, "Roll must stay continuous");
+            stable.sampleInto(0.99, position, scratch);
+            stable.sampleInto(0.01, position, scratch);
+            stable.sampleInto(b, position, scratch);
+            assertArrayEquals(after, scratch);
+        }
+    }
+
+    @Test
+    void tightTurnMatchesDenseReferenceEvenWithSixtyFourSegments() {
+        var source = assertInstanceOf(PathSpec.Bezier.class, load(TIGHT_TURN.formatted("")));
+        var segment = source.segments().getFirst();
+        var path = new ArrayList<PathSpec.BezierSegment>();
+        for (int i = 0; i < 31; i++) path.add(pauseAt(segment.p0()));
+        path.add(segment);
+        for (int i = 0; i < 32; i++) path.add(pauseAt(segment.p3()));
+        var stable = new TransportedBezier(new PathSpec.Bezier(CoordSpace.LOCAL, path), false);
+        var pos = new double[3];
+        var basis = new double[9];
+        var tangentBasis = new double[9];
+        var reference = new double[9];
+        source.sampleInto(0, pos, reference);
+        for (int i = 0; i <= 8000; i++) {
+            double t = 0.5079 + i * 2.5e-8;
+            source.sampleInto(t, pos, tangentBasis);
+            Orientation.alignBasisShortestArc(reference, 0, EmitterSpec.MeshForwardAxis.POS_Z,
+                    tangentBasis[6], tangentBasis[7], tangentBasis[8]);
+            if (i % 97 == 0) {
+                stable.sampleInto((31 + t) / 64, pos, basis);
+                assertTrue(dot(reference, 0, basis, 0) > 0.99999, "Mismatch at " + t);
+                assertEquals(1.0, dot(basis, 6, tangentBasis, 6), 1e-10);
+                assertEquals(1.0, dot(basis, 0, basis, 0), 1e-10);
+                assertEquals(0.0, dot(basis, 0, basis, 6), 1e-10);
+            }
+        }
+        stable.sampleInto(1.0, pos, basis);
+        assertArrayEquals(new double[]{segment.p3().x(), segment.p3().y(), segment.p3().z()}, pos);
+    }
+
     @Test
     void stationaryKnotsAndPathsDoNotCreateAnInvalidBasis() {
         var p0 = new Vec3(0, 0, 0);
@@ -83,6 +150,25 @@ final class TransportedBezierTest {
         var point = new TransportedBezier(new PathSpec.Bezier(CoordSpace.LOCAL, List.of(pause)), true);
         point.sampleInto(0.5, xyz, basis);
         assertArrayEquals(new double[] {1,0,0,0,1,0,0,0,1}, basis);
+    }
+
+    @Test
+    void aTrueCuspCanReverseForwardWithoutFlippingTheRightAxis() {
+        var origin = Vec3.ZERO;
+        var tip = new Vec3(1, 0, 0);
+        var segment = new PathSpec.BezierSegment(origin, tip, tip, origin);
+        var path = new TransportedBezier(new PathSpec.Bezier(CoordSpace.LOCAL, List.of(segment)), false);
+        var p = new double[3];
+        var before = new double[9];
+        var at = new double[9];
+        var after = new double[9];
+        path.sampleInto(0.499, p, before);
+        path.sampleInto(0.5, p, at);
+        path.sampleInto(0.501, p, after);
+        assertEquals(-1.0, dot(before, 6, after, 6), 1e-10);
+        assertEquals(1.0, dot(before, 0, after, 0), 1e-10);
+        assertEquals(1.0, dot(at, 0, at, 0), 1e-10);
+        assertEquals(0.0, dot(at, 0, at, 6), 1e-10);
     }
 
     @Test
@@ -106,7 +192,7 @@ final class TransportedBezierTest {
 
     private static PathSpec.BezierSegment pauseAt(Vec3 p) { return new PathSpec.BezierSegment(p, p, p, p); }
     static PathSpec path(String options) { return load(PATH.formatted(options)); }
-    private static PathSpec load(String path) {
+    static PathSpec load(String path) {
         return VdfJsonReader.load(DOCUMENT.formatted(path)).phases().get("show").elements().getFirst().path();
     }
 
