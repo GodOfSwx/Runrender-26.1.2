@@ -1,11 +1,17 @@
 package dev.runrender.model;
 
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.PriorityQueue;
 
 /** Opt-in distance-based sampling of a continuous piecewise cubic Bézier. */
 public final class ArcLengthBezier implements PathSpec {
     public static final int MAX_SEGMENTS = 64;
     private static final int MAX_INTERVALS = 2048;
+    private static final int MAX_DEPTH = 24;
+    private static final double RELATIVE_TOLERANCE = 1e-7;
+    private static final Comparator<Interval> WORST_FIRST = Comparator
+            .comparingDouble(Interval::error).reversed().thenComparingDouble(Interval::from);
     private static final double JOIN_EPSILON = 1e-7;
     private final PathSpec.Bezier curve;
     private final double[] endDistance;
@@ -19,9 +25,8 @@ public final class ArcLengthBezier implements PathSpec {
         if (count > MAX_SEGMENTS) {
             throw new VdfException("MODEL_PATH", "segments", "ARC_LENGTH supports at most " + MAX_SEGMENTS + " segments");
         }
-        // A uniform depth ceiling per segment gives a strict path-wide table bound.
-        int depth = 31 - Integer.numberOfLeadingZeros(MAX_INTERVALS / count);
-        Builder builder = new Builder();
+        var leaves = new PriorityQueue<>(WORST_FIRST);
+        double scale = 0.0;
         Vec3 end = null;
         for (int i = 0; i < count; i++) {
             var s = segments.get(i);
@@ -29,14 +34,26 @@ public final class ArcLengthBezier implements PathSpec {
                 throw new VdfException("MODEL_PATH", "segments[" + i + "].p0",
                         "ARC_LENGTH segments must join end to start");
             }
-            double perimeter = distance(s.p0(), s.p1()) + distance(s.p1(), s.p2()) + distance(s.p2(), s.p3());
-            if (!Double.isFinite(perimeter)) {
+            var interval = interval(s.p0(), s.p1(), s.p2(), s.p3(), i, i + 1.0, 0);
+            if (!Double.isFinite(interval.length)) {
                 throw new VdfException("MODEL_PATH", "segments[" + i + "]", "ARC_LENGTH path length must be finite");
             }
-            subdivide(s.p0(), s.p1(), s.p2(), s.p3(), i, i + 1.0, depth,
-                    Math.max(1e-8, perimeter * 0.0002), builder);
+            // Stationary segments contribute no time and do not occupy the refinement budget.
+            if (interval.length > 0.0) {
+                leaves.add(interval);
+                scale = Math.max(scale, interval.length);
+            }
             end = s.p3();
         }
+        // Spend the shared interval budget on the largest remaining error anywhere on the path.
+        double tolerance = scale * RELATIVE_TOLERANCE;
+        while (leaves.size() < MAX_INTERVALS && !leaves.isEmpty() && leaves.element().error > tolerance) {
+            subdivide(leaves.remove(), leaves);
+        }
+        var ordered = leaves.toArray(Interval[]::new);
+        Arrays.sort(ordered, Comparator.comparingDouble(Interval::from));
+        Builder builder = new Builder();
+        for (var interval : ordered) builder.append(interval.length, interval.from, interval.to);
         endDistance = Arrays.copyOf(builder.endDistance, builder.size);
         from = Arrays.copyOf(builder.from, builder.size);
         to = Arrays.copyOf(builder.to, builder.size);
@@ -60,20 +77,26 @@ public final class ArcLengthBezier implements PathSpec {
         PathSpec.Bezier.sampleSegmentInto(curve.segments().get(segment), t, outPos, outBasis);
     }
 
-    private static void subdivide(Vec3 a, Vec3 b, Vec3 c, Vec3 d, double t0, double t1,
-                                  int remaining, double tolerance, Builder out) {
+    private record Interval(Vec3 a, Vec3 b, Vec3 c, Vec3 d, double from, double to,
+                            int depth, double length, double error) {}
+
+    private static Interval interval(Vec3 a, Vec3 b, Vec3 c, Vec3 d, double from, double to, int depth) {
         double chord = distance(a, d);
-        if (remaining == 0 || (distance(b, a.mix(d, 1.0 / 3)) <= tolerance
-                && distance(c, a.mix(d, 2.0 / 3)) <= tolerance)) {
-            // Control-point deviation also catches collinear curves with nonlinear speed.
-            out.append(chord, t0, t1);
-            return;
-        }
-        Vec3 ab = a.mix(b, 0.5), bc = b.mix(c, 0.5), cd = c.mix(d, 0.5);
+        double polygon = distance(a, b) + distance(b, c) + distance(c, d);
+        // Chord and control polygon respectively under- and over-estimate distance.
+        double length = chord + (polygon - chord) * 0.5;
+        // Chord-vs-polygon alone misses collinear motion with nonuniform speed.
+        double error = depth == MAX_DEPTH || polygon == 0.0 ? 0.0
+                : Math.max(distance(b, a.mix(d, 1.0 / 3)), distance(c, a.mix(d, 2.0 / 3)));
+        return new Interval(a, b, c, d, from, to, depth, length, error);
+    }
+
+    private static void subdivide(Interval i, PriorityQueue<Interval> out) {
+        Vec3 ab = i.a.mix(i.b, 0.5), bc = i.b.mix(i.c, 0.5), cd = i.c.mix(i.d, 0.5);
         Vec3 abc = ab.mix(bc, 0.5), bcd = bc.mix(cd, 0.5), middle = abc.mix(bcd, 0.5);
-        double tm = (t0 + t1) * 0.5;
-        subdivide(a, ab, abc, middle, t0, tm, remaining - 1, tolerance, out);
-        subdivide(middle, bcd, cd, d, tm, t1, remaining - 1, tolerance, out);
+        double tm = (i.from + i.to) * 0.5;
+        out.add(interval(i.a, ab, abc, middle, i.from, tm, i.depth + 1));
+        out.add(interval(middle, bcd, cd, i.d, tm, i.to, i.depth + 1));
     }
 
     private static double distance(Vec3 a, Vec3 b) {
