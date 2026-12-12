@@ -11,8 +11,9 @@ final class VfxFrameCapture {
             + "plain_vertices,textured_vertices,interp_ns,geom_ns,submit_cpu_ns,extract_and_submit_cpu_ns,"
             + "terrain_extract_cpu_ns,custom_pass_cpu_ns,visible_playbacks,sampled_playbacks,budget_vertices,"
             + "dropped_quads,budget_limited,gpu_status,gpu_pass_mask,gpu_mesh_ns,gpu_distortion_ns,"
-            + "gpu_raymarch_ns,gpu_soft_ns\n";
-    private static final int COLUMNS = 25;
+            + "gpu_raymarch_ns,gpu_soft_ns,trail_lod_on,particle_trail_points_skipped,ribbon_segments_skipped\n";
+    private static final int LOD_FLAG = 25;
+    private static final int COLUMNS = 28;
     private static final int GPU_STATUS = 19;
     private static final int GPU_MESH = 21;
     static final int GPU_NONE = 0, GPU_PENDING = 1, GPU_COMPLETE = 2, GPU_DROPPED = 3;
@@ -78,7 +79,18 @@ final class VfxFrameCapture {
         rows[i++] = limited ? 1 : 0;
         rows[i++] = gpuStatus;
         rows[i] = gpuMask;
+        int lod = (size - 1) * COLUMNS + LOD_FLAG;
+        rows[lod] = rows[lod + 1] = rows[lod + 2] = 0L;
         if (isFull()) stop();
+    }
+
+    void recordTrailLod(long seq, long epoch, boolean active, long trailPoints, long ribbonSegments) {
+        if (size == 0) return;
+        int i = (size - 1) * COLUMNS;
+        if (rows[i] != seq || rows[i + 1] != epoch) return;
+        rows[i + LOD_FLAG] = active ? 1 : 0;
+        rows[i + LOD_FLAG + 1] = active ? trailPoints : 0;
+        rows[i + LOD_FLAG + 2] = active ? ribbonSegments : 0;
     }
 
     void recordGpu(long seq, long epoch, long meshNs, long distortionNs, long raymarchNs, long softNs) {
@@ -129,7 +141,7 @@ final class VfxFrameCapture {
                 if (col != 0) out.write(',');
                 if (col == GPU_STATUS) {
                     out.write(GPU_STATUS_NAMES[status]);
-                } else if (col >= GPU_MESH && (status != GPU_COMPLETE || (mask & (1 << (col - GPU_MESH))) == 0)) {
+                } else if (col >= GPU_MESH && col < GPU_MESH + 4 && (status != GPU_COMPLETE || (mask & (1 << (col - GPU_MESH))) == 0)) {
                     // Not sampled, not available yet, or rejected: never report it as a zero-duration draw.
                     continue;
                 } else {

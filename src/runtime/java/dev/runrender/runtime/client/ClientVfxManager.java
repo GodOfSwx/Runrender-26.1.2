@@ -158,6 +158,10 @@ public final class ClientVfxManager {
                         .executes(ctx -> vertexPerfCommand(ctx.getSource(), null))
                         .then(Commands.literal("on").executes(ctx -> vertexPerfCommand(ctx.getSource(), true)))
                         .then(Commands.literal("off").executes(ctx -> vertexPerfCommand(ctx.getSource(), false))))
+                .then(Commands.literal("trail-lod")
+                        .executes(ctx -> trailLodCommand(ctx.getSource(), null))
+                        .then(Commands.literal("on").executes(ctx -> trailLodCommand(ctx.getSource(), true)))
+                        .then(Commands.literal("off").executes(ctx -> trailLodCommand(ctx.getSource(), false))))
                 .then(Commands.literal("capture")
                         .executes(ctx -> capturePerfCommand(ctx.getSource(), "status"))
                         .then(Commands.literal("start").executes(ctx -> capturePerfCommand(ctx.getSource(), "start")))
@@ -241,6 +245,16 @@ public final class ClientVfxManager {
         }
         source.sendSuccess(() -> Component.literal("QuadBatch.render CPU timing: "
                 + (VfxPerfMonitor.isVertexTiming() ? "ON" : "OFF")), false);
+        return 1;
+    }
+
+    private static int trailLodCommand(CommandSourceStack source, Boolean enabled) {
+        if (enabled != null && !VfxPerfMonitor.setTrailLodEnabled(enabled)) {
+            source.sendFailure(Component.literal("Hãy lưu CSV trước khi đổi chế độ vệt."));
+            return 0;
+        }
+        source.sendSuccess(() -> Component.literal("Trial trail LOD: "
+                + (VfxPerfMonitor.isTrailLodEnabled() ? "ON" : "OFF (full detail)")), false);
         return 1;
     }
 

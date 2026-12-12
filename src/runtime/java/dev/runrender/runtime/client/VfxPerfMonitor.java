@@ -47,6 +47,7 @@ public final class VfxPerfMonitor {
 
     private static volatile boolean enabled;
     private static boolean vertexTiming;
+    private static boolean trailLodEnabled; // Experimental quality mode; full detail at startup.
     private static final VfxFrameCapture CAPTURE = new VfxFrameCapture(VfxFrameCapture.CAPACITY);
     private static ThreadMXBean heapMeter;
 
@@ -86,6 +87,7 @@ public final class VfxPerfMonitor {
     private static long frameSubmitCpuNs;
     private static long frameVertexCpuNs, framePlainVertices, frameTexturedVertices;
     private static int frameVertexCalls;
+    private static long frameTrailLodPoints, frameRibbonLodSegments;
     private static long frameTerrainExtractNs, frameAttachedExtractNs;
     private static boolean frameHadVfx;
     private static int frameActiveEffects;
@@ -298,6 +300,7 @@ public final class VfxPerfMonitor {
         framePassCpuNs = 0L;
         frameSubmitCpuNs = frameVertexCpuNs = framePlainVertices = frameTexturedVertices = 0L;
         frameVertexCalls = 0;
+        frameTrailLodPoints = frameRibbonLodSegments = 0L;
         frameTerrainExtractNs = frameAttachedExtractNs = 0L;
         frameHadVfx = false;
         frameActiveEffects = 0;
@@ -346,6 +349,22 @@ public final class VfxPerfMonitor {
 
     static boolean isVertexTiming() { return vertexTiming; }
 
+    static boolean setTrailLodEnabled(boolean value) {
+        if (CAPTURE.isRecording()) return false;
+        trailLodEnabled = value;
+        return true;
+    }
+
+    static boolean isTrailLodEnabled() { return trailLodEnabled; }
+
+    static void noteTrailLodReduction(int points) {
+        if (enabled) frameTrailLodPoints += points;
+    }
+
+    static void noteRibbonLodReduction(int segments) {
+        if (enabled) frameRibbonLodSegments += segments;
+    }
+
     static boolean startCapture() {
         if (!enabled || CAPTURE.isRecording() || CAPTURE.size() != 0) return false;
         CAPTURE.start();
@@ -379,6 +398,7 @@ public final class VfxPerfMonitor {
                 PLAYBACK_CPU.currentGeometry(), frameSubmitCpuNs, frameExtractSubmitCpuNs,
                 frameTerrainExtractNs, framePassCpuNs, frameActiveEffects, PLAYBACK_CPU.currentCalls(),
                 frameBudgetVertices, frameDroppedQuads, frameLimited, gpuState, validGpuBucket ? FRAME_PASS_MASK[slot] : 0);
+        CAPTURE.recordTrailLod(currentGpuFrameSeq, resetEpoch, trailLodEnabled, frameTrailLodPoints, frameRibbonLodSegments);
     }
 
     static void endPlaybackSplit(long startNs, long afterInterpolationNs) {

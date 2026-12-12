@@ -22,6 +22,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Vector3f;
 
 import java.util.*;
 import java.util.function.BooleanSupplier;
@@ -52,6 +53,8 @@ public final class VfxPlayback {
     private VolumeSlicer.QuadOutput volumeQuads;
     private final Map<String, Identifier> textureCache = new HashMap<>();
     private final double[] particleBasis = new double[9];
+    private final Vector3f trailForward = new Vector3f();
+    private boolean farTrailLod;
 
     private boolean looping;
     private long serverStartTick = Long.MIN_VALUE;
@@ -628,10 +631,14 @@ public final class VfxPlayback {
                 space.applySubTickEntityPose(interp, alpha, fraction);
             }
             submitElements(interp.elements(), useGpuMeshes, frame, distortionAvailable);
+            farTrailLod = VfxPerfMonitor.isTrailLodEnabled() && state.pos != null && state.orientation != null
+                    && state.projectionMatrix != null && ParticleTrailLod.distant(farTrailLod,
+                            geometry.cameraSortDistanceSq(), state.projectionMatrix.m11());
+            if (farTrailLod) state.orientation.transform(trailForward.set(0, 0, -1));
             submitRibbons(interp.ribbons(), interp.elements().effectTime());
             submitArcs(interp.arcs());
             submitParticles(interp.particles(), useGpuMeshes, frame);
-            submitTrails(interp.trails());
+            submitTrails(interp.trails(), state.pos);
             if (interp.volumes().count() > 0 && (frame == null || frame.fits(4))) submitVolumes(state, interp.volumes());
             if (splitStart != 0L) VfxPerfMonitor.endPlaybackSplit(splitStart, splitAfterSample);
         }
@@ -777,8 +784,7 @@ public final class VfxPlayback {
                     geometry.ribbonQuads += submitSlash(geometry, geometry.batch(tex, false), smoothed);
                 } else {
                     var batch = boundSlashUv ? geometry.batch(tex, false) : geometry.repeatingRibbonBatch(tex);
-                    geometry.ribbonQuads += submitEnhancedRibbon(geometry, batch, smoothed, rb.facingMode(s),
-                            rb.tubeSides(s), rb.tileLength(s), scroll, twist, time, boundSlashUv);
+                    geometry.ribbonQuads += submitEnhancedRibbon(batch, smoothed, rb, s, time, boundSlashUv);
                 }
                 continue;
             }
@@ -807,18 +813,22 @@ public final class VfxPlayback {
         }
     }
 
-    static int submitEnhancedRibbon(VfxGeometry geometry, VfxGeometry.QuadBatch batch, RibbonBuffer smoothed,
-                                    byte facing, int sides, float tileLength, float scroll, float twist,
-                                    double time, boolean boundedSlashUv) {
-        geometry.beginAnimatedRibbon(tileLength, twist, scroll, time, boundedSlashUv);
+    private int submitEnhancedRibbon(VfxGeometry.QuadBatch batch, RibbonBuffer smoothed, RibbonBuffer source,
+                                     int s, double time, boolean boundedSlashUv) {
+        geometry.beginAnimatedRibbon(source.tileLength(s), source.twistRate(s), source.uvScroll(s), time, boundedSlashUv);
         for (int p = 0; p < smoothed.pointCount(); p++) {
             geometry.stripPoint(smoothed.x(p), smoothed.y(p), smoothed.z(p), smoothed.width(p),
                     color(smoothed.a(p), smoothed.r(p), smoothed.g(p), smoothed.b(p)),
                     smoothed.nx(p), smoothed.ny(p), smoothed.nz(p), smoothed.dist(p));
         }
-        return switch (facing) {
+        return switch (source.facingMode(s)) {
             case RibbonBuffer.FACING_CROSS -> geometry.finishCrossStrip(batch);
-            case RibbonBuffer.FACING_TUBE -> geometry.finishTubeStrip(batch, sides);
+            case RibbonBuffer.FACING_TUBE -> {
+                // Only built-in materials with exactly one generated row per source interval.
+                int lodPoints = farTrailLod && source.subdivisions(s) == 2 && source.style(s) != Style.AUTO
+                        ? source.stripLength(s) : 0;
+                yield geometry.finishTubeStrip(batch, source.tubeSides(s), lodPoints, trailForward);
+            }
             default -> geometry.finishSurfaceStrip(batch);
         };
     }
@@ -921,8 +931,10 @@ public final class VfxPlayback {
         }
     }
 
-    private void submitTrails(TrailBuffer tb) {
+    private void submitTrails(TrailBuffer tb, Vec3 eye) {
         int strips = tb.stripCount();
+        if (strips == 0) return;
+        int skipped = 0;
         for (int s = 0; s < strips; s++) {
             if (!geometry.canBatch(4)) break;
             int len = tb.stripLength(s);
@@ -930,8 +942,14 @@ public final class VfxPlayback {
             int start = tb.stripStart(s);
             var tex = texId(tb.stripTexture(s));
             var batch = geometry.batch(tex, tb.stripAdditive(s));
+            boolean thin = farTrailLod && ParticleTrailLod.eligible(tb, s, eye.x, eye.y, eye.z,
+                    trailForward.x, trailForward.y, trailForward.z);
             geometry.beginStrip();
             for (int k = 0; k < len; k++) {
+                if (thin && ParticleTrailLod.skip(tb, s, k, eye.x, eye.y, eye.z)) {
+                    skipped++;
+                    continue;
+                }
                 int p = start + k;
                 geometry.stripPoint(tb.x(p), tb.y(p), tb.z(p), tb.width(p),
                         color(tb.a(p), tb.r(p), tb.g(p), tb.b(p)));
@@ -940,6 +958,7 @@ public final class VfxPlayback {
                     ? geometry.finishGlowStrip(batch, 0.34)
                     : geometry.finishStrip(batch);
         }
+        if (skipped != 0) VfxPerfMonitor.noteTrailLodReduction(skipped);
     }
 
     private void submitVolumes(CameraRenderState state, VolumeBuffer vb) {

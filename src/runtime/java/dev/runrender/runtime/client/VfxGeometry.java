@@ -1099,7 +1099,13 @@ public final class VfxGeometry {
 
     /** Extrudes the current strip as a 3D closed tubular mesh along parallel-transport frames. */
     int finishTubeStrip(QuadBatch batch, int sides) {
+        return finishTubeStrip(batch, sides, 0, null);
+    }
+
+    int finishTubeStrip(QuadBatch batch, int sides, int lodSourcePoints, Vector3f forward) {
         if (stripSize < 2) return 0;
+        boolean lod = lodSourcePoints > 0 && forward != null && RibbonTubeLod.eligible(
+                strip, stripSize, lodSourcePoints, forward.x, forward.y, forward.z);
         int n = Math.clamp(sides, 3, MAX_TUBE_SIDES);
         ensureTubeCircle(n);
 
@@ -1108,7 +1114,7 @@ public final class VfxGeometry {
         int[] pCol = tubePrevCol, cCol = tubeCurrCol;
         double prevTx = 0, prevTy = 0, prevTz = 1;
         float prevV = 0.0f;
-        int quads = 0;
+        int quads = 0, prevRow = -1, merged = 0;
 
         for (int row = 0; row < stripSize; row++) {
             int i = row * 7;
@@ -1136,6 +1142,12 @@ public final class VfxGeometry {
             }
             side.normalize();
             previousSide.set(side); // Save the untwisted frame so twist is not accumulated per row.
+            // Transport through every original row. Only omit extrusion of redundant generated
+            // midpoints; keep every source ring and all rows in the first and last source spans.
+            if (lod && (row & 1) != 0 && row > 1 && row < stripSize - 2
+                    && RibbonTubeLod.redundant(row, strip, stripColors, stripDist, stripTwistRadians, stripTileLength)) {
+                continue;
+            }
             twistStripSide(row);
             tangent.cross(side, tubeBinormal).normalize();
 
@@ -1160,8 +1172,9 @@ public final class VfxGeometry {
 
             float v = stripV(row);
 
-            if (row > 0 && (ARGB.alpha(stripColors[row - 1]) > 0 || ARGB.alpha(baseColor) > 0)) {
+            if (prevRow >= 0 && (ARGB.alpha(stripColors[prevRow]) > 0 || ARGB.alpha(baseColor) > 0)) {
                 if (!canEmitShape(n * 4)) break;
+                merged += row - prevRow - 1;
                 float uStep = 1.0f / n;
                 for (int j = 0; j < n; j++) {
                     float u0 = j * uStep;
@@ -1179,7 +1192,9 @@ public final class VfxGeometry {
             double[] tmpZ = pZ; pZ = cZ; cZ = tmpZ;
             int[] tmpCol = pCol; pCol = cCol; cCol = tmpCol;
             prevV = v;
+            prevRow = row;
         }
+        if (merged != 0) VfxPerfMonitor.noteRibbonLodReduction(merged);
         return quads;
     }
 

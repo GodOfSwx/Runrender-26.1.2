@@ -26,7 +26,7 @@ final class VfxFrameCaptureTest {
         cpu(trace, 10, 1, 1_000_000L, false, VfxFrameCapture.GPU_NONE, 0);
         cpu(trace, 11, 1, 701_000_000L, true, VfxFrameCapture.GPU_NONE, 0);
         var data = csv(trace);
-        assertEquals(25, data.getFirst().size());
+        assertEquals(28, data.getFirst().size());
         assertEquals(List.of("", "0", "", "", "", ""), data.get(1).subList(2, 8));
         assertEquals(List.of("700000000", "1", "17", "2", "12", "24"), data.get(2).subList(2, 8));
         assertEquals(List.of("none", "0", "", "", "", ""), data.get(2).subList(19, 25));
@@ -65,5 +65,22 @@ final class VfxFrameCaptureTest {
         cpu(trace, 802, 9, 60, false, VfxFrameCapture.GPU_NONE, 0);
         assertEquals(1, trace.size());
         assertEquals("", csv(trace).get(1).get(21));
+    }
+
+    @Test
+    void appendsLodCountsEvenWhenNoGpuPassWasSampled() throws Exception {
+        var trace = new VfxFrameCapture(3);
+        trace.start();
+        cpu(trace, 60, 1, 100, false, VfxFrameCapture.GPU_NONE, 0);
+        trace.recordTrailLod(60, 1, false, 45, 33);
+        cpu(trace, 61, 1, 200, true, VfxFrameCapture.GPU_PENDING, 4);
+        trace.recordTrailLod(61, 2, true, 90, 20);
+        assertEquals(List.of("0", "0", "0"), csv(trace).get(2).subList(25, 28));
+        trace.recordTrailLod(61, 1, true, 90, 20);
+        trace.recordGpu(61, 1, 0, 0, 31, 0);
+        var data = csv(trace);
+        assertEquals(List.of("0", "0", "0"), data.get(1).subList(25, 28));
+        assertEquals("31", data.get(2).get(23));
+        assertEquals(List.of("1", "90", "20"), data.get(2).subList(25, 28));
     }
 }
