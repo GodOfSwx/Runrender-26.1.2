@@ -149,15 +149,22 @@ public final class SkillSimulator {
             anchorIds[i] = el.id();
             double elAge = phaseTime - el.startDelay();
             boolean isActive = phaseTime + 1e-9 >= el.startDelay() && elAge <= el.duration() + 1e-9;
-            if (!isActive) {
+            // Rate integrates only the overlap of (previous, now] with the element's window.
+            // An exact start still delivers its burst, even at dt=0, but earns no rate time.
+            double emitDt = emitterSlot < 0 || dt <= 0.0 ? 0.0 : Math.max(0.0,
+                    Math.min(elAge, el.duration()) - Math.max(0.0, phaseTime - dt - el.startDelay()));
+            if (!isActive && emitDt == 0.0) {
                 anchorValid[i] = false;
                 writeInactive(fb, i, el);
                 continue;
             }
 
-            double clampedAge = Math.max(0.0, elAge);
+            // A short emitter may finish between samples. Evaluate its last valid endpoint
+            // (including path, material, terrain and rate), never a time past the window.
+            double lag = isActive ? 0.0 : elAge - el.duration();
+            double clampedAge = isActive ? Math.max(0.0, elAge) : el.duration();
             double progress = Math.clamp(clampedAge / el.duration(), 0.0, 1.0);
-            evalCtx.set(effectTime, phaseTime, clampedAge, progress, paramNames, paramValues, paramCount);
+            evalCtx.set(effectTime - lag, phaseTime - lag, clampedAge, progress, paramNames, paramValues, paramCount);
 
             String errorTag = el.id();
             VisualSpec.MaterialSpec mat = el.material();
@@ -176,7 +183,9 @@ public final class SkillSimulator {
             float surfNx = 0.0f, surfNy = 1.0f, surfNz = 0.0f;
             GroundFollowSpec ground = el.ground();
             if (!ground.enabled()) {
-                if (el.path().space() == el.orientationSpace()) {
+                if (!isActive) {
+                    resolveWorldPointWithOffset(el, tmpPos, tmpOffset, evalCtx, errorTag);
+                } else if (el.path().space() == el.orientationSpace()) {
                     applyOffsetAndRotation(el, errorTag);
                     resolveBoth(el.path().space());
                 } else {
@@ -215,7 +224,7 @@ public final class SkillSimulator {
                         bb = (float) Math.clamp(bb + (terrainTmp.b - bb) * tint, 0.0, 1.0);
                     }
                 } else if (ground.whenMissing() == GroundFollowSpec.MissingBehavior.HIDE) {
-                    if (el.visual() instanceof VisualSpec.Ribbon) {
+                    if (isActive && el.visual() instanceof VisualSpec.Ribbon) {
                         // First push any earlier subsamples inside the valid side, then mark gap break.
                         pushRibbonSubsamples(i, phaseVisit, el, (VisualSpec.Ribbon) el.visual(), mat, clampedAge, dt, rr, gg, bb, aa, false);
                         ribbons.markBreak(i, phaseVisit);
@@ -224,19 +233,34 @@ public final class SkillSimulator {
                     writeInactive(fb, i, el);
                     continue;
                 }
-                el.rotationExpr().evalInto(evalCtx, errorTag, tmpRot, 0);
-                Orientation.rotateEuler(tmpBasis, 0,
-                        el.baseRotationRad().x() + tmpRot[0],
-                        el.baseRotationRad().y() + tmpRot[1],
-                        el.baseRotationRad().z() + tmpRot[2]);
+                if (isActive) {
+                    el.rotationExpr().evalInto(evalCtx, errorTag, tmpRot, 0);
+                    Orientation.rotateEuler(tmpBasis, 0,
+                            el.baseRotationRad().x() + tmpRot[0],
+                            el.baseRotationRad().y() + tmpRot[1],
+                            el.baseRotationRad().z() + tmpRot[2]);
+                }
+            }
+
+            el.scale().evalInto(evalCtx, errorTag, tmpScale, 0);
+            if (el.emitter() != null) {
+                EmitterSpec.Spec em = el.emitter();
+                double rate = em.rate().eval(evalCtx, errorTag);
+                double uniScale = (Math.abs(tmpScale[0]) + Math.abs(tmpScale[1]) + Math.abs(tmpScale[2])) / 3.0;
+                particles.emitForElement(emitterSlot, phaseVisit, em, mat,
+                        tmpPos[0], tmpPos[1], tmpPos[2], uniScale, rr, gg, bb, aa, rate, emitDt, space);
+            }
+            if (!isActive) {
+                // Spawned particles can outlive the element. Its visual and anchor cannot.
+                anchorValid[i] = false;
+                writeInactive(fb, i, el);
+                continue;
             }
 
             anchorX[i] = tmpPos[0];
             anchorY[i] = tmpPos[1];
             anchorZ[i] = tmpPos[2];
             anchorValid[i] = true;
-
-            el.scale().evalInto(evalCtx, errorTag, tmpScale, 0);
 
             boolean additive = mat.blend() == BlendMode.ADDITIVE;
 
@@ -302,14 +326,6 @@ public final class SkillSimulator {
             if (followMeshPath) storeMeshPath(fb, i, el, pathX, pathY, pathZ);
             if (dissolveMesh != null) {
                 fb.setMeshDissolve(i, dissolveMesh, (float) dissolveMesh.dissolveOverLife().sample(progress));
-            }
-
-            if (el.emitter() != null) {
-                EmitterSpec.Spec em = el.emitter();
-                double rate = em.rate().eval(evalCtx, errorTag);
-                double uniScale = (Math.abs(tmpScale[0]) + Math.abs(tmpScale[1]) + Math.abs(tmpScale[2])) / 3.0;
-                particles.emitForElement(emitterSlot, phaseVisit, em, mat,
-                        tmpPos[0], tmpPos[1], tmpPos[2], uniScale, rr, gg, bb, aa, rate, dt, space);
             }
         }
 

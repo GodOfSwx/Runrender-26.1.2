@@ -344,11 +344,14 @@ public final class ParticleSimulator {
 
         if (evalRate > 0.0 && dt > 0.0) {
             double accum = emitAccum[emitterSlot] + evalRate * dt;
-            int toSpawn = (int) Math.floor(accum);
-            emitAccum[emitterSlot] = accum - toSpawn;
+            // Snap near-integer roundoff in particle units, retaining the signed residual
+            // so repeated steps don't gain a bias. Consume excess whole births before
+            // narrowing to int: saturation must never build up an emitter backlog.
+            double whole = Math.max(0.0, Math.floor(accum + Epsilons.TINY));
+            emitAccum[emitterSlot] = Double.isFinite(accum) ? accum - whole : 0.0;
+            int toSpawn = (int) Math.min(whole, spec.capacity());
             if (toSpawn > 0) {
-                int clamped = Math.min(toSpawn, spec.capacity());
-                spawnCount(emitterSlot, phaseVisit, clamped, false, spec, material,
+                spawnCount(emitterSlot, phaseVisit, toSpawn, false, spec, material,
                         originX, originY, originZ, sizeScale, matR, matG, matB, matA, space);
             }
         }

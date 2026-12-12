@@ -456,7 +456,9 @@
                 "turbulence": { "type": "number", "minimum": 0 },
                 "terrainTint": { "type": "number", "minimum": 0, "maximum": 1 },
                 "sizeJitter": { "type": "number", "minimum": 0 },
-                "seed": { "type": "integer" },
+                "seed": {
+                  "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807, "default": 1
+                },
                 "vortex": {
                   "type": "object",
                   "additionalProperties": false,

@@ -553,15 +553,11 @@ public final class ClientVfxManager {
             }
             if (msg.orbit() != null) pb.configureOrbit(msg.orbit(), origin);
             pb.syncAnchor(game.level, msg.rightOffset(), msg.upOffset(), msg.forwardOffset());
-            pb.beginSynced(msg, now);
+            pb.beginSynced(msg, now, existing);
             if (existing != null) existing.stop();
             SYNCED.put(msg.instanceId(), pb);
             activeWorld = game.level;
-            if (game.player != null && now - msg.startGameTime() <= 4L) {
-                ClientCameraShake.onVfxCue(
-                        msg.asset(), msg.x(), msg.y(), msg.z(),
-                        game.player.getX(), game.player.getY(), game.player.getZ());
-            }
+            pb.playStartCueIfDue(now, game.player == null ? null : game.player.position());
         } catch (IOException | RuntimeException ex) {
             LOGGER.error("Failed to start synced VFX #{} ({})", msg.instanceId(), msg.asset(), ex);
         }
@@ -748,8 +744,8 @@ public final class ClientVfxManager {
         if (game.isPaused()) return;
         long perfStart = VfxPerfMonitor.beginSample();
         long heapStart = VfxPerfMonitor.beginHeapSample();
-        tickMap(LOCAL, game.level, true);
-        tickMap(SYNCED, game.level, false);
+        tickMap(LOCAL, game.level, true, null);
+        tickMap(SYNCED, game.level, false, game.player.position());
         VfxPerfMonitor.HeapStage.TICK.finish(heapStart);
         VfxPerfMonitor.endTick(perfStart);
         if (LOCAL.isEmpty() && SYNCED.isEmpty()) activeWorld = null;
@@ -762,13 +758,17 @@ public final class ClientVfxManager {
         return size;
     }
 
-    private static void tickMap(Map<?, VfxPlayback> map, ClientLevel level, boolean local) {
+    private static void tickMap(Map<?, VfxPlayback> map, ClientLevel level, boolean local, Vec3 listener) {
         int count = copyActive(map);
+        long now = level.getGameTime();
         for (int i = 0; i < count; i++) {
             VfxPlayback pb = activeScratch[i];
             activeScratch[i] = null;
             try {
-                if (pb.tick(level)) continue;
+                if (pb.tick(level)) {
+                    if (!local) pb.playStartCueIfDue(now, listener);
+                    continue;
+                }
                 pb.stop();
             } catch (RuntimeException failure) {
                 LOGGER.error("Removing {} RunRender effect {} ({}) after tick failure",

@@ -61,6 +61,7 @@ public final class VfxPlayback {
     private long catchupTargetTick = Long.MIN_VALUE;
     private long lastCatchupGameTime = Long.MIN_VALUE;
     private boolean replaySyncedInputs;
+    private boolean pendingStartCue;
     private boolean heldAtEnd;
     private VfxPayloads.Control pendingBeamState;
     private VfxPayloads.Control appliedBeamState;
@@ -266,12 +267,23 @@ public final class VfxPlayback {
     }
 
     void beginSynced(VfxPayloads.Start start, long gameTime) {
+        beginSynced(start, gameTime, null);
+    }
+
+    void beginSynced(VfxPayloads.Start start, long gameTime, VfxPlayback previous) {
+        // A duplicate tracking snapshot replaces the simulation, not the one-shot impulse.
+        pendingStartCue = previous == null || previous.serverStartTick != start.startGameTime()
+                || previous.pendingStartCue;
         heldAtEnd = start.holdAtEnd();
         if (heldAtEnd) session.holdIsolatedEnd();
         serverStartTick = start.startGameTime();
         serverExpiryTick = start.expiresAtGameTime();
         simulatedServerTick = serverStartTick;
-        catchupTargetTick = lastCatchupGameTime = Long.MIN_VALUE;
+        // If the packet arrived ahead of the client clock, hide the provisional frame.
+        // Rebuild t=0 once at activation so an entity that moved while waiting is sampled there.
+        replaySyncedInputs = gameTime < serverStartTick;
+        catchupTargetTick = replaySyncedInputs ? serverStartTick : Long.MIN_VALUE;
+        lastCatchupGameTime = Long.MIN_VALUE;
         if (start.anchorPose() != null) {
             if (start.anchorPose().action() == VfxPayloads.ControlAction.WORLD_POSITION) {
                 if (space.orbitMotion != null) {
@@ -287,6 +299,14 @@ public final class VfxPlayback {
         }
         for (var input : start.history()) acceptSyncedInput(input);
         advanceSynced(gameTime);
+    }
+
+    void playStartCueIfDue(long gameTime, Vec3 listener) {
+        if (!pendingStartCue || gameTime < serverStartTick) return;
+        pendingStartCue = false;
+        if (listener == null || gameTime >= serverExpiryTick || gameTime - serverStartTick > 4L || !isRenderable()) return;
+        Vec3 origin = space.initialOrigin;
+        ClientCameraShake.onVfxCue(asset, origin.x, origin.y, origin.z, listener.x, listener.y, listener.z);
     }
 
     void acceptSyncedInput(VfxPayloads.Control input) {
@@ -317,7 +337,12 @@ public final class VfxPlayback {
         switch (input.action()) {
             case SIGNAL -> session.scheduleSignal(elapsed, new SignalPayload(input.textArg(), Map.of(),
                     toCoreVector(input.targetPoint()), toCoreVector(input.worldForward())));
-            case SET_PARAM -> session.scheduleParam(elapsed, input.textArg(), input.numericArg());
+            case SET_PARAM -> {
+                // Stage size updates can target assets with no matching parameter. Nothing
+                // enters the session timeline in that case, so there is nothing to rewind.
+                if (!definition.params().containsKey(input.textArg())) return;
+                session.scheduleParam(elapsed, input.textArg(), input.numericArg());
+            }
             case REDIRECT -> session.scheduleAnchor(elapsed + input.numericArg() * TICK_SECONDS,
                     toCoreVector(input.targetPoint()), toCoreVector(input.worldForward()));
             case STOP, ANCHOR_POSE, WORLD_POSITION, EXTEND -> throw new IllegalArgumentException("Unexpected timed VFX input");
@@ -508,6 +533,7 @@ public final class VfxPlayback {
     }
 
     public void stop() {
+        pendingStartCue = false;
         session.stop();
     }
 

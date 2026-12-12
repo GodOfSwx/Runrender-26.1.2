@@ -70,6 +70,37 @@ final class TargetSelectorTest {
     }
 
     @Test
+    void cylinderRejectsOutOfShapePrioritiesBeforeLosAndTopK() {
+        var corner = new Candidate(1, 1.3, 0, 1.3, 1.9, 1.8, 1.9, .05, true, 0, false);
+        var edge = cand(2, 2.0, .8, true, 0, false);
+        var condition = new TargetConditionSpec(true, "", "", 1, Priority.LOWEST_HP);
+        int[] selected = new int[1];
+        for (var pool : List.of(List.of(corner, edge), List.of(edge, corner))) {
+            int[] probes = {0};
+            int count = TargetSelector.collectCylinderOrdered(0, 0, 0, 2, condition, pool,
+                    (x, y, z, tx, ty, tz) -> { probes[0]++; return true; }, 1, selected);
+            assertEquals(1, count);
+            assertEquals(edge, pool.get(selected[0]));
+            assertEquals(1, probes[0], "outside corner must not trigger LOS work");
+        }
+    }
+
+    @Test
+    void cylinderKeepsVerticalOverlapHorizontalToleranceAndThreeDimensionalOrdering() {
+        var pool = List.of(
+                new Candidate(1, 0, 1.9, 0, .2, 3.7, .2, 1, true, 0, false),
+                new Candidate(2, 0, 2, 0, .2, 3.8, .2, 1, true, 0, false),
+                new Candidate(3, 0, -3.8, 0, .2, -2, .2, 1, true, 0, false),
+                cand(4, 1, 1, true, 0, false),
+                cand(5, 2 + 0.5e-9, 1, true, 0, false),
+                cand(6, 2 + 2e-9, 1, true, 0, false));
+        int[] selected = new int[pool.size()];
+        int count = TargetSelector.collectCylinderOrdered(0, 0, 0, 2, null, pool, null, 0, selected);
+        assertEquals(3, count);
+        assertArrayEquals(new int[]{3, 4, 0}, Arrays.copyOf(selected, count));
+    }
+
+    @Test
     void shuffledTopKMatchesFullReferenceIncludingFiltersAndVisibility() {
         var pool = new ArrayList<Candidate>();
         for (int i = 0; i < 1024; i++) {

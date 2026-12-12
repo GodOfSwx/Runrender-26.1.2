@@ -734,14 +734,18 @@ public final class VdfJsonReader {
         };
     }
 
-    /** Reject oversized work before conversion; do not silently narrow a JSON number to int. */
     private static int emitterInt(JsonObject o, String key, int fallback, int min, int max, String parentPath) {
+        return (int) emitterInteger(o, key, fallback, min, max, parentPath);
+    }
+
+    /** Read exact JSON integers before narrowing; seeds need all 64 bits, not a rounded double. */
+    private static long emitterInteger(JsonObject o, String key, long fallback, long min, long max, String parentPath) {
         JsonElement value = o.get(key);
         if (value == null || value.isJsonNull()) return fallback;
         String path = parentPath + "." + key;
         require(value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber(), path, "Expected integer");
         try {
-            int result = value.getAsBigDecimal().intValueExact();
+            long result = value.getAsBigDecimal().longValueExact();
             if (result >= min && result <= max) return result;
         } catch (ArithmeticException | NumberFormatException ignored) {
             // Report the same field and supported range for fractions and out-of-range integers.
@@ -791,7 +795,7 @@ public final class VdfJsonReader {
             turbulence = optNum(mo, "turbulence", 0.0, mp + ".turbulence");
             terrainTint = optNum(mo, "terrainTint", 0.0, mp + ".terrainTint");
             sizeJitter = optNum(mo, "sizeJitter", 0.0, mp + ".sizeJitter");
-            seed = optInt(mo, "seed", 1, mp + ".seed");
+            seed = emitterInteger(mo, "seed", 1L, Long.MIN_VALUE, Long.MAX_VALUE, mp);
             JsonObject vo = optObj(mo, "vortex", mp + ".vortex");
             if (vo != null) {
                 String vp = mp + ".vortex";

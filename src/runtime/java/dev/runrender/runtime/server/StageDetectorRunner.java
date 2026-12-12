@@ -295,9 +295,11 @@ final class StageDetectorRunner {
                 return;
             }
 
-            int count = TargetSelector.collectOrdered(inst.posX, inst.posY, inst.posZ,
-                    det.shape() == DetectorSpec.Shape.CYLINDER ? searchR * 1.42 : r,
-                    det.selector(), scratch.candidates, los, det.maxTargets(), scratch.indices);
+            int count = det.shape() == DetectorSpec.Shape.CYLINDER
+                    ? TargetSelector.collectCylinderOrdered(inst.posX, inst.posY, inst.posZ, r,
+                            det.selector(), scratch.candidates, los, det.maxTargets(), scratch.indices)
+                    : TargetSelector.collectOrdered(inst.posX, inst.posY, inst.posZ, r,
+                            det.selector(), scratch.candidates, los, det.maxTargets(), scratch.indices);
             if (count > 0 && !fx.sounds().pulseSound().isBlank()) {
                 playCue(inst.level, inst.posX, inst.posY, inst.posZ, fx.sounds().pulseSound(), SoundEvents.BREEZE_WHIRL, 0.5f, 1.1f);
             }
