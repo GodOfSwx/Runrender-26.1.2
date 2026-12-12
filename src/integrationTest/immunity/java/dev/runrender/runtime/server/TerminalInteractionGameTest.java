@@ -1,0 +1,129 @@
+package dev.runrender.runtime.server;
+
+import com.mojang.authlib.GameProfile;
+import dev.runrender.engine.definition.SkillJsonReader;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.common.util.FakePlayer;
+import net.neoforged.neoforge.registries.RegisterEvent;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+@EventBusSubscriber(modid = "runrender")
+public final class TerminalInteractionGameTest {
+    @SubscribeEvent
+    public static void register(RegisterEvent event) {
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:terminal_interaction_target"),
+                () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::target);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:terminal_cancel_cleanup"),
+                () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::cleanup);
+    }
+
+    private static FakePlayer caster(GameTestHelper test) {
+        GameplayUpgradesGameTest.forceArenaChunks(test);
+        var player = new FakePlayer(test.getLevel(), new GameProfile(UUID.randomUUID(), "TerminalGT"));
+        player.connection.markClientLoaded();
+        player.setPos(Vec3.atBottomCenterOf(test.absolutePos(new BlockPos(0, 35, 0))));
+        player.setYRot(0);
+        player.setXRot(0);
+        return player;
+    }
+
+    private static EngineServerState pair(GameTestHelper test, FakePlayer player, boolean movingOwnsRule,
+                                          boolean self, String action, boolean route) {
+        String rule = """
+                {"relation":"ANY","target_tags":["pair"],"action":"%s","target_side":"%s","retrigger_ticks":3}
+                """.formatted(action, self ? "SELF_STAGE" : "OTHER_STAGE");
+        String arrived = """
+                {"id":"arrived","motion":{"mode":"STATIONARY"},
+                 "cadence":{"mode":"PERIODIC","duration_ticks":10,"interval_ticks":5}}
+                """;
+        var moving = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:terminal","stages":[
+                 {"id":"moving","stage_tags":["pair"],"interactions":[%s],
+                  "motion":{"mode":"STRAIGHT","speed_per_tick":1,"max_range":1,"launch_forward_offset":0},
+                  "transitions":%s},%s],"vfx":{"asset":"runrender:void_orb_drop"}}
+                """.formatted(movingOwnsRule ? rule : "", route ? "{\"on_expire\":\"arrived\"}" : "{}", arrived));
+        var other = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:counterpart","stages":[
+                 {"id":"field","stage_tags":["pair"],"interactions":[%s],
+                  "motion":{"mode":"STATIONARY","cast_range":0},
+                  "cadence":{"mode":"PERIODIC","duration_ticks":10,"interval_ticks":5},
+                  "transitions":{"on_expire":"arrived"}},%s],"vfx":{"asset":"runrender:void_orb_drop"}}
+                """.formatted(movingOwnsRule ? "" : rule, arrived));
+        var st = new EngineServerState();
+        long now = test.getLevel().getGameTime();
+        test.assertTrue(StageRunner.launch(st, player, moving, 1.0, -1, now)
+                && StageRunner.launch(st, player, other, 1.0, -1, now), "Both stages launched");
+        test.assertValueEqual(2, st.activeStages.size(), "Two live stages");
+        return st;
+    }
+
+    private static void target(GameTestHelper test) {
+        var player = caster(test);
+        long now = test.getLevel().getGameTime() + 1;
+        for (String action : List.of("CANCEL", "REDIRECT", "REFLECT")) {
+            for (boolean movingOwns : new boolean[] { true, false }) {
+                for (boolean self : new boolean[] { false, true }) {
+                    var st = pair(test, player, movingOwns, self, action, true);
+                    var moving = st.activeStages.getFirst();
+                    var other = st.activeStages.getLast();
+                    boolean targetsMoving = movingOwns == self;
+                    String label = action + " movingOwns=" + movingOwns + " self=" + self;
+                    try {
+                        StageRunner.stepAll(test.getLevel().getServer(), st, now);
+                        var affected = targetsMoving ? moving : other;
+                        if (action.equals("CANCEL")) {
+                            test.assertTrue(affected.pendingCancel && !st.activeStages.contains(affected), label + " canceled");
+                        } else {
+                            test.assertValueEqual(1, affected.reflectionCount, label + " redirected once");
+                        }
+                        if (targetsMoving) {
+                            test.assertValueEqual("moving", moving.stage().id(), label + " prevented expiry");
+                        } else {
+                            test.assertTrue(st.activeStages.contains(moving) && moving.stage().id().equals("arrived")
+                                    && moving.stageStartTick == now && moving.context.spawnDepth() == 1,
+                                    label + " must resolve the unchanged mover's expiry on this tick");
+                        }
+                    } finally {
+                        VfxServerRuntime.stop(moving.vfxInstanceId);
+                        VfxServerRuntime.stop(other.vfxInstanceId);
+                    }
+                }
+            }
+        }
+        test.succeed();
+    }
+
+    private static void cleanup(GameTestHelper test) {
+        var player = caster(test);
+        long now = test.getLevel().getGameTime() + 1;
+        for (boolean reverse : new boolean[] { false, true }) {
+            var st = pair(test, player, true, false, "CANCEL", false);
+            var mover = st.activeStages.getFirst();
+            var field = st.activeStages.getLast();
+            if (reverse) {
+                Collections.reverse(st.activeStages);
+                field.endTick = now; // It would take its own expiry route after being canceled.
+            }
+            try {
+                StageRunner.stepAll(test.getLevel().getServer(), st, now);
+                test.assertTrue(field.pendingCancel && field.stageIndex == 0, "Canceled stage must not take its own route");
+                test.assertTrue(st.activeStages.isEmpty(), "No singleton is left behind, reverse=" + reverse);
+                test.assertTrue(!VfxServerRuntime.stop(field.vfxInstanceId), "Canceled VFX already stopped");
+            } finally {
+                VfxServerRuntime.stop(mover.vfxInstanceId);
+                VfxServerRuntime.stop(field.vfxInstanceId);
+            }
+        }
+        test.succeed();
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:terminal_interaction_target",
+  "max_ticks": 120,
+  "required": true,
+  "structure": "minecraft:empty"
+}

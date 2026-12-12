@@ -84,8 +84,12 @@ final class StageInitializer {
                                 spec.targetFilter(), lockedTarget);
                         launchAim = CastOriginResolver.convergeDirection(desiredOrigin, aimPoint, aim);
                     }
+                    double life = Math.max(0.5, straight.flightDurationSeconds(0) + spec.vfx().tailSeconds() + 2.0);
+                    if (inst.vfxInstanceId > 0L && player != null
+                            && !VfxServerRuntime.prepareChargeRelease(player, inst.vfxInstanceId, assetId, life)) {
+                        inst.vfxInstanceId = -1L;
+                    }
                     if (inst.vfxInstanceId < 0L && assetId != null) {
-                        double life = Math.max(0.5, straight.flightDurationSeconds(0) + spec.vfx().tailSeconds() + 2.0);
                         inst.vfxInstanceId = (straight.homing().active() || player == null)
                                 ? VfxServerRuntime.startMoving(assetId,
                                 VfxAnchor.world(level, desiredOrigin.x, desiredOrigin.y, desiredOrigin.z,

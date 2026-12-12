@@ -313,15 +313,36 @@ public final class VfxServerRuntime {
         return true;
     }
 
+    /** A manual hold can outlive its finite playback. Never claim another server's numeric ID. */
+    static synchronized boolean prepareChargeRelease(ServerPlayer owner, long instanceId, Identifier asset,
+                                                     double remainingSeconds) {
+        ServerLevel level = owner.level();
+        VfxServerState st = SESSIONS.peek(level.getServer());
+        ActiveEntry entry = st == null ? null : st.active.get(instanceId);
+        if (entry == null || entry.level != level || entry.anchorMode == VfxPayloads.ANCHOR_WORLD
+                || entry.entityId != owner.getId() || entry.holdAtEnd || !entry.asset.equals(asset)) return false;
+        if (level.getGameTime() >= entry.expiresAtGameTime) {
+            // Release may run before this tick's expiry sweep. Retire only this owner's entry.
+            st.active.remove(instanceId);
+            broadcastToTrackers(entry, VfxPayloads.Control.stop(instanceId));
+            return false;
+        }
+        lastActiveServer = level.getServer(); // The following param and signal use the original handle.
+        return extendMinimumSeconds(entry, remainingSeconds);
+    }
+
     public static synchronized boolean extendMinimumSeconds(long instanceId, double remainingSeconds) {
-        ActiveEntry entry = findEntry(instanceId);
+        return extendMinimumSeconds(findEntry(instanceId), remainingSeconds);
+    }
+
+    private static boolean extendMinimumSeconds(ActiveEntry entry, double remainingSeconds) {
         if (entry == null || !Double.isFinite(remainingSeconds) || remainingSeconds <= 0.0) return false;
         if (entry.holdAtEnd || entry.expiresAtGameTime == Long.MAX_VALUE) return true;
         long now = entry.level.getGameTime();
         long minExpiry = now + Math.max(1L, Math.round(remainingSeconds * TICKS_PER_SECOND));
         if (minExpiry > entry.expiresAtGameTime) {
             entry.expiresAtGameTime = minExpiry;
-            broadcastToTrackers(entry, VfxPayloads.Control.extend(instanceId, minExpiry));
+            broadcastToTrackers(entry, VfxPayloads.Control.extend(entry.id, minExpiry));
         }
         return true;
     }

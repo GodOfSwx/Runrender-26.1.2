@@ -252,8 +252,7 @@ public final class VfxPlayback {
     }
 
     void useHandAnchor(boolean offHand) {
-        space.fromHand = true;
-        space.offHand = offHand;
+        space.useHandAnchor(offHand);
     }
 
     void configureOrbit(VfxPayloads.OrbitMotion orbit, Vec3 initialCenter) {
@@ -1329,22 +1328,31 @@ public final class VfxPlayback {
             if (anchorEntityId < 0 || level == null || handoffFrozen || serverPose) return;
             Entity target = level.getEntity(anchorEntityId);
             if (target == null) return;
+            syncEntityAnchor(target);
+        }
+
+        void useHandAnchor(boolean offHand) {
+            this.fromHand = true;
+            this.offHand = offHand;
+        }
+
+        void syncEntityAnchor(Entity target) {
             if (fromHand) {
-                ClientEntityAttachedVfx.sampleLiveWeaponPose(
-                        target, offHand, 1.0f, 0.0, 1.0, EnginePayloads.TRAIL_THRUST, handPoseScratch);
-                double hx = handPoseScratch[0], hy = handPoseScratch[1], hz = handPoseScratch[2];
-                double dx = handPoseScratch[3] - hx, dy = handPoseScratch[4] - hy, dz = handPoseScratch[5] - hz;
-                double dLen = Math.hypot(Math.hypot(dx, dy), dz);
-                if (dLen > 1e-5) {
-                    syncLivePose(hx, hy, hz, Placement.facing(new Vec3(dx / dLen, dy / dLen, dz / dLen)));
-                } else {
-                    syncLivePoseYawPitch(hx, hy, hz, target.getYRot(), target.getXRot());
-                }
+                sampleHandAnchor(target, 1.0F);
+                syncLivePoseYawPitch(handPoseScratch[0], handPoseScratch[1], handPoseScratch[2],
+                        target.getViewYRot(1.0F), target.getViewXRot(1.0F));
                 return;
             }
             float yaw = fromEyes ? target.getYRot() : (Float.isNaN(fixedEntityYaw) ? target.getYRot() : fixedEntityYaw);
             float pitch = fromEyes ? target.getXRot() : 0.0f;
             syncLivePoseYawPitch(target.getX(), fromEyes ? target.getEyeY() : target.getY(), target.getZ(), yaw, pitch);
+        }
+
+        // The thrust pose uses the entity's view yaw/pitch for its forward axis. Use those
+        // angles directly at both sample rates, including when looking straight up or down.
+        private void sampleHandAnchor(Entity target, float fraction) {
+            ClientEntityAttachedVfx.sampleLiveWeaponPose(
+                    target, offHand, fraction, 0.0, 1.0, EnginePayloads.TRAIL_THRUST, handPoseScratch);
         }
 
         void useServerPose(Vec3 origin, Placement placement) {
@@ -1474,6 +1482,16 @@ public final class VfxPlayback {
             if (anchorEntityId < 0 || handoffFrozen || serverPose || terrainLevel == null || !hasTickHistory) return;
             Entity target = terrainLevel.getEntity(anchorEntityId);
             if (target == null) return;
+            applyEntityAnchor(snapshot, tickAlpha, fraction, target);
+        }
+
+        void applyEntityAnchor(RenderSnapshot snapshot, double tickAlpha, float fraction, Entity target) {
+            if (fromHand) {
+                sampleHandAnchor(target, fraction);
+                applyLiveEntityPoseToSnapshot(snapshot, tickAlpha, handPoseScratch[0], handPoseScratch[1],
+                        handPoseScratch[2], target.getViewYRot(fraction), target.getViewXRot(fraction));
+                return;
+            }
             double liveX = net.minecraft.util.Mth.lerp(fraction, target.xo, target.getX());
             double liveY = net.minecraft.util.Mth.lerp(fraction, target.yo, target.getY())
                     + (fromEyes ? target.getEyeHeight() : 0.0);
