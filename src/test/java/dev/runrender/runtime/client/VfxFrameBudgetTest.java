@@ -1,6 +1,10 @@
 package dev.runrender.runtime.client;
 
+import com.mojang.blaze3d.textures.GpuTexture;
 import dev.runrender.definition.VdfJsonReader;
+import dev.runrender.model.Curve;
+import dev.runrender.model.VisualSpec;
+import dev.runrender.presentation.VolumeBuffer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
@@ -77,12 +81,106 @@ final class VfxFrameBudgetTest {
         assertTrue(frame.tryVertices(VfxFrameBudget.MAX_VERTICES - 4));
         assertFalse(frame.tryGpuMesh(2));
         g.radial(0, 0, 0, 1, 1, 0, null, 0, -1, false);
-        g.distortion(0, 0, 0, 1, 1, 1, BASIS, 0, -1, 0, 1, 1, 1, 32, false, 0, 1);
+        g.distortion(0, 0, 10, 1, 1, 1, BASIS, 0, -1, 0, 1, 1, 1, 32, false, 0.5, 1);
         assertFalse(g.hasGeometry());
         assertEquals(128, g.droppedQuads());
         g.plane(g.batch(null), 0, 0, 0, 1, 1, BASIS, 0, -1);
         assertEquals(4, g.batchVertexCount());
         assertEquals(VfxFrameBudget.MAX_VERTICES, frame.usedVertices());
+    }
+
+    @Test
+    void distortionInvisibleToRendererDoesNotReserveVertices() {
+        var g = new VfxGeometry(1);
+        g.begin(camera, frame);
+        // Near-plane fade and the zero-alpha start/end of the envelope.
+        g.distortion(0, 0, 0, 1, 1, 1, BASIS, 0, -1, 0, 1, 1, 1, 8, false, 0.5, 1);
+        g.distortion(0, 0, 10, 1, 1, 1, BASIS, 0, -1, 0, 1, 1, 1, 8, false, 0, 1);
+        g.distortion(0, 0, 10, 1, 1, 1, BASIS, 0, -1, 0, 1, 1, 1, 8, false, 1, 1);
+        assertEquals(0, g.distortionDrawCount());
+        assertEquals(0, frame.usedVertices());
+        assertFalse(frame.limited());
+
+        g.distortion(0, 0, 10, 1, 1, 1, BASIS, 0, -1, 0, 1, 1, 1, 8, false, 0.5, 1);
+        assertEquals(1, g.distortionDrawCount());
+        assertEquals(8 * 2 * 4, frame.usedVertices());
+    }
+
+    @Test
+    void forcedVanillaKeepsPlaneWithDistortionInTheSameEffect() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:forcevanilla","phases":{"show":{"duration":1,"elements":[
+                   {"id":"wave","duration":1,"distortion":{"minRadius":0.3,"maxRadius":2.8,"strength":0.75,"facets":36}},
+                   {"id":"plane","duration":1,"plane":{"width":1,"height":1}}]}}}
+                """);
+        var pb = new VfxPlayback(1L, Identifier.parse(def.id()), def, null, false, -1, false,
+                new Vec3(0, 0, 10), VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        ShaderPackCompat.setMode(ShaderPackCompat.Mode.FORCE_VANILLA);
+        try {
+            for (int i = 0; i < 8; i++) pb.tick(null);
+            assertTrue(frame.tryVertices(VfxFrameBudget.MAX_VERTICES - 4));
+            var g = pb.extract(camera, 0.5f, false, frame);
+            assertEquals(0, g.distortionDrawCount());
+            assertEquals(4, g.batchVertexCount());
+            assertEquals(0, g.droppedQuads());
+        } finally {
+            ShaderPackCompat.resetForTest();
+        }
+    }
+
+    @Test
+    void glowAndArcOnlyCountAndDrawWholeSegments() {
+        for (int remaining : new int[] {4, 20, 24, 28}) {
+            frame.reset();
+            assertTrue(frame.tryVertices(VfxFrameBudget.MAX_VERTICES - remaining));
+            var g = new VfxGeometry(1);
+            g.begin(camera, frame);
+            g.beginStrip();
+            for (int i = 0; i < 3; i++) g.stripPoint(i, 1, 10, 0.15, -1);
+            int glow = g.finishGlowStrip(g.batch(null, true), 0.34);
+            assertEquals(remaining >= 24 ? 6 : 0, glow);
+            assertEquals(glow * 4, g.batchVertexCount());
+            assertEquals(6, g.droppedQuads());
+
+            frame.reset();
+            assertTrue(frame.tryVertices(VfxFrameBudget.MAX_VERTICES - remaining));
+            g.begin(camera, frame);
+            g.beginStrip();
+            for (int i = 0; i < 3; i++) g.stripPoint(i, 1, 10, 0.15, -1);
+            int arc = g.finishArcStrip(true, 0.35, 2.0, 0);
+            // Headless arc uses five quads. If textures are available, a segment uses three.
+            assertTrue(arc == 0 || arc == 3 || arc == 5 || arc == 6, "Unexpected partial arc: " + arc);
+            assertEquals(arc * 4, g.batchVertexCount());
+            if (remaining == 4) assertEquals(0, arc);
+        }
+    }
+
+    @Test
+    void raymarchQuotaFallsBackWithoutSpendingAnotherRaymarchSlot() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:volume","phases":{"show":{"duration":1,
+                  "elements":[{"id":"a","duration":1,"plane":{"width":1,"height":1}}]}}}
+                """);
+        var pb = new VfxPlayback(1L, Identifier.parse(def.id()), def, null, false, -1, false,
+                Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        var spec = new VisualSpec.VolumeSmoke(VisualSpec.VolumeSmoke.Shape.SPHERE, 2, 3, 1.5, 0.9, 0.5, 0.2,
+                12, 9, dev.runrender.model.Vec3.ZERO, 0.3, Curve.ONE, Curve.ONE,
+                dev.runrender.model.Vec3.ONE, dev.runrender.model.Vec3.ONE);
+        var volumes = new VolumeBuffer(33);
+        for (int i = 0; i < 33; i++) volumes.add(i, 1, spec, 0, 0, 10 + i, 1, 1, 1, BASIS, 0, 0.5, 0.4);
+        var g = pb.geometry();
+        for (boolean soft : new boolean[] {true, false}) {
+            frame.reset();
+            g.begin(camera, frame);
+            pb.submitVolumes(camera, volumes, true, soft);
+            assertEquals(32, g.raymarchVolumeCount());
+            int quads = soft ? g.softVolumeQuadCount() : g.batchVertexCount() / 4;
+            assertTrue(quads > 0 && quads <= 128, "The overflow smoke should use bounded slices: " + quads);
+            assertEquals((32 * VfxFrameBudget.RAYMARCH_QUADS + quads) * 4, frame.usedVertices());
+        }
+        assertTrue(VolumeRaymarchPipeline.canSampleDepth(GpuTexture.USAGE_TEXTURE_BINDING));
+        assertTrue(VolumeRaymarchPipeline.canSampleDepth(GpuTexture.USAGE_COPY_SRC));
+        assertFalse(VolumeRaymarchPipeline.canSampleDepth(0));
     }
 
     @Test

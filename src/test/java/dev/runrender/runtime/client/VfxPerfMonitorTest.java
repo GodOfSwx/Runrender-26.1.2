@@ -50,6 +50,32 @@ final class VfxPerfMonitorTest {
         assertTrue(VfxPerfMonitor.hudLine2().contains("E0 P0 G0 Q0 D0 T0"), VfxPerfMonitor.hudLine2());
     }
 
+    @Test
+    void terrainOrAttachedGeometryAloneProducesACpuSample() {
+        VfxPerfMonitor.setEnabled(true);
+        for (boolean terrain : new boolean[]{true, false}) {
+            VfxPerfMonitor.resetStats();
+            var camera = new net.minecraft.client.renderer.state.level.CameraRenderState();
+            camera.pos = net.minecraft.world.phys.Vec3.ZERO;
+            camera.orientation = new org.joml.Quaternionf();
+            var geometry = new VfxGeometry(1);
+            geometry.begin(camera, new VfxFrameBudget());
+            geometry.radial(0, 0, 20, .5, .5, 0, null, 0, -1, false);
+            assertTrue(geometry.hasGeometry());
+
+            VfxPerfMonitor.endAuxiliaryExtract(System.nanoTime() - 1_000_000L, geometry, terrain);
+            VfxPerfMonitor.beginFrameBucket();
+            VfxPerfMonitor.onFramePost(null);
+
+            String summary = VfxPerfMonitor.hudLine2();
+            String detail = VfxPerfMonitor.hudLine3();
+            assertTrue(summary.contains("E0 P0 G0 Q64 D0 T0"), summary);
+            assertFalse(summary.contains("p95 0.00) [Ext"), summary);
+            assertEquals(!terrain, detail.contains("Địa hình 0.00ms"), detail);
+            assertEquals(terrain, detail.contains("Gắn thực thể 0.00ms"), detail);
+        }
+    }
+
     @AfterEach
     void tearDown() {
         VfxPerfMonitor.setEnabled(false);
@@ -73,7 +99,7 @@ final class VfxPerfMonitorTest {
         for (int i = 0; i < 40; i++) {
             VfxPerfMonitor.recordFrameTimestamp(baseNs + i * frameStepNs);
             VfxPerfMonitor.recordCpuFrameSample(true, 300_000L, 100_000L, 1, 39, 39, 12, 1);
-            VfxPerfMonitor.recordGpuFrameSample(80_000L, 40_000L);
+            VfxPerfMonitor.recordGpuFrameSample(80_000L, 40_000L, 0L, 0L);
             if (i % 4 == 0) {
                 VfxPerfMonitor.recordTickSample(250_000L);
             }
@@ -88,7 +114,7 @@ final class VfxPerfMonitorTest {
         assertFalse(l1.contains("VFX Render"), "Must not synthesize VFX Render FPS from gameFps: " + l1);
         assertFalse(l1.contains("Tối đa riêng VFX"), "Must not report partial GPU pass inverse as full VFX ceiling: " + l1);
         assertTrue(l2.contains("CPU 0.40ms (p95 0.40) [Ext 0.30 · Pass 0.10]"), "Unexpected line2: " + l2);
-        assertTrue(l2.contains("GPU* 0.12ms (Mesh 0.08 · Dist 0.04 · p95 0.12 · bỏ 0)"), "Unexpected line2: " + l2);
+        assertTrue(l2.contains("GPU đo* 0.12ms (Mesh 0.08 · Dist 0.04 · p95 0.12 · bỏ 0)"), "Unexpected line2: " + l2);
         assertTrue(l2.contains("E1 P39 G39 Q12 D1"), "Unexpected line2: " + l2);
 
         assertFalse(VfxPerfMonitor.toggle());
@@ -127,6 +153,31 @@ final class VfxPerfMonitorTest {
         VfxPerfMonitor.maybeRefreshFormattedLines(500_000_000L);
         assertTrue(VfxPerfMonitor.hudLine2().contains("p95 0.20"),
                 "Expected merged 0.12 + 0.08 = 0.20ms p95 frame sample, got: " + VfxPerfMonitor.hudLine2());
+    }
+
+    @Test
+    void includesBothVolumeTimingsInTheSameFrameAndKeepsTheirBreakdown() {
+        VfxPerfMonitor.setEnabled(true);
+        VfxPerfMonitor.beginFrameBucket();
+        long frame = VfxPerfMonitor.currentFrameSeqForTest();
+        long epoch = VfxPerfMonitor.currentResetEpochForTest();
+        for (int i = 0; i < 4; i++) {
+            assertTrue(VfxPerfMonitor.registerGpuPass(frame, epoch, true));
+        }
+
+        // Results can arrive over several drains, including before the frame bucket closes.
+        VfxPerfMonitor.completeGpuQuerySample(frame, epoch, VfxPerfMonitor.GPU_PASS_SOFT_VOLUME, 100_000L);
+        VfxPerfMonitor.closeFrameBucket(frame, epoch);
+        VfxPerfMonitor.completeGpuQuerySample(frame, epoch, VfxPerfMonitor.GPU_PASS_MESH, 200_000L);
+        VfxPerfMonitor.completeGpuQuerySample(frame, epoch, VfxPerfMonitor.GPU_PASS_RAYMARCH, 300_000L);
+        assertEquals(0, VfxPerfMonitor.gpuSampleCountForTest());
+        VfxPerfMonitor.completeGpuQuerySample(frame, epoch, VfxPerfMonitor.GPU_PASS_DISTORTION, 400_000L);
+        assertEquals(1, VfxPerfMonitor.gpuSampleCountForTest());
+
+        VfxPerfMonitor.maybeRefreshFormattedLines(500_000_000L);
+        assertTrue(VfxPerfMonitor.hudLine2().contains("GPU đo* 1.00ms (Mesh 0.20 · Dist 0.40 · p95 1.00"),
+                VfxPerfMonitor.hudLine2());
+        assertTrue(VfxPerfMonitor.hudLine3().contains("Raymarch 0.30ms · Soft 0.10ms"), VfxPerfMonitor.hudLine3());
     }
 
     @Test
@@ -178,10 +229,10 @@ final class VfxPerfMonitorTest {
     @Test
     void averagesBothGpuPassesFromTheSameFirstFrame() {
         VfxPerfMonitor.setEnabled(true);
-        VfxPerfMonitor.recordGpuFrameSample(100_000L, 0L);
-        VfxPerfMonitor.recordGpuFrameSample(0L, 100_000L);
+        VfxPerfMonitor.recordGpuFrameSample(100_000L, 0L, 0L, 0L);
+        VfxPerfMonitor.recordGpuFrameSample(0L, 100_000L, 0L, 0L);
         VfxPerfMonitor.maybeRefreshFormattedLines(500_000_000L);
-        assertTrue(VfxPerfMonitor.hudLine2().contains("GPU* 0.10ms (Mesh 0.09 · Dist 0.01"),
+        assertTrue(VfxPerfMonitor.hudLine2().contains("GPU đo* 0.10ms (Mesh 0.09 · Dist 0.01"),
                 VfxPerfMonitor.hudLine2());
     }
 
@@ -214,7 +265,7 @@ final class VfxPerfMonitorTest {
         assertEquals(1, VfxPerfMonitor.gpuSampleCountForTest());
 
         VfxPerfMonitor.maybeRefreshFormattedLines(500_000_000L);
-        assertTrue(VfxPerfMonitor.hudLine2().contains("GPU* 0.06ms (Mesh 0.06 · Dist 0.00"),
+        assertTrue(VfxPerfMonitor.hudLine2().contains("GPU đo* 0.06ms (Mesh 0.06 · Dist 0.00"),
                 "Expected clean post-reset GPU stats, got: " + VfxPerfMonitor.hudLine2());
     }
 }

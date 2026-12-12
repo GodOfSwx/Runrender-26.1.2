@@ -123,6 +123,22 @@ final class DistortionPipeline {
         quadCapacity = 0;
     }
 
+    static boolean isAvailable() {
+        if (!ShaderPackCompat.useCustomGpuPipelines() || RenderSystem.tryGetDevice() == null) return false;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) return false;
+        RenderTarget target = mc.getMainRenderTarget();
+        if (target == null) return false;
+        GpuTextureView color = RenderSystem.outputColorTextureOverride != null
+                ? RenderSystem.outputColorTextureOverride : target.getColorTextureView();
+        return color != null && canCopyColor(color.texture());
+    }
+
+    private static boolean canCopyColor(GpuTexture texture) {
+        return texture != null && (texture.usage() & GpuTexture.USAGE_COPY_SRC) != 0
+                && texture.getWidth(0) > 0 && texture.getHeight(0) > 0;
+    }
+
     static void renderAll(List<VfxGeometry> geometries, Matrix4fc cameraModelView) {
         if (!ShaderPackCompat.useCustomGpuPipelines() || geometries == null || geometries.isEmpty()) return;
         GpuDevice device = RenderSystem.tryGetDevice();
@@ -141,6 +157,7 @@ final class DistortionPipeline {
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level == null) return;
         RenderTarget mainTarget = mc.getMainRenderTarget();
+        if (mainTarget == null) return;
         GpuTextureView colorTarget = RenderSystem.outputColorTextureOverride != null
                 ? RenderSystem.outputColorTextureOverride
                 : mainTarget.getColorTextureView();
@@ -150,11 +167,10 @@ final class DistortionPipeline {
         if (colorTarget == null) return;
 
         GpuTexture srcTexture = colorTarget.texture();
-        if (srcTexture == null || (srcTexture.usage() & GpuTexture.USAGE_COPY_SRC) == 0) return;
+        if (!canCopyColor(srcTexture)) return;
 
         int w = srcTexture.getWidth(0);
         int h = srcTexture.getHeight(0);
-        if (w <= 0 || h <= 0) return;
         if (depthTarget != null && depthTarget.texture() != null
                 && (depthTarget.texture().getWidth(0) != w || depthTarget.texture().getHeight(0) != h)) {
             depthTarget = null;
@@ -223,15 +239,13 @@ final class DistortionPipeline {
         }
 
         double tau = Math.clamp(draw.age / draw.duration, 0.0, 1.0);
-        double env = smooth(0.0, 0.08, tau) * (1.0 - smooth(0.55, 1.0, tau));
         double rMin = draw.minRadius * uniScale;
         double rMax = draw.maxRadius * uniScale;
         double span = Math.max(0.0, rMax - rMin);
         if (span <= 1e-5) return quadCount;
 
         double rOuter = rMin + tau * span;
-        double camAtten = cameraProximityAttenuation(draw.relX, draw.relY, draw.relZ, rOuter);
-        double baseAlpha = (ARGB.alpha(draw.argb) / 255.0) * env * camAtten;
+        double baseAlpha = waveAlpha(draw.argb, tau, draw.relX, draw.relY, draw.relZ, rOuter);
         if (baseAlpha <= 1e-3 || draw.strength <= 1e-4) return quadCount;
         double effThick = Math.min(tau * span, draw.thicknessRatio * span);
         double rInner = Math.max(rMin, rOuter - effThick);
@@ -326,6 +340,23 @@ final class DistortionPipeline {
 
     private static byte packNormalByte(float n) {
         return (byte) Math.clamp(Math.round(n * 127.0f), -127, 127);
+    }
+
+    static boolean isVisibleWave(int argb, double x, double y, double z,
+                                 double sx, double sy, double sz, double minRadius, double maxRadius,
+                                 double thickness, double strength, double age, double duration) {
+        if (ARGB.alpha(argb) == 0 || duration <= 1e-6 || strength <= 1e-4) return false;
+        double scale = (Math.abs(sx) + Math.abs(sy) + Math.abs(sz)) / 3.0;
+        double span = maxRadius * scale - minRadius * scale;
+        if (scale <= 1e-6 || span <= 1e-5) return false;
+        double tau = Math.clamp(age / duration, 0.0, 1.0);
+        if (Math.min(tau * span, thickness * span) <= 1e-4) return false;
+        return waveAlpha(argb, tau, x, y, z, minRadius * scale + tau * span) > 1e-3;
+    }
+
+    private static double waveAlpha(int argb, double tau, double x, double y, double z, double outer) {
+        double env = smooth(0.0, 0.08, tau) * (1.0 - smooth(0.55, 1.0, tau));
+        return (ARGB.alpha(argb) / 255.0) * env * cameraProximityAttenuation(x, y, z, outer);
     }
 
     /** Attenuates distortion near the camera so close shockwaves do not snap/warp view direction. */

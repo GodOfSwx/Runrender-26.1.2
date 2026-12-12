@@ -611,6 +611,8 @@ public final class VfxPlayback {
 
     private void submitElements(FrameBuffer fb, boolean useGpuMeshes, VfxFrameBudget frame) {
         int n = fb.count();
+        // Resolve only on the first distortion element; most playbacks never use this pass.
+        boolean checkedDistortion = false, drawDistortion = false;
         double bestLightScore = 0.0;
         double bestLx = 0, bestLy = 0, bestLz = 0;
         float bestLr = 0f;
@@ -679,6 +681,11 @@ public final class VfxPlayback {
                 continue;
             }
             if (kind == FrameBuffer.KIND_DISTORTION) {
+                if (!checkedDistortion) {
+                    drawDistortion = DistortionPipeline.isAvailable();
+                    checkedDistortion = true;
+                }
+                if (!drawDistortion) continue;
                 geometry.distortion(fb.x(i), fb.y(i), fb.z(i),
                         fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i),
                         fb.rawBasis(), i * 9,
@@ -906,6 +913,10 @@ public final class VfxPlayback {
     }
 
     private void submitVolumes(CameraRenderState state, VolumeBuffer vb) {
+        submitVolumes(state, vb, VolumeRaymarchPipeline.isRaymarchAvailable(), SoftVolumePipeline.isSoftVolumeAvailable());
+    }
+
+    void submitVolumes(CameraRenderState state, VolumeBuffer vb, boolean raymarchAvailable, boolean softAvailable) {
         int volCount = vb.count();
         if (volCount == 0) return;
 
@@ -922,29 +933,39 @@ public final class VfxPlayback {
             }
         }
 
-        if (VolumeRaymarchPipeline.isRaymarchAvailable()) {
+        int firstFallback = 0;
+        if (raymarchAvailable) {
             double[] rawBasis = vb.rawBasis();
-            for (int i = 0; i < volCount; i++) {
-                geometry.raymarchVolume(vb.spec(i), vb.x(i), vb.y(i), vb.z(i),
+            for (; firstFallback < volCount; firstFallback++) {
+                int i = firstFallback;
+                if (vb.spec(i) == null) continue;
+                if (!geometry.raymarchVolume(vb.spec(i), vb.x(i), vb.y(i), vb.z(i),
                         vb.scaleX(i), vb.scaleY(i), vb.scaleZ(i),
-                        rawBasis, i * 9, vb.lifeProgress(i), vb.time(i));
+                        rawBasis, i * 9, vb.lifeProgress(i), vb.time(i))) break;
             }
-            return;
+            if (firstFallback == volCount) return;
         }
 
+        boolean useSoftVolume = softAvailable && geometry.remainingVolumeQuads(true) > 0;
+        int limit = geometry.remainingVolumeQuads(useSoftVolume);
         if (volumeSlicer == null) {
             volumeSlicer = new VolumeSlicer();
-            volumeQuads = new VolumeSlicer.QuadOutput(2048);
+            volumeQuads = new VolumeSlicer.QuadOutput(raymarchAvailable ? 129 : 2048);
         }
-        boolean useSoftVolume = SoftVolumePipeline.isSoftVolumeAvailable();
-        // One extra quad lets the regular emission path report truncation without slicing the rest.
-        int limit = geometry.remainingVolumeQuads(useSoftVolume);
-        volumeSlicer.sliceInto(vb, state.pos.x, state.pos.y, state.pos.z, volumeQuads, limit + 1);
+        if (raymarchAvailable) {
+            // Keep overflow cheap even if every volume after the quota uses slices.
+            volumeSlicer.sliceOverflow(vb, firstFallback, state.pos.x, state.pos.y, state.pos.z,
+                    volumeQuads, Math.min(129, limit + 1));
+        } else {
+            volumeSlicer.sliceInto(vb, state.pos.x, state.pos.y, state.pos.z, volumeQuads, limit + 1);
+        }
         int qCount = volumeQuads.quadCount();
         if (qCount == 0) return;
 
         var smokeBatch = useSoftVolume ? null : geometry.batch(null);
-        for (int q = 0; q < qCount; q++) {
+        int accepted = Math.min(qCount, raymarchAvailable ? Math.min(limit, 128) : limit);
+        if (accepted < qCount) geometry.noteVolumeTruncation();
+        for (int q = 0; q < accepted; q++) {
             int v = q * 4;
             int c0 = color(volumeQuads.va(v),     volumeQuads.vr(v),     volumeQuads.vg(v),     volumeQuads.vb(v));
             int c1 = color(volumeQuads.va(v + 1), volumeQuads.vr(v + 1), volumeQuads.vg(v + 1), volumeQuads.vb(v + 1));

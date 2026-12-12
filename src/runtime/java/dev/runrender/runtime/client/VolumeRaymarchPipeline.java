@@ -169,7 +169,26 @@ final class VolumeRaymarchPipeline {
 
     /** Returns true when GPU per-pixel ray-marching should handle {@code VolumeSmoke} instances. */
     static boolean isRaymarchAvailable() {
-        return SoftVolumePipeline.isSoftVolumeAvailable();
+        if (!ShaderPackCompat.useCustomGpuPipelines() || RenderSystem.tryGetDevice() == null) return false;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.level == null) return false;
+        RenderTarget target = mc.getMainRenderTarget();
+        if (target == null || !target.useDepth) return false;
+        GpuTextureView color = RenderSystem.outputColorTextureOverride != null
+                ? RenderSystem.outputColorTextureOverride : target.getColorTextureView();
+        GpuTextureView depth = RenderSystem.outputDepthTextureOverride != null
+                ? RenderSystem.outputDepthTextureOverride : target.getDepthTextureView();
+        return color != null && depth != null && canRaymarch(color.texture(), depth.texture());
+    }
+
+    static boolean canSampleDepth(int usage) {
+        return (usage & (GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_SRC)) != 0;
+    }
+
+    private static boolean canRaymarch(GpuTexture color, GpuTexture depth) {
+        if (color == null || depth == null || !canSampleDepth(depth.usage())) return false;
+        int w = depth.getWidth(0), h = depth.getHeight(0);
+        return w > 0 && h > 0 && color.getWidth(0) == w && color.getHeight(0) == h;
     }
 
     static void clear() {
@@ -257,13 +276,10 @@ final class VolumeRaymarchPipeline {
 
         GpuTexture srcColor = colorTarget.texture();
         GpuTexture srcDepth = depthTarget.texture();
-        if (srcColor == null || srcDepth == null) return;
+        if (!canRaymarch(srcColor, srcDepth)) return;
         boolean directDepthBind = (srcDepth.usage() & GpuTexture.USAGE_TEXTURE_BINDING) != 0;
-        if (!directDepthBind && (srcDepth.usage() & GpuTexture.USAGE_COPY_SRC) == 0) return;
-
         int w = srcDepth.getWidth(0);
         int h = srcDepth.getHeight(0);
-        if (w <= 0 || h <= 0 || srcColor.getWidth(0) != w || srcColor.getHeight(0) != h) return;
 
         if (!directDepthBind) {
             ensureDepthSnapshot(device, srcDepth.getFormat(), w, h);
@@ -303,6 +319,7 @@ final class VolumeRaymarchPipeline {
 
         var dynamicUniforms = RenderSystem.getDynamicUniforms();
         boolean wroteUniforms = false;
+        int gpuToken = -1;
         try {
             for (int i = 0; i < idx; i++) {
                 VolumeParamsUniform up = paramSlots[i];
@@ -329,6 +346,7 @@ final class VolumeRaymarchPipeline {
                 drawDistSq[j + 1] = d2;
             }
 
+            gpuToken = VfxPerfMonitor.beginGpuPass(VfxPerfMonitor.GPU_PASS_RAYMARCH);
             var encoder = device.createCommandEncoder();
             GpuTextureView boundDepthView;
             if (directDepthBind) {
@@ -406,6 +424,7 @@ final class VolumeRaymarchPipeline {
                 }
             }
         } finally {
+            VfxPerfMonitor.endGpuPass(gpuToken);
             if (wroteUniforms && paramsStorage != null) {
                 paramsStorage.endFrame();
             }

@@ -94,8 +94,19 @@ public final class VolumeSlicer {
 
     /** Bound scratch growth and stop evaluating subsequent slices once the caller's output is full. */
     public void sliceInto(VolumeBuffer volumes, double camX, double camY, double camZ, QuadOutput out, int maxQuads) {
+        sliceRange(volumes, 0, camX, camY, camZ, out, maxQuads, false);
+    }
+
+    /** Cheap bounded fallback for the suffix not admitted by the raymarch pass. */
+    public void sliceOverflow(VolumeBuffer volumes, int first, double camX, double camY, double camZ,
+                              QuadOutput out, int maxQuads) {
+        sliceRange(volumes, Math.clamp(first, 0, volumes.count()), camX, camY, camZ, out, maxQuads, true);
+    }
+
+    private void sliceRange(VolumeBuffer volumes, int first, double camX, double camY, double camZ,
+                            QuadOutput out, int maxQuads, boolean lowDetail) {
         out.clear();
-        int count = volumes.count();
+        int count = volumes.count() - first;
         if (count == 0 || maxQuads <= 0) return;
 
         if (count > sortOrder.length) {
@@ -104,10 +115,11 @@ public final class VolumeSlicer {
             sortDistSq = new double[newCap];
         }
         for (int i = 0; i < count; i++) {
-            sortOrder[i] = i;
-            double dx = volumes.x(i) - camX;
-            double dy = volumes.y(i) - camY;
-            double dz = volumes.z(i) - camZ;
+            int index = first + i;
+            sortOrder[i] = index;
+            double dx = volumes.x(index) - camX;
+            double dy = volumes.y(index) - camY;
+            double dz = volumes.z(index) - camZ;
             sortDistSq[i] = dx * dx + dy * dy + dz * dz;
         }
         for (int i = 1; i < count; i++) {
@@ -124,11 +136,11 @@ public final class VolumeSlicer {
         }
 
         for (int s = 0; s < count && out.quadCount() < maxQuads; s++) {
-            sliceSingle(volumes, sortOrder[s], camX, camY, camZ, out, maxQuads);
+            sliceSingle(volumes, sortOrder[s], camX, camY, camZ, out, maxQuads, lowDetail);
         }
     }
 
-    private void sliceSingle(VolumeBuffer volumes, int i, double camX, double camY, double camZ, QuadOutput out, int maxQuads) {
+    private void sliceSingle(VolumeBuffer volumes, int i, double camX, double camY, double camZ, QuadOutput out, int maxQuads, boolean lowDetail) {
         VisualSpec.VolumeSmoke spec = volumes.spec(i);
         double progress = volumes.lifeProgress(i);
         double lifeDensity = spec.densityOverLife().sample(progress);
@@ -192,8 +204,8 @@ public final class VolumeSlicer {
         double ratio = abs1 > 1e-6 ? abs2 / abs1 : 0.0;
         double crossBlend = ratio > 0.78 ? smooth((ratio - 0.78) / 0.22) * 0.5 : 0.0;
 
-        int slices = spec.slices();
-        int grid = Math.min(MAX_GRID, spec.gridResolution());
+        int slices = lowDetail ? Math.min(5, spec.slices()) : spec.slices();
+        int grid = Math.min(lowDetail ? 4 : MAX_GRID, spec.gridResolution());
         double t = volumes.time(i);
         double densityGain = (spec.density() * lifeDensity) / Math.max(1.0, slices * 0.34);
 

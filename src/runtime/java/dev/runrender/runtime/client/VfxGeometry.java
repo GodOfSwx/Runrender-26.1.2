@@ -704,6 +704,11 @@ public final class VfxGeometry {
         volumeQuads++;
     }
 
+    void noteVolumeTruncation() {
+        droppedVertices += 4;
+        if (frame != null) frame.noteLimited();
+    }
+
     int softVolumeQuadCount() {
         return softVolumeQuadCount;
     }
@@ -716,18 +721,14 @@ public final class VfxGeometry {
         return softVolumeCol;
     }
 
-    void raymarchVolume(
+    boolean raymarchVolume(
             dev.runrender.model.VisualSpec.VolumeSmoke spec,
             double x, double y, double z,
             double sx, double sy, double sz,
             double[] basis, int offset,
             double lifeProgress, double timeSec
     ) {
-        if (spec == null) return;
-        if (frame != null && !frame.tryRaymarchVolume()) {
-            droppedVertices += VfxFrameBudget.RAYMARCH_QUADS * 4;
-            return;
-        }
+        if (spec == null || (frame != null && !frame.tryRaymarchVolume())) return false;
         if (raymarchVolumeCount == raymarchVolumeDraws.length) {
             int oldLen = raymarchVolumeDraws.length;
             raymarchVolumeDraws = Arrays.copyOf(raymarchVolumeDraws, oldLen * 2);
@@ -749,6 +750,7 @@ public final class VfxGeometry {
         d.lifeProgress = lifeProgress;
         d.timeSec = timeSec;
         volumeQuads += VfxFrameBudget.RAYMARCH_QUADS;
+        return true;
     }
 
     int raymarchVolumeCount() {
@@ -980,6 +982,9 @@ public final class VfxGeometry {
                 vz = 0.0;
             }
             double viewDot = Math.abs(dx * vx + dy * vy + dz * vz);
+            boolean cross = branchDepth == 0 || viewDot > 0.70;
+            int segmentQuads = (useCapsules ? 2 : 4) + (cross ? 1 : 0);
+            if (!canEmitShape(segmentQuads * 4)) break;
 
             // Segment-local camera-perpendicular side vector (immune to miter bow-tie flips)
             double sx = dy * vz - dz * vy;
@@ -1032,7 +1037,7 @@ public final class VfxGeometry {
                 quads++;
 
                 // True 3D depth cross-plane on main trunks and near head-on view angles
-                if (branchDepth == 0 || viewDot > 0.70) {
+                if (cross) {
                     float crossMul = (float) Math.clamp(0.45 + 0.55 * viewDot, 0.45, 1.0);
                     int cross0 = withAlpha(coreCol0, Math.round(ARGB.alpha(coreCol0) * crossMul));
                     int cross1 = withAlpha(coreCol1, Math.round(ARGB.alpha(coreCol1) * crossMul));
@@ -1054,7 +1059,7 @@ public final class VfxGeometry {
                 emitArcBandQuad(coronaBatch, p0x, p0y, p0z, p1x, p1y, p1z, sx, sy, sz, 0.0, coreHalf0, 0.0, coreHalf1, coreCol0, mid0, coreCol1, mid1);
                 emitArcBandQuad(coronaBatch, p0x, p0y, p0z, p1x, p1y, p1z, sx, sy, sz, coreHalf0, coronaHalf0, coreHalf1, coronaHalf1, mid0, outer0, mid1, outer1);
                 quads += 4;
-                if (branchDepth == 0 || viewDot > 0.70) {
+                if (cross) {
                     emitArcBandQuad(coronaBatch, p0x, p0y, p0z, p1x, p1y, p1z, nx, ny, nz, -coreHalf0, coreHalf0, -coreHalf1, coreHalf1, mid0, mid0, mid1, mid1);
                     quads++;
                 }
@@ -1231,6 +1236,7 @@ public final class VfxGeometry {
             int a0 = ARGB.alpha(c0), a1 = ARGB.alpha(c1);
             if (a0 == 0 && a1 == 0) continue;
 
+            if (!canEmitShape(6 * 4)) break;
             int corona0 = c0 & 0xFFFFFF;
             int corona1 = c1 & 0xFFFFFF;
             int white0 = (c0 & 0xFF000000) | 0xFFFFFF;
@@ -1669,7 +1675,9 @@ public final class VfxGeometry {
             double thicknessRatio, double strength, int facets, boolean cameraFacing,
             double age, double duration
     ) {
-        if (ARGB.alpha(tintArgb) == 0 || maxRadius <= minRadius || strength <= 1e-4 || duration <= 1e-6) return;
+        float relX = (float) (x - camera.x), relY = (float) (y - camera.y), relZ = (float) (z - camera.z);
+        if (!DistortionPipeline.isVisibleWave(tintArgb, relX, relY, relZ,
+                sx, sy, sz, minRadius, maxRadius, thicknessRatio, strength, age, duration)) return;
         int segments = Math.clamp(facets, 8, 64);
         if (frame != null && !frame.tryDistortion(segments * 2)) {
             droppedVertices += segments * 8;
@@ -1683,9 +1691,9 @@ public final class VfxGeometry {
             }
         }
         DistortionDraw draw = distortionDraws[distortionDrawCount++];
-        draw.relX = (float) (x - camera.x);
-        draw.relY = (float) (y - camera.y);
-        draw.relZ = (float) (z - camera.z);
+        draw.relX = relX;
+        draw.relY = relY;
+        draw.relZ = relZ;
         draw.sx = sx;
         draw.sy = sy;
         draw.sz = sz;
