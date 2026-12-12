@@ -41,6 +41,7 @@ public final class ParticleSimulator {
     private final int[] trHead, trCount;
     private final int[] activeSlots;
     private final int[] activePos;
+    private final int[] burstSlots;
     private int activeCount;
 
     // Per-element emitter accumulator state
@@ -107,6 +108,7 @@ public final class ParticleSimulator {
         this.trCount = new int[poolCapacity];
         this.activeSlots = new int[poolCapacity];
         this.activePos = new int[poolCapacity];
+        this.burstSlots = new int[poolCapacity];
         Arrays.fill(this.activePos, -1);
     }
 
@@ -362,11 +364,14 @@ public final class ParticleSimulator {
         boolean ring = shape == EmitterSpec.SpawnShape.RING || shape == EmitterSpec.SpawnShape.RING_STRATIFIED;
         boolean stratify = burst && shape == EmitterSpec.SpawnShape.RING_STRATIFIED;
         int sectors = stratify ? Math.min(count, poolCapacity) : 0;
+        if (stratify) reserveBurstSlots(sectors);
         // A separate seed hash rotates the whole ring without consuming the particle RNG sequence.
         double phase = stratify ? toUnitPositive(ArcFractal.hash(spec.seed(), emitterSlot, phaseVisit, 367)) : 0.0;
         for (int n = 0; n < count; n++) {
-            int slot = findFreeSlot();
-            if (slot < 0) return;
+            // The first pass fills distinct slots. Only an oversized burst can
+            // reach the fallback, at which point the pool is full.
+            int slot = !stratify ? findFreeSlot()
+                    : n < sectors ? burstSlots[n] : takeCursorSlot();
 
             long r = nextRng(emitterSlot);
             double u1 = toUnitSigned(r);
@@ -622,6 +627,34 @@ public final class ParticleSimulator {
         }
     }
 
+    private void reserveBurstSlots(int count) {
+        int written = 0;
+        // Scan the pre-burst state before writing any particles. The three tiers
+        // are disjoint: unused slots, trailing-only slots, then older live particles.
+        for (int tier = 0; tier < 3 && written < count; tier++) {
+            int slot = nextAllocCursor;
+            for (int seen = 0; seen < poolCapacity && written < count; seen++) {
+                int priority = alive[slot] ? 2 : trCount[slot] != 0 ? 1 : 0;
+                int next = nextSlot(slot);
+                if (priority == tier) {
+                    burstSlots[written++] = slot;
+                    nextAllocCursor = next;
+                }
+                slot = next;
+            }
+        }
+    }
+
+    private int nextSlot(int slot) {
+        return slot + 1 == poolCapacity ? 0 : slot + 1;
+    }
+
+    private int takeCursorSlot() {
+        int slot = nextAllocCursor;
+        nextAllocCursor = nextSlot(slot);
+        return slot;
+    }
+
     private int findFreeSlot() {
         for (int pass = 0; pass < poolCapacity; pass++) {
             int idx = (nextAllocCursor + pass) % poolCapacity;
@@ -637,9 +670,7 @@ public final class ParticleSimulator {
                 return idx;
             }
         }
-        int idx = nextAllocCursor;
-        nextAllocCursor = (idx + 1) % poolCapacity;
-        return idx;
+        return takeCursorSlot();
     }
 
     private void maybePushTrailSample(int slot, EmitterSpec.ParticleTrail trail, double x, double y, double z) {

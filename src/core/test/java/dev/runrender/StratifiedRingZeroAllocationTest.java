@@ -18,7 +18,7 @@ final class StratifiedRingZeroAllocationTest {
         var meter = (ThreadMXBean) bean;
         assumeTrue(meter.isThreadAllocatedMemorySupported());
         if (!meter.isThreadAllocatedMemoryEnabled()) meter.setThreadAllocatedMemoryEnabled(true);
-        var e = StratifiedRingTest.element("RING_STRATIFIED", 12, 99);
+        var e = StratifiedRingTest.element("RING_STRATIFIED", 64, 99);
         var sim = new ParticleSimulator(32, 2);
         for (int i = 0; i < 200; i++) burst(sim, e, i);
         long start = meter.getCurrentThreadAllocatedBytes();
@@ -27,7 +27,7 @@ final class StratifiedRingZeroAllocationTest {
     }
 
     private static void burst(ParticleSimulator sim, dev.runrender.model.SkillDefinition.ElementSpec e, int phase) {
-        sim.resetAll();
+        // Keep the previous burst alive: measure contention as well as overflow.
         sim.beginTick(phase, 0);
         sim.emitForElement(0, phase, e.emitter(), e.material(), 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, SpaceTransform.IDENTITY);
     }

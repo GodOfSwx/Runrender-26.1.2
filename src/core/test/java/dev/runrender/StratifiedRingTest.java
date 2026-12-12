@@ -3,9 +3,11 @@ package dev.runrender;
 import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.SkillDefinition;
 import dev.runrender.presentation.ParticleBuffer;
+import dev.runrender.presentation.RenderSnapshot;
 import dev.runrender.presentation.TrailBuffer;
 import dev.runrender.simulation.ParticleSimulator;
 import dev.runrender.simulation.SpaceTransform;
+import dev.runrender.simulation.SkillSimulator;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -44,6 +46,59 @@ final class StratifiedRingTest {
         var spread = points("RING_STRATIFIED", 80, 42, 32, 0, 1);
         assertEquals(32, spread.length);
         assertGaps(spread);
+    }
+
+    @Test
+    void burstKeepsEverySectorWhenFreeAndOldSlotsAreInterleavedAcrossPhases() {
+        for (boolean trails : new boolean[]{false, true}) {
+            for (int burst : new int[]{8, 16, 17, 30, 32, 33, 47, 512}) {
+                assertGaps(fragmentedBurst(burst, trails));
+            }
+        }
+        assertTrue(Arrays.deepEquals(fragmentedBurst(30, true), fragmentedBurst(30, true)));
+    }
+
+    private static double[][] fragmentedBurst(int burst, boolean trails) {
+        var definition = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:ring","phases":{
+                  "old":{"duration":3,"elements":[%s,%s,%s]},
+                  "show":{"duration":3,"elements":[%s]}
+                }}
+                """.formatted(
+                emitter("a", "POINT", 15, 15, "0.12", trails),
+                emitter("older", "POINT", 16, 16, "2", trails),
+                emitter("b", "POINT", 1, 1, "0.12", trails),
+                emitter("ring", "RING_STRATIFIED", burst, 32, "2", trails)));
+        var sim = new SkillSimulator(definition, SpaceTransform.IDENTITY);
+        var out = new RenderSnapshot(16, 32, 32, 256, 32, 256, 16);
+        var keys = new String[0];
+        var values = new double[0];
+        for (int i = 0; i < 4; i++) {
+            sim.stepPhaseTick(definition.phase("old"), 1, i * .05, i * .05, i == 0 ? 0 : .05, keys, values, 0, out);
+        }
+        assertEquals(16, out.particles().count());
+        assertEquals(trails, out.trails().pointCount() > 0);
+        sim.stepPhaseTick(definition.phase("show"), 2, 0, .20, .05, keys, values, 0, out);
+        var particles = out.particles();
+        int expected = Math.min(burst, 32);
+        assertEquals(Math.min(16 + expected, 32), particles.count());
+        var points = new double[expected][3];
+        int fresh = 0;
+        for (int i = 0; i < particles.count(); i++) {
+            if (particles.phaseVisit(i) == 2) {
+                points[fresh++] = new double[]{particles.x(i), particles.y(i), particles.z(i)};
+            }
+        }
+        assertEquals(expected, fresh, "No slot may be recycled within the retained burst");
+        return points;
+    }
+
+    private static String emitter(String id, String shape, int burst, int capacity, String life, boolean trails) {
+        return """
+                {"id":"%s","duration":3,"emit":{"burst":%d,"motion":{"shape":"%s","seed":42,
+                "spread":[1,0.15,1],"radialSpeed":2},"particle":{"capacity":%d,"lifetime":%s%s}}}
+                """.formatted(id, burst, shape, capacity, life,
+                trails ? ",\"trail\":{\"lifetime\":2,\"maxPoints\":8,\"spacing\":0.001}" : "");
     }
 
     @Test
