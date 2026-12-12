@@ -234,7 +234,8 @@ public final class VisualSpec {
             Curve dissolveOverLife,
             double dissolveEdgeWidth,
             Vec3 dissolveEdgeColor,
-            double dissolveScale
+            double dissolveScale,
+            boolean followPathBetweenTicks
     ) implements ElementVisual {
         public static final double DEFAULT_DISSOLVE_EDGE_WIDTH = 0.08;
         public static final Vec3 DEFAULT_DISSOLVE_EDGE_COLOR = new Vec3(1.0, 0.62, 0.24);
@@ -247,6 +248,13 @@ public final class VisualSpec {
         public Mesh(String resource, double shading, double rimStrength, boolean flipV, double uvScrollU, double uvScrollV) {
             this(resource, shading, rimStrength, flipV, uvScrollU, uvScrollV, Curve.ZERO,
                     DEFAULT_DISSOLVE_EDGE_WIDTH, DEFAULT_DISSOLVE_EDGE_COLOR, DEFAULT_DISSOLVE_SCALE);
+        }
+
+        public Mesh(String resource, double shading, double rimStrength, boolean flipV,
+                    double uvScrollU, double uvScrollV, Curve dissolveOverLife,
+                    double dissolveEdgeWidth, Vec3 dissolveEdgeColor, double dissolveScale) {
+            this(resource, shading, rimStrength, flipV, uvScrollU, uvScrollV, dissolveOverLife,
+                    dissolveEdgeWidth, dissolveEdgeColor, dissolveScale, false);
         }
 
         public Mesh {

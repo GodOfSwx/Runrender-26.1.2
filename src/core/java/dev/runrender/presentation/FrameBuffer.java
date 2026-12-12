@@ -1,6 +1,7 @@
 package dev.runrender.presentation;
 
 import dev.runrender.model.Orientation;
+import dev.runrender.model.PathSpec;
 import dev.runrender.model.VisualSpec;
 
 import java.util.Arrays;
@@ -46,6 +47,7 @@ public final class FrameBuffer {
     private VisualSpec.Mesh[] meshDissolveSpecs;
     private float[] meshDissolve;
     private double[] age, duration;
+    private MeshPathFrames meshPaths;
 
     public FrameBuffer(int initialCapacity) {
         allocate(Math.max(4, initialCapacity));
@@ -114,6 +116,7 @@ public final class FrameBuffer {
         meshDissolve = Arrays.copyOf(meshDissolve, newCap);
         age = Arrays.copyOf(age, newCap);
         duration = Arrays.copyOf(duration, newCap);
+        if (meshPaths != null) meshPaths.ensureCapacity(newCap);
         capacity = newCap;
     }
 
@@ -124,6 +127,7 @@ public final class FrameBuffer {
         this.effectTime = effectTime;
         this.phaseTime = phaseTime;
         Arrays.fill(active, false);
+        if (meshPaths != null) meshPaths.clearAll();
     }
 
     public void writeElement(
@@ -170,6 +174,7 @@ public final class FrameBuffer {
         meshScrollV[index] = scrollV;
         meshDissolveSpecs[index] = null;
         meshDissolve[index] = 0.0f;
+        if (meshPaths != null) meshPaths.clear(index);
         x[index] = px;
         y[index] = py;
         z[index] = pz;
@@ -197,6 +202,13 @@ public final class FrameBuffer {
         meshDissolve[index] = progress;
     }
 
+    public void setMeshPath(int index, PathSpec path, double[] transform) {
+        if (meshPaths == null) meshPaths = new MeshPathFrames(capacity);
+        meshPaths.set(index, path, transform);
+    }
+
+    MeshPathFrames meshPaths() { return meshPaths; }
+
     public void copyFrom(FrameBuffer src) {
         ensureCapacity(src.count);
         this.count = src.count;
@@ -204,6 +216,8 @@ public final class FrameBuffer {
         this.phaseId = src.phaseId;
         this.effectTime = src.effectTime;
         this.phaseTime = src.phaseTime;
+        if (src.meshPaths != null && meshPaths == null) meshPaths = new MeshPathFrames(capacity);
+        if (meshPaths != null) meshPaths.copyFrom(src.meshPaths, src.count);
         if (src.count == 0) {
             Arrays.fill(active, false);
             return;

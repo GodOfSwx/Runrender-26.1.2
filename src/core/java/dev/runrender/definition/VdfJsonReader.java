@@ -42,7 +42,7 @@ public final class VdfJsonReader {
             "width", "thickness", "arcAngleDeg", "arcAngle", "taperStart", "taperEnd",
             "profileSegments", "closedBottom", "shading", "rimStrength", "flipV",
             "uvScrollU", "uvScrollV", "uvScroll",
-            "dissolveOverLife", "dissolveEdgeWidth", "dissolveEdgeColor", "dissolveScale");
+            "dissolveOverLife", "dissolveEdgeWidth", "dissolveEdgeColor", "dissolveScale", "followPathBetweenTicks");
     private static final Set<String> ARC_KEYS = Set.of(
             "distribution", "arcCount", "segments", "minRadius", "maxRadius", "width", "glowWidth",
             "coreRatio", "jitter", "forkChance", "pulseFrequency", "seed",
@@ -297,6 +297,13 @@ public final class VdfJsonReader {
         VisualSpec.ElementVisual visual = parseVisual(o, emitter != null, path);
         GroundFollowSpec ground = o.has("ground") ? parseGroundFollow(o.get("ground"), path + ".ground") : GroundFollowSpec.NONE;
         validateElementKeys(o, path);
+        if (visual instanceof VisualSpec.Mesh mesh && mesh.followPathBetweenTicks()) {
+            require(elementPath instanceof PathSpec.Bezier || elementPath instanceof ArcLengthBezier
+                    || elementPath instanceof TransportedBezier, path + ".mesh.followPathBetweenTicks",
+                    "Exact mesh interpolation requires a BEZIER path");
+            require(!ground.enabled(), path + ".mesh.followPathBetweenTicks",
+                    "Exact mesh interpolation does not support ground following");
+        }
         return new ElementSpec(id, elementPath, offset, baseRot, scale, rotExpr, oriSpace, mat, visual, emitter, delay, duration, ground);
     }
 
@@ -615,7 +622,8 @@ public final class VdfJsonReader {
                         mp + ".dissolveEdgeColor");
                 double noiseScale = optNum(mo, "dissolveScale", VisualSpec.Mesh.DEFAULT_DISSOLVE_SCALE, mp + ".dissolveScale");
                 yield new VisualSpec.Mesh(resource, shading, rimStrength, flipV, scrollU, scrollV,
-                        dissolve, edgeWidth, edgeColor, noiseScale);
+                        dissolve, edgeWidth, edgeColor, noiseScale,
+                        optBool(mo, "followPathBetweenTicks", false, mp + ".followPathBetweenTicks"));
             }
             case "ARC" -> {
                 JsonObject ao = o.has("arc") ? obj(o, "arc", path + ".arc") : o;

@@ -1,12 +1,17 @@
 package dev.runrender.presentation;
 
 import dev.runrender.model.Orientation;
+import dev.runrender.model.PathSpec;
 
 /** Zero-allocation sub-tick interpolator producing smooth interpolated RenderSnapshots across tick boundaries. */
 public final class FrameInterpolator {
     private final double[] tmpBasis = new double[9];
     private final double[] tmpParticleBasisA = new double[9];
     private final double[] tmpParticleBasisB = new double[9];
+    private final double[] meshPathPosition = new double[3];
+    private final double[] meshPathBasis = new double[9];
+    private final double[] meshTransform = new double[9];
+    private final double[] meshComposedBasis = new double[9];
     private final double[] tmpQuatA = new double[4];
     private final double[] tmpQuatB = new double[4];
 
@@ -53,13 +58,23 @@ public final class FrameInterpolator {
                 continue;
             }
             interpolateBasis(prev.rawBasis(), i * 9, curr.rawBasis(), i * 9, t, tmpBasis);
+            double x = lerp(prev.x(i), curr.x(i), t);
+            double y = lerp(prev.y(i), curr.y(i), t);
+            double z = lerp(prev.z(i), curr.z(i), t);
+            double age = lerp(prev.age(i), curr.age(i), t);
+            MeshPathFrames prevMesh = prev.meshPaths(), currMesh = curr.meshPaths();
+            PathSpec path = currMesh == null ? null : currMesh.path(i);
+            if (t > 0.0 && t < 1.0 && path != null && prevMesh != null && path == prevMesh.path(i)) {
+                sampleMeshPath(path, prevMesh, currMesh, i, t, age / curr.duration(i));
+                x = meshPathPosition[0];
+                y = meshPathPosition[1];
+                z = meshPathPosition[2];
+            }
             out.writeElement(
                     i, curr.elementSlot(i), curr.id(i), true, curr.visualKind(i),
                     curr.axialBeam(i), curr.additive(i), curr.texture(i), curr.meshResource(i),
                     curr.meshScrollU(i), curr.meshScrollV(i),
-                    lerp(prev.x(i), curr.x(i), t),
-                    lerp(prev.y(i), curr.y(i), t),
-                    lerp(prev.z(i), curr.z(i), t),
+                    x, y, z,
                     lerp(prev.scaleX(i), curr.scaleX(i), t),
                     lerp(prev.scaleY(i), curr.scaleY(i), t),
                     lerp(prev.scaleZ(i), curr.scaleZ(i), t),
@@ -71,14 +86,43 @@ public final class FrameInterpolator {
                     lerpF(prev.a(i), curr.a(i), t),
                     lerpF(prev.geomWidth(i), curr.geomWidth(i), t),
                     lerpF(prev.geomHeight(i), curr.geomHeight(i), t),
-                    lerp(prev.age(i), curr.age(i), t),
-                    curr.duration(i)
+                    age, curr.duration(i)
             );
             var mesh = curr.meshDissolveSpec(i);
             if (mesh != null) {
                 float dissolve = prev.meshDissolveSpec(i) == mesh
                         ? lerpF(prev.meshDissolve(i), curr.meshDissolve(i), t) : curr.meshDissolve(i);
                 out.setMeshDissolve(i, mesh, dissolve);
+            }
+        }
+    }
+
+    private void sampleMeshPath(PathSpec path, MeshPathFrames prev, MeshPathFrames curr,
+                                int i, double t, double progress) {
+        double[] a = prev.transforms(), b = curr.transforms();
+        int offset = curr.offset(i);
+        path.sampleInto(progress, meshPathPosition, meshPathBasis);
+        int posOffset = offset + MeshPathFrames.POSITION_BASIS;
+        interpolateBasis(a, posOffset, b, posOffset, t, meshTransform);
+        double x = meshPathPosition[0], y = meshPathPosition[1], z = meshPathPosition[2];
+        for (int row = 0; row < 3; row++) {
+            int origin = offset + MeshPathFrames.ORIGIN + row;
+            meshPathPosition[row] = lerp(a[origin], b[origin], t)
+                    + meshTransform[row] * x + meshTransform[3 + row] * y + meshTransform[6 + row] * z;
+        }
+        int oriOffset = offset + MeshPathFrames.ORIENTATION_BASIS;
+        interpolateBasis(a, oriOffset, b, oriOffset, t, meshTransform);
+        multiplyBasis(meshTransform, meshPathBasis, meshComposedBasis);
+        int rotationOffset = offset + MeshPathFrames.AUTHORED_ROTATION;
+        interpolateBasis(a, rotationOffset, b, rotationOffset, t, meshTransform);
+        multiplyBasis(meshComposedBasis, meshTransform, tmpBasis);
+    }
+
+    private static void multiplyBasis(double[] left, double[] right, double[] out) {
+        for (int col = 0; col < 9; col += 3) {
+            for (int row = 0; row < 3; row++) {
+                out[col + row] = left[row] * right[col] + left[row + 3] * right[col + 1]
+                        + left[row + 6] * right[col + 2];
             }
         }
     }

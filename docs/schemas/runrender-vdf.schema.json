@@ -419,7 +419,8 @@
             "dissolveEdgeColor": { "type": "array", "minItems": 3, "maxItems": 3, "items": {
               "type": "number", "minimum": 0, "maximum": 1
             }, "default": [1, 0.62, 0.24] },
-            "dissolveScale": { "type": "number", "minimum": 0.05, "maximum": 64, "default": 3 }
+            "dissolveScale": { "type": "number", "minimum": 0.05, "maximum": 64, "default": 3 },
+            "followPathBetweenTicks": { "type": "boolean", "default": false }
           }
         },
         "emit": {
