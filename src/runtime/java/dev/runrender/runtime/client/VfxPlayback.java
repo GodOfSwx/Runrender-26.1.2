@@ -621,7 +621,9 @@ public final class VfxPlayback {
             float scaled = alpha * SUBSTEPS_PER_TICK;
             int subIdx = Math.min(SUBSTEPS_PER_TICK - 1, (int) scaled);
             double subAlpha = Math.clamp(scaled - subIdx, 0.0, 1.0);
+            long splitStart = VfxPerfMonitor.beginSample();
             session.sampleBetween(subSnapshots[subIdx], subSnapshots[subIdx + 1], subAlpha, interp);
+            long splitAfterSample = splitStart != 0L ? System.nanoTime() : 0L;
             if (session.state() != SkillSession.State.PAUSED) {
                 space.applySubTickEntityPose(interp, alpha, fraction);
             }
@@ -631,6 +633,7 @@ public final class VfxPlayback {
             submitParticles(interp.particles(), useGpuMeshes, frame);
             submitTrails(interp.trails());
             if (interp.volumes().count() > 0 && (frame == null || frame.fits(4))) submitVolumes(state, interp.volumes());
+            if (splitStart != 0L) VfxPerfMonitor.endPlaybackSplit(splitStart, splitAfterSample);
         }
         return geometry;
     }

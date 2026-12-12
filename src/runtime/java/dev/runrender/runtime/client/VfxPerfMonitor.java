@@ -92,6 +92,7 @@ public final class VfxPerfMonitor {
     private static boolean frameLimited, lastLimited;
 
     // Rolling histories (fixed arrays -> 0 steady-state allocation)
+    private static final PlaybackCpuTiming PLAYBACK_CPU = new PlaybackCpuTiming(WINDOW_SAMPLES);
     private static final long[] CPU_HISTORY = new long[WINDOW_SAMPLES];
     private static final long[] GPU_HISTORY = new long[WINDOW_SAMPLES];
     private static final long[] TICK_HISTORY = new long[WINDOW_SAMPLES];
@@ -135,6 +136,7 @@ public final class VfxPerfMonitor {
     private static String line1 = "VFX Perf: chờ khung hình...";
     private static String line2 = "";
     private static String line3 = "";
+    private static String line4 = "";
 
     private VfxPerfMonitor() {}
 
@@ -172,6 +174,8 @@ public final class VfxPerfMonitor {
         frameDeltaEmaMs = 0.0;
 
         clearCpuFrame();
+        PLAYBACK_CPU.reset();
+        line4 = "";
         cpuCursor = 0;
         cpuCount = 0;
         gpuCursor = 0;
@@ -252,6 +256,7 @@ public final class VfxPerfMonitor {
         recordCpuFrameSample(
                 frameHadVfx, frameExtractSubmitCpuNs, framePassCpuNs,
                 frameActiveEffects, frameParticles, frameGpuDraws, frameQuads, frameDistortions);
+        PLAYBACK_CPU.finishFrame();
         // Level state is extracted before RenderFrameEvent.Pre in 26.1.2.
         clearCpuFrame();
         maybeRefreshFormattedLines(System.nanoTime());
@@ -300,6 +305,12 @@ public final class VfxPerfMonitor {
 
     static long beginSample() {
         return enabled ? System.nanoTime() : 0L;
+    }
+
+    static void endPlaybackSplit(long startNs, long afterInterpolationNs) {
+        if (!enabled) return;
+        long end = System.nanoTime();
+        PLAYBACK_CPU.recordPlayback(afterInterpolationNs - startNs, end - afterInterpolationNs);
     }
 
     static void endTick(long startNs) {
@@ -589,6 +600,11 @@ public final class VfxPerfMonitor {
         line3 = String.format(Locale.ROOT,
                 "CPU extract: Địa hình %.2fms · Gắn thực thể %.2fms | GPU đo*: Raymarch %.2fms · Soft %.2fms (chỉ các pass đã đo)",
                 terrainExtractEmaMs, attachedExtractEmaMs, GPU_PASS_EMA_MS[GPU_PASS_RAYMARCH], GPU_PASS_EMA_MS[GPU_PASS_SOFT_VOLUME]);
+        line4 = PLAYBACK_CPU.sampleCount() == 0 ? "Playback CPU split: no samples" : String.format(Locale.ROOT,
+                "Playback CPU ms: Interp p95 %.3f max %.3f | Geom p95 %.3f max %.3f | n=%d",
+                PLAYBACK_CPU.interpolationP95() / 1_000_000.0, PLAYBACK_CPU.interpolationMax() / 1_000_000.0,
+                PLAYBACK_CPU.geometryP95() / 1_000_000.0, PLAYBACK_CPU.geometryMax() / 1_000_000.0,
+                PLAYBACK_CPU.sampleCount());
         if (lastLimited) line2 += " · Giới hạn VFX (" + lastBudgetVertices + "V)";
         if (lastSimplified > 0) line2 += " · LOD " + lastSimplified;
     }
@@ -618,8 +634,9 @@ public final class VfxPerfMonitor {
         String l1 = line1;
         String l2 = line2;
         String l3 = line3;
+        String l4 = line4;
         int w1 = font.width(l1);
-        int w2 = Math.max(font.width(l2), font.width(l3));
+        int w2 = Math.max(Math.max(font.width(l2), font.width(l3)), font.width(l4));
         int boxW = Math.max(w1, w2) + 12;
         int x = Math.max(8, (screenW - boxW) / 2);
         int drawY = y;
@@ -627,7 +644,7 @@ public final class VfxPerfMonitor {
             x = 8;
             drawY = fallbackY;
         }
-        drawHudAt(g, font, x, drawY, boxW, l1, l2, l3);
+        drawHudAt(g, font, x, drawY, boxW, l1, l2, l3, l4);
     }
 
     static void drawHud(GuiGraphicsExtractor g, Font font, int x, int y) {
@@ -635,13 +652,14 @@ public final class VfxPerfMonitor {
         String l1 = line1;
         String l2 = line2;
         String l3 = line3;
+        String l4 = line4;
         int w1 = font.width(l1);
-        int w2 = Math.max(font.width(l2), font.width(l3));
-        drawHudAt(g, font, x, y, Math.max(w1, w2) + 12, l1, l2, l3);
+        int w2 = Math.max(Math.max(font.width(l2), font.width(l3)), font.width(l4));
+        drawHudAt(g, font, x, y, Math.max(w1, w2) + 12, l1, l2, l3, l4);
     }
 
-    private static void drawHudAt(GuiGraphicsExtractor g, Font font, int x, int y, int boxW, String l1, String l2, String l3) {
-        int boxH = l2.isEmpty() ? 18 : l3.isEmpty() ? 29 : 40;
+    private static void drawHudAt(GuiGraphicsExtractor g, Font font, int x, int y, int boxW, String l1, String l2, String l3, String l4) {
+        int boxH = !l4.isEmpty() ? 51 : l2.isEmpty() ? 18 : l3.isEmpty() ? 29 : 40;
         g.fill(x, y, x + boxW, y + boxH, 0xCC0D1420);
         g.fill(x, y, x + boxW, y + 1, 0xFF4BE8FF);
         g.text(font, l1, x + 6, y + 5, 0xFFE6F7FF);
@@ -650,6 +668,9 @@ public final class VfxPerfMonitor {
         }
         if (!l3.isEmpty()) {
             g.text(font, l3, x + 6, y + 27, 0xFFA4C6E6);
+        }
+        if (!l4.isEmpty()) {
+            g.text(font, l4, x + 6, y + 38, 0xFFA4C6E6);
         }
     }
 }
