@@ -80,6 +80,14 @@ final class ArcLengthBezierTest {
                 () -> loadPath(gap.formatted(",\"parameterization\":\"ARC_LENGTH\""))).path().endsWith("segments[1].p0"));
     }
 
+    @Test
+    void arcLengthRejectsMissingHandlesBeforeBuildingItsTable() {
+        String missingP1 = PATH.replace("\"p1\":[0,0,0],", "")
+                .formatted(",\"parameterization\":\"ARC_LENGTH\"");
+        assertEquals("phases.show.elements[0].path.segments[0].p1",
+                assertThrows(VdfException.class, () -> loadPath(missingP1)).path());
+    }
+
     private static PathSpec loadPath(String path) {
         return VdfJsonReader.load(BODY.formatted(path)).phases().get("show").elements().getFirst().path();
     }
