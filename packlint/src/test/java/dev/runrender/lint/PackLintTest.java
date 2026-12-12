@@ -106,6 +106,65 @@ class PackLintTest {
         assertTrue(output.contains("data/demo/skills/second.json"), output);
     }
 
+    @Test void shortPassiveIdsResolveAcrossDeclarationsAndReferences() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        put("data/demo/skills/renamed.json", SKILL.replace("\"stage\":", "\"passive_ids\":[\"buff\",\"runrender:buff\",\"demo:other\"],\"stage\":"));
+        put("data/runrender/skill_engine.json", "{\"default_passives\":[\"buff\",\"runrender:buff\"]}");
+        put("data/demo/skill_passives/first.json", passive("buff"));
+        put("data/demo/skill_passives/second.json", passive("demo:other"));
+        check(0);
+    }
+
+    @Test void shortAndQualifiedPassiveDeclarationsAreDuplicate() throws IOException {
+        put("data/demo/skill_passives/short.json", passive("buff"));
+        put("data/demo/skill_passives/qualified.json", passive("runrender:buff"));
+        String result = check(1);
+        assertTrue(result.contains("Duplicate passive ID 'runrender:buff'"), result);
+        assertTrue(result.contains("short.json") && result.contains("qualified.json"), result);
+        assertTrue(result.contains("1 error(s)"), result);
+    }
+
+    @Test void absentDefaultSkillWarnsWithoutRejectingThePack() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        put("data/demo/skills/renamed.json", SKILL);
+        put("data/runrender/skill_engine.json", "{\"default_skill\":\"missing\"}");
+        String result = check(0);
+        assertTrue(result.contains("skill_engine.json:$.default_skill [WARNING]"), result);
+        assertTrue(result.contains("'runrender:missing'"), result);
+    }
+
+    @Test void checksReactionPassiveAndStageStatusVdfLinksWithExactSources() throws IOException {
+        String status = """
+                {"id":"demo:slow","kind":"STUN","duration_ticks":20,"vfx_asset":"demo:status"}
+                """;
+        String effect = "{\"kind\":\"APPLY_STATUS\",\"target\":\"SELF\",\"status\":" + status + "}";
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        put("data/demo/skills/renamed.json", SKILL.replace("\"stage\":{", "\"stage\":{\"on_hit_effects\":[" + effect + "],"));
+        put("data/demo/skill_passives/renamed.json", """
+                {"id":"buff","rules":[{"hook":"ON_CAST","effects":[%s]}]}
+                """.formatted(effect));
+        put("data/demo/skill_reactions/renamed.json", """
+                {"id":"runrender:buff","existing":{"tags":["water"]},"incoming":{"tags":["heat"]},
+                 "effects":{"vfx_asset":"demo:impact","apply_statuses":[%s],"extra_effects":[%s]}}
+                """.formatted(status, effect));
+        String result = check(1);
+        assertTrue(result.contains("data/demo/skills/renamed.json:$.stage.on_hit_effects[0].status.vfx_asset [ERROR]"), result);
+        assertTrue(result.contains("data/demo/skill_passives/renamed.json:$.rules[0].effects[0].status.vfx_asset [ERROR]"), result);
+        assertTrue(result.contains("data/demo/skill_reactions/renamed.json:$.effects.vfx_asset [ERROR]"), result);
+        assertTrue(result.contains("data/demo/skill_reactions/renamed.json:$.effects.apply_statuses[0].vfx_asset [ERROR]"), result);
+        assertTrue(result.contains("data/demo/skill_reactions/renamed.json:$.effects.extra_effects[0].status.vfx_asset [ERROR]"), result);
+        assertTrue(result.contains("5 error(s)"), result);
+        put("assets/demo/vdf/status.vdf.json", VDF.replace("demo:flare", "demo:status"));
+        put("assets/demo/vdf/impact.vdf.json", VDF.replace("demo:flare", "demo:impact"));
+        check(0);
+    }
+
+    private static String passive(String id) {
+        return """
+                {"id":"%s","rules":[{"hook":"ON_CAST","effects":[{"kind":"HEAL","target":"SELF","amount":1}]}]}
+                """.formatted(id);
+    }
+
     @Test void signalMismatchGivesFileAndPathEvenWithOneAssetAndRenamedId() throws IOException {
         put("assets/demo/vdf/flare.vdf.json", VDF);
         put("data/demo/skills/renamed.json", SKILL.replace("\"stage\":{", "\"stage\":{\"on_enter_vfx_signal\":\"flash\","));

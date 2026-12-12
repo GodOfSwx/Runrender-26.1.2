@@ -205,6 +205,10 @@ public final class SkillValidator {
 
         if (engineConfig != null) {
             checkCatalogText("skill_engine", "$.default_skill", engineConfig.defaultSkill(), out);
+            if (!engineConfig.defaultSkill().isEmpty() && !skillMap.containsKey(engineConfig.defaultSkill())) {
+                out.add(new Diagnostic(Diagnostic.Severity.WARNING, "skill_engine", "$.default_skill",
+                        "Unknown default skill '" + engineConfig.defaultSkill() + "'; runtime will choose a fallback"));
+            }
             List<String> defs = engineConfig.defaultPassives();
             for (int i = 0; i < defs.size(); i++) {
                 String pid = defs.get(i);

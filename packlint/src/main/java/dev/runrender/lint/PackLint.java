@@ -6,6 +6,7 @@ import dev.runrender.contract.SkillVdfContracts;
 import dev.runrender.contract.VdfReadBudget;
 import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.engine.definition.*;
+import dev.runrender.engine.model.CatalogIds;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.model.SkillDefinition;
 import dev.runrender.model.VdfException;
@@ -23,7 +24,8 @@ public final class PackLint {
     private final Map<String, String> skills = new LinkedHashMap<>(), passives = new LinkedHashMap<>(),
             reactions = new LinkedHashMap<>();
     private final Map<String, SkillDefinition> vdfs = new LinkedHashMap<>();
-    private final Map<String, Set<String>> sources = new HashMap<>();
+    private final Map<String, Set<String>> sources = new HashMap<>(), passiveSources = new HashMap<>(),
+            reactionSources = new HashMap<>();
     private final Map<String, Boolean> singleStage = new HashMap<>();
     private final List<String> output = new ArrayList<>();
     private SkillSpec.EngineResourceConfig config = SkillSpec.EngineResourceConfig.DEFAULT;
@@ -50,6 +52,10 @@ public final class PackLint {
             bundle.diagnostics().forEach(lint::compiledDiagnostic);
             var specs = bundle.compiledSkills().values().stream().map(SkillPreprocessor.SkillSpecEntry::spec).toList();
             SkillVdfContracts.check(specs, lint.vdfs).forEach(lint::compiledDiagnostic);
+            SkillVdfContracts.checkPassives(bundle.passives().values(), lint.vdfs)
+                    .forEach(d -> lint.compiledDiagnostic(d, lint.passiveSources));
+            SkillVdfContracts.checkReactions(bundle.reactions().values(), lint.vdfs)
+                    .forEach(d -> lint.compiledDiagnostic(d, lint.reactionSources));
         } catch (IOException | UncheckedIOException e) {
             lint.issue(true, ".", "$", e.getMessage());
         }
@@ -115,6 +121,12 @@ public final class PackLint {
                         if (!alias.isEmpty()) effective = kind.equals("skills") && !alias.contains(":")
                                 ? bits[1] + ":" + alias : alias;
                     }
+                    if (kind.equals("skill_passives")) {
+                        effective = CatalogIds.qualify(effective);
+                        remember(passiveSources, effective, rel);
+                    } else if (kind.equals("skill_reactions")) {
+                        remember(reactionSources, effective, rel);
+                    }
                     remember(effective, rel);
                     if (kind.equals("skills")) {
                         singleStage.put(effective, obj.has("stage") && !obj.has("stages"));
@@ -132,11 +144,19 @@ public final class PackLint {
     }
 
     private void remember(String id, String file) {
-        sources.computeIfAbsent(id, unused -> new TreeSet<>()).add(file);
+        remember(sources, id, file);
+    }
+
+    private static void remember(Map<String, Set<String>> index, String id, String file) {
+        index.computeIfAbsent(id, unused -> new TreeSet<>()).add(file);
     }
 
     private void compiledDiagnostic(Diagnostic d) {
-        String file = String.join(" | ", sources.getOrDefault(d.skillId(), Set.of(d.skillId())));
+        compiledDiagnostic(d, sources);
+    }
+
+    private void compiledDiagnostic(Diagnostic d, Map<String, Set<String>> index) {
+        String file = String.join(" | ", index.getOrDefault(d.skillId(), Set.of(d.skillId())));
         String path = d.jsonPath();
         if (singleStage.getOrDefault(d.skillId(), false) && path.startsWith("$.stages[0]")) {
             path = "$.stage" + path.substring("$.stages[0]".length());

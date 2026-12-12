@@ -2,6 +2,7 @@ package dev.runrender.runtime.client;
 
 import com.mojang.logging.LogUtils;
 import dev.runrender.contract.SkillVdfContracts;
+import dev.runrender.engine.definition.Diagnostic;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.model.SkillDefinition;
 import dev.runrender.runtime.server.SkillCatalog;
@@ -20,21 +21,34 @@ public final class SkillVdfContractAudit {
     private SkillVdfContractAudit() {}
 
     static void auditLoadedCatalogs() {
-        for (String warning : auditLoadedAssets(SkillCatalog.all().values())) {
-            LOGGER.warn("[RunRender ContractAudit] {}", warning);
-        }
+        if (!VdfAssetCatalog.hasScanned()) return;
+        var vdfs = loadedVdfs();
+        log(SkillVdfContracts.check(SkillCatalog.all().values(), vdfs));
+        log(SkillVdfContracts.checkPassives(SkillCatalog.passives().values(), vdfs));
+        log(SkillVdfContracts.checkReactions(SkillCatalog.reactions(), vdfs));
     }
 
     static List<String> auditLoadedAssets(Collection<SkillSpec> skills) {
         if (skills.isEmpty() || !VdfAssetCatalog.hasScanned()) return List.of();
-        List<VdfAssetCatalog.Entry> entries = VdfAssetCatalog.list(null);
-        Map<Identifier, SkillDefinition> vdfs = new LinkedHashMap<>(entries.size());
-        for (VdfAssetCatalog.Entry entry : entries) {
-            if (entry.isValid()) {
-                vdfs.put(entry.id(), entry.definition());
-            }
+        return SkillVdfContracts.check(skills, loadedVdfs()).stream().map(SkillVdfContractAudit::describe).toList();
+    }
+
+    private static Map<String, SkillDefinition> loadedVdfs() {
+        var vdfs = new LinkedHashMap<String, SkillDefinition>();
+        for (VdfAssetCatalog.Entry entry : VdfAssetCatalog.list(null)) {
+            if (entry.isValid()) vdfs.put(entry.id().toString(), entry.definition());
         }
-        return audit(skills, vdfs);
+        return vdfs;
+    }
+
+    private static void log(List<Diagnostic> diagnostics) {
+        for (var diagnostic : diagnostics) {
+            LOGGER.warn("[RunRender ContractAudit] {}", describe(diagnostic));
+        }
+    }
+
+    private static String describe(Diagnostic diagnostic) {
+        return diagnostic.skillId() + " @ " + diagnostic.jsonPath() + ": " + diagnostic.message();
     }
 
     public static List<String> audit(Collection<SkillSpec> skills, Map<Identifier, SkillDefinition> vdfs) {
@@ -42,6 +56,6 @@ public final class SkillVdfContractAudit {
         Map<String, SkillDefinition> byId = new LinkedHashMap<>();
         vdfs.forEach((id, def) -> byId.put(id.toString(), def));
         return SkillVdfContracts.check(skills, byId).stream()
-                .map(d -> d.skillId() + " @ " + d.jsonPath() + ": " + d.message()).toList();
+                .map(SkillVdfContractAudit::describe).toList();
     }
 }

@@ -5,6 +5,7 @@ import dev.runrender.engine.definition.CatalogLimits;
 import dev.runrender.engine.definition.Diagnostic;
 import dev.runrender.engine.definition.SkillJsonReader;
 import dev.runrender.engine.definition.SkillPreprocessor;
+import dev.runrender.engine.model.CatalogIds;
 import dev.runrender.engine.model.PassiveSpec;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.model.StatusReactionSpec;
@@ -134,7 +135,7 @@ public final class SkillCatalog {
 
     public static PassiveSpec getPassive(String id) {
         if (id == null || id.isBlank()) return null;
-        return current.passives().get(normalizeId(id));
+        return current.passives().get(CatalogIds.qualify(id));
     }
 
     public static List<Diagnostic> lastDiagnostics() {
@@ -236,7 +237,7 @@ public final class SkillCatalog {
 
     public static String normalizeId(String raw) {
         if (raw == null || raw.isBlank()) return current.config().defaultSkill();
-        return raw.indexOf(':') >= 0 ? raw : RunRenderMod.ID + ":" + raw;
+        return CatalogIds.qualify(raw);
     }
 
     private static Snapshot loadFromResources(ResourceManager rm, boolean preserveExistingOnEmpty) {

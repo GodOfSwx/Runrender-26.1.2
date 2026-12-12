@@ -57,7 +57,7 @@ public record PassiveSpec(
         if (id == null || id.isBlank()) {
             throw new IllegalArgumentException("passive.id is required");
         }
-        id = id.trim();
+        id = CatalogIds.qualify(id);
         displayName = (displayName == null || displayName.isBlank()) ? id : displayName.trim();
         rules = rules == null ? List.of() : List.copyOf(rules);
         if (rules.isEmpty()) {

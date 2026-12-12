@@ -190,13 +190,13 @@ final class PassiveService {
         if (selected != null) {
             List<String> skillPassives = selected.passiveIds();
             for (int i = 0; i < skillPassives.size(); i++) {
-                String pid = SkillCatalog.normalizeId(skillPassives.get(i));
+                String pid = skillPassives.get(i);
                 if (!out.contains(pid)) out.add(pid);
             }
         }
         List<String> defaults = SkillCatalog.config().defaultPassives();
         for (int i = 0; i < defaults.size(); i++) {
-            String pid = SkillCatalog.normalizeId(defaults.get(i));
+            String pid = defaults.get(i);
             if (!out.contains(pid)) out.add(pid);
         }
         Set<String> granted = st.grantedPassives.get(playerUuid);

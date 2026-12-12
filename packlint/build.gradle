@@ -22,3 +22,13 @@ tasks.register('lintRunRenderPack', JavaExec) {
     args packRoot
     doFirst { logger.lifecycle("RunRender PackLint: {}", packRoot) }
 }
+
+// Always lint the shipped fixture during check, independently of -PpackDir.
+tasks.register('lintIntegrationPack', JavaExec) {
+    group = 'verification'
+    description = 'Lint the checked-in RunRender integration pack.'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'dev.runrender.lint.PackLint'
+    args rootProject.file('src/integrationTest/pack').absolutePath
+}
+tasks.named('check') { dependsOn tasks.named('lintIntegrationPack') }

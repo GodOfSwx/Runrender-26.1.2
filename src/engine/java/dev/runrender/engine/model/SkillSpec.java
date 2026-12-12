@@ -271,11 +271,11 @@ public record SkillSpec(
             if (!Double.isFinite(regenPerTick) || regenPerTick < 0.0) {
                 throw new IllegalArgumentException("regen_per_tick must be non-negative");
             }
-            defaultSkill = defaultSkill == null ? "" : defaultSkill.trim();
+            defaultSkill = CatalogIds.qualify(defaultSkill);
             if (inputBufferTicks < 0 || inputBufferTicks > 12) {
                 throw new IllegalArgumentException("Invalid input_buffer_ticks: " + inputBufferTicks);
             }
-            defaultPassives = sanitizeIdList(defaultPassives);
+            defaultPassives = canonicalPassiveIds(defaultPassives);
         }
     }
 
@@ -316,17 +316,17 @@ public record SkillSpec(
         animation = Objects.requireNonNullElse(animation, SkillAnimationSpec.NONE);
         Objects.requireNonNull(damageImmunity, "damageImmunity");
         Objects.requireNonNull(vfx, "vfx");
-        passiveIds = sanitizeIdList(passiveIds);
+        passiveIds = canonicalPassiveIds(passiveIds);
         validateCastModes(id, charge, recast, comboChain, sustain, stages);
     }
 
-    private static List<String> sanitizeIdList(List<String> raw) {
+    private static List<String> canonicalPassiveIds(List<String> raw) {
         if (raw == null || raw.isEmpty()) return List.of();
         java.util.LinkedHashSet<String> cleaned = new java.util.LinkedHashSet<>(raw.size());
         for (int i = 0; i < raw.size(); i++) {
             String s = raw.get(i);
             if (s != null && !s.isBlank()) {
-                cleaned.add(s.trim());
+                cleaned.add(CatalogIds.qualify(s));
             }
         }
         return cleaned.isEmpty() ? List.of() : List.copyOf(cleaned);

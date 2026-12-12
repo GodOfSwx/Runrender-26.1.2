@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "id": "runrender:berserk_exec_gt",
+  "id": "berserk_exec_gt",
   "display_name": "Berserk Execution GT",
   "enabled": true,
   "rules": [
