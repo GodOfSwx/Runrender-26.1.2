@@ -419,10 +419,10 @@ public final class VdfJsonReader {
                     JsonObject so = segs.get(i).getAsJsonObject();
                     onlyKeys(so, PATH_BEZIER_SEG_KEYS, sp);
                     list.add(new PathSpec.BezierSegment(
-                            optVec3(so, "p0", Vec3.ZERO, sp + ".p0"),
-                            optVec3(so, "p1", Vec3.ZERO, sp + ".p1"),
-                            optVec3(so, "p2", Vec3.ZERO, sp + ".p2"),
-                            optVec3(so, "p3", Vec3.ZERO, sp + ".p3")));
+                            requiredVec3(so, "p0", sp + ".p0"),
+                            requiredVec3(so, "p1", sp + ".p1"),
+                            requiredVec3(so, "p2", sp + ".p2"),
+                            requiredVec3(so, "p3", sp + ".p3")));
                 }
                 yield new PathSpec.Bezier(space, list);
             }
