@@ -20,7 +20,7 @@ public final class VdfJsonReader {
             "enabled", "offsetY", "stepUp", "maxDrop", "alignNormal", "tintFromBlock", "whenMissing");
     private static final Set<String> PATH_POINT_KEYS = Set.of("kind", "space", "offset", "at");
     private static final Set<String> PATH_LINEAR_KEYS = Set.of("kind", "space", "from", "to");
-    private static final Set<String> PATH_BEZIER_KEYS = Set.of("kind", "space", "segments");
+    private static final Set<String> PATH_BEZIER_KEYS = Set.of("kind", "space", "segments", "parameterization");
     private static final Set<String> PATH_BEZIER_SEG_KEYS = Set.of("p0", "p1", "p2", "p3");
     private static final Set<String> PATH_HELIX_KEYS = Set.of(
             "kind", "space", "center", "axis", "startRadius", "radius", "endRadius", "height", "turns", "startAngle");
@@ -411,7 +411,14 @@ public final class VdfJsonReader {
             }
             case "BEZIER" -> {
                 onlyKeys(o, PATH_BEZIER_KEYS, path);
+                String parameterization = optStr(o, "parameterization", "PARAMETRIC", path + ".parameterization")
+                        .toUpperCase(Locale.ROOT);
+                require(parameterization.equals("PARAMETRIC") || parameterization.equals("ARC_LENGTH"),
+                        path + ".parameterization", "Expected PARAMETRIC or ARC_LENGTH");
                 JsonArray segs = arr(o, "segments", path + ".segments");
+                boolean byDistance = parameterization.equals("ARC_LENGTH");
+                require(!byDistance || segs.size() <= ArcLengthBezier.MAX_SEGMENTS, path + ".segments",
+                        "ARC_LENGTH supports at most " + ArcLengthBezier.MAX_SEGMENTS + " segments");
                 List<PathSpec.BezierSegment> list = new ArrayList<>(segs.size());
                 for (int i = 0; i < segs.size(); i++) {
                     String sp = path + ".segments[" + i + "]";
@@ -424,7 +431,13 @@ public final class VdfJsonReader {
                             optVec3(so, "p2", Vec3.ZERO, sp + ".p2"),
                             optVec3(so, "p3", Vec3.ZERO, sp + ".p3")));
                 }
-                yield new PathSpec.Bezier(space, list);
+                var bezier = new PathSpec.Bezier(space, list);
+                if (!byDistance) yield bezier;
+                try {
+                    yield new ArcLengthBezier(bezier);
+                } catch (VdfException ex) {
+                    throw new VdfException("DEF_PATH", path + "." + ex.path(), ex.getMessage());
+                }
             }
             case "HELIX" -> {
                 onlyKeys(o, PATH_HELIX_KEYS, path);

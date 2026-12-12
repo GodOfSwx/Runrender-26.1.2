@@ -3,7 +3,7 @@ package dev.runrender.model;
 import java.util.List;
 
 /** Spatial trajectories supporting zero-allocation position and tangent basis sampling. */
-public sealed interface PathSpec permits PathSpec.Point, PathSpec.Linear, PathSpec.Bezier, PathSpec.Helix {
+public sealed interface PathSpec permits PathSpec.Point, PathSpec.Linear, PathSpec.Bezier, PathSpec.Helix, ArcLengthBezier {
     enum Axis { X, Y, Z }
     record BezierSegment(Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3) {}
 
@@ -39,10 +39,11 @@ public sealed interface PathSpec permits PathSpec.Point, PathSpec.Linear, PathSp
         @Override public void sampleInto(double progress, double[] outPos, double[] outBasis) {
             double u = Math.clamp(progress, 0.0, 1.0) * segments.size();
             int idx = Math.min(segments.size() - 1, (int) Math.floor(u));
-            double t = u - idx;
-            double inv = 1.0 - t;
-            BezierSegment s = segments.get(idx);
+            sampleSegmentInto(segments.get(idx), u - idx, outPos, outBasis);
+        }
 
+        static void sampleSegmentInto(BezierSegment s, double t, double[] outPos, double[] outBasis) {
+            double inv = 1.0 - t;
             double b0 = inv * inv * inv;
             double b1 = 3.0 * inv * inv * t;
             double b2 = 3.0 * inv * t * t;
