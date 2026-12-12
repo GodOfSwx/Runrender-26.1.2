@@ -19,9 +19,10 @@ public final class SkillSession {
 
     private static final double EPSILON = Epsilons.TIME;
 
-    private record Input(double time, SignalPayload signal, String parameter, double value, Vec3 origin, Vec3 forward) {
+    private record Input(double time, SignalPayload signal, String parameter, double value,
+                         Vec3 origin, Vec3 forward, boolean liveEdit) {
         Input(double time, SignalPayload signal, String parameter, double value) {
-            this(time, signal, parameter, value, null, null);
+            this(time, signal, parameter, value, null, null, false);
         }
     }
 
@@ -209,6 +210,12 @@ public final class SkillSession {
 
     public boolean signal(SignalPayload payload) {
         if (payload == null || state != State.RUNNING || trailingDrainOnly) return false;
+        if (signalTransition(payload.name()) == null) {
+            // Overrides still take effect on an unmatched signal, but no transition
+            // means no timeline branch: keep any pending signals and anchors.
+            for (var entry : payload.params().entrySet()) setParam(entry.getKey(), entry.getValue());
+            return false;
+        }
         recordImmediate(new Input(clock.effectTime(), payload, null, 0.0));
         return applySignal(payload);
     }
@@ -231,27 +238,32 @@ public final class SkillSession {
         int index = inputs.size();
         while (index > 0 && inputs.get(index - 1).time() > input.time()) index--;
         inputs.add(index, input);
-        if (index < nextInput) nextInput++;
+        // A late control belongs to replay history, even if there were no
+        // other consumed inputs. Keep the pending suffix at or after the cursor.
+        if (index < nextInput || input.time() < clock.effectTime()) nextInput++;
     }
 
     /** Rotates a running flight path at a contact without restarting the phase or its trail. */
     public void scheduleAnchor(double effectTime, Vec3 origin, Vec3 forward) {
         if (origin == null || forward == null) throw new IllegalArgumentException("Missing flight pose");
-        schedule(new Input(effectTime, null, null, 0, origin, forward));
+        schedule(new Input(effectTime, null, null, 0, origin, forward, false));
     }
 
     private void recordLiveParam(double effectTime, String name, double value) {
-        for (int i = inputs.size() - 1; i >= 0; i--) {
+        Input edit = new Input(effectTime, null, name, value, null, null, true);
+        // Only coalesce consecutive live edits at this exact cursor. A signal or
+        // scheduled input between edits may have observed the earlier value.
+        for (int i = nextInput - 1; i >= 0; i--) {
             Input existing = inputs.get(i);
-            if (existing.time() < effectTime - EPSILON) break;
-            if (Math.abs(existing.time() - effectTime) <= EPSILON
-                    && existing.signal() == null && existing.origin() == null
-                    && name.equals(existing.parameter())) {
-                inputs.set(i, new Input(effectTime, null, name, value));
+            if (!existing.liveEdit() || existing.time() != effectTime) break;
+            if (name.equals(existing.parameter())) {
+                inputs.set(i, edit);
                 return;
             }
         }
-        schedule(new Input(effectTime, null, name, value));
+        // This edit was applied immediately. It belongs in the consumed prefix,
+        // not among future events discarded by the next branch edit.
+        inputs.add(nextInput++, edit);
     }
 
     private void recordImmediate(Input input) {

@@ -2,7 +2,7 @@ package dev.runrender.model;
 
 import java.util.Arrays;
 
-/** Immutable piecewise-linear keyframes over normalized [0, 1] lifetime/progress with O(1) baked LUT sampling. */
+/** Immutable piecewise-linear keyframes over normalized [0, 1] lifetime/progress with a baked LUT fast path. */
 public final class Curve {
     public static final Curve ONE = constant(1.0);
     public static final Curve ZERO = constant(0.0);
@@ -14,11 +14,46 @@ public final class Curve {
     public static final Curve ALPHA_RAMP = new Curve(
             new double[]{0.0, 0.15, 0.75, 1.0},
             new double[]{0.0, 1.0, 1.0, 0.0});
-    private static final int LUT_SEGMENTS = 64;
+    private static final int LUT_SEGMENTS = Long.SIZE;
+
+    // A straight segment is exactly representable by its two LUT endpoints.
+    // Mark only intervals containing a knot, or touching a duplicate-time step.
+    private static long exactIntervals(double[] times) {
+        long bits = 0;
+        for (int i = 0; i < times.length; i++) {
+            double scaled = times[i] * LUT_SEGMENTS;
+            int bin = (int) scaled;
+            if (scaled != bin) {
+                bits |= 1L << bin;
+            } else if (i > 0 && times[i] == times[i - 1]) {
+                if (bin > 0) bits |= 1L << (bin - 1);
+                if (bin < LUT_SEGMENTS) bits |= 1L << bin;
+            }
+        }
+        return bits;
+    }
+
+    // First key at or after t; for duplicate keys the left value holds at the knot.
+    private static int upperKey(double[] times, double t) {
+        int lo = 1, hi = times.length - 1;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (times[mid] < t) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    }
+
+    private static double mix(double a, double b, double f) {
+        if (f == 1) return b;
+        double delta = b - a;
+        return Double.isFinite(delta) ? a + delta * f : a * (1 - f) + b * f;
+    }
 
     private final double[] times;
     private final double[] values;
     private final double[] lut;
+    private final long exactMask;
 
     public Curve(double[] times, double[] values) {
         if (times == null || values == null || times.length == 0 || times.length != values.length) {
@@ -37,6 +72,7 @@ public final class Curve {
         }
         this.times = Arrays.copyOf(times, times.length);
         this.values = Arrays.copyOf(values, values.length);
+        this.exactMask = exactIntervals(this.times);
         if (this.times.length == 1) {
             this.lut = null;
         } else {
@@ -69,26 +105,20 @@ public final class Curve {
         double scaled = t * LUT_SEGMENTS;
         int idx = (int) scaled;
         if (idx >= LUT_SEGMENTS) return lut[LUT_SEGMENTS];
-        double frac = scaled - idx;
-        return lut[idx] + (lut[idx + 1] - lut[idx]) * frac;
+        if ((exactMask & (1L << idx)) != 0) return sampleExact(t);
+        return mix(lut[idx], lut[idx + 1], scaled - idx);
     }
 
     private double sampleExact(double t) {
         if (times.length == 1 || Double.isNaN(t) || t <= times[0]) return values[0];
         int last = times.length - 1;
         if (t >= times[last]) return values[last];
-        for (int i = 0; i < last; i++) {
-            double t0 = times[i], t1 = times[i + 1];
-            if (t <= t1) {
-                double span = t1 - t0;
-                double frac = span < 1e-12 ? 0.0 : (t - t0) / span;
-                return values[i] + (values[i + 1] - values[i]) * frac;
-            }
-        }
-        return values[last];
+        int hi = upperKey(times, t);
+        double f = (t - times[hi - 1]) / (times[hi] - times[hi - 1]);
+        return mix(values[hi - 1], values[hi], f);
     }
 
-    /** Four-channel piecewise-linear RGBA color curve over [0, 1] with O(1) baked LUT sampling. */
+    /** Four-channel piecewise-linear RGBA color curve over [0, 1] with a baked LUT fast path. */
     public static final class ColorCurve {
         public static final ColorCurve WHITE = new ColorCurve(
                 new double[]{0.0}, new double[]{1, 1, 1, 1});
@@ -96,6 +126,7 @@ public final class Curve {
         private final double[] times;
         private final double[] rgba;
         private final float[] lut;
+        private final long exactMask;
 
         public ColorCurve(double[] times, double[] rgbaFlat4) {
             if (times == null || rgbaFlat4 == null || times.length == 0 || rgbaFlat4.length != times.length * 4) {
@@ -115,6 +146,7 @@ public final class Curve {
             }
             this.times = Arrays.copyOf(times, times.length);
             this.rgba = Arrays.copyOf(rgbaFlat4, rgbaFlat4.length);
+            this.exactMask = exactIntervals(this.times);
             if (this.times.length == 1) {
                 this.lut = null;
             } else {
@@ -158,6 +190,10 @@ public final class Curve {
                 out[offset + 3] = lut[end + 3];
                 return;
             }
+            if ((exactMask & (1L << idx)) != 0) {
+                sampleExact(t, out, offset);
+                return;
+            }
             float f = (float) (scaled - idx);
             int a = idx * 4;
             int b = a + 4;
@@ -184,18 +220,11 @@ public final class Curve {
                 out[offset + 3] = (float) rgba[base + 3];
                 return;
             }
-            for (int i = 0; i < last; i++) {
-                double t0 = times[i], t1 = times[i + 1];
-                if (t <= t1) {
-                    double span = t1 - t0;
-                    double f = span < 1e-12 ? 0.0 : (t - t0) / span;
-                    int a = i * 4, b = (i + 1) * 4;
-                    out[offset]     = (float) (rgba[a] + (rgba[b] - rgba[a]) * f);
-                    out[offset + 1] = (float) (rgba[a + 1] + (rgba[b + 1] - rgba[a + 1]) * f);
-                    out[offset + 2] = (float) (rgba[a + 2] + (rgba[b + 2] - rgba[a + 2]) * f);
-                    out[offset + 3] = (float) (rgba[a + 3] + (rgba[b + 3] - rgba[a + 3]) * f);
-                    return;
-                }
+            int hi = upperKey(times, t);
+            double f = (t - times[hi - 1]) / (times[hi] - times[hi - 1]);
+            int a = (hi - 1) * 4;
+            for (int c = 0; c < 4; c++) {
+                out[offset + c] = (float) mix(rgba[a + c], rgba[a + 4 + c], f);
             }
         }
     }

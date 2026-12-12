@@ -28,6 +28,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import org.slf4j.Logger;
 
 import java.lang.ref.WeakReference;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -495,6 +496,11 @@ final class CastCoordinator {
         if (!spec.charge().requiresHold()) {
             return;
         }
+        // Key-up may arrive before a buffered press has created a charge session.
+        var buffered = st.bufferedPresses.get(id);
+        if (buffered != null && buffered.correlationId() == correlationId && buffered.skillId().equals(spec.id())) {
+            st.bufferedPresses.remove(id, buffered);
+        }
         if (!EngineHudSync.canCast(player)) {
             var cleared = st.charges.forceClearHold(id);
             if (cleared != null) VfxServerRuntime.stop(cleared.vfxInstanceId());
@@ -737,7 +743,12 @@ final class CastCoordinator {
     }
 
     static void stepCombos(MinecraftServer server, EngineServerState st, long now) {
-        st.combos.tick(now, st.expiredCombosScratch);
+        st.combos.tick(now, st.expiredCombosScratch, st.pendingWindups.isEmpty() ? null : combo -> {
+            var pending = st.pendingWindups.get(combo.casterUuid());
+            return pending != null && pending.isComboStep() && pending.spec().id().equals(combo.skillId())
+                    && pending.comboStepIndex() == combo.nextStepFor(pending.spec().comboChain())
+                    && pending.releaseTick() - pending.spec().castPhase().windupTicks() < combo.windowExpiresTick();
+        });
         if (st.expiredCombosScratch.isEmpty()) return;
         for (int i = 0; i < st.expiredCombosScratch.size(); i++) {
             var exp = st.expiredCombosScratch.get(i);
@@ -966,10 +977,10 @@ final class CastCoordinator {
             st.lockPruneScratch.clear();
         }
         st.sustains.clearAll();
-        for (var windup : st.pendingWindups.values()) {
-            SkillPoseSync.cancelWindup(st, resolvePlayer(server, st, windup.casterUuid()), windup);
+        // Prepared sustains were settled above. Discard the remaining reservations exactly once.
+        for (var windup : List.copyOf(st.pendingWindups.values())) {
+            discardWindup(st, windup, resolvePlayer(server, st, windup.casterUuid()), now);
         }
-        st.pendingWindups.clear();
     }
 
     private static void applyControlLock(EngineServerState st, ServerPlayer player, CastPhaseSpec phase, long now) {

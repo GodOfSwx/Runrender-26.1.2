@@ -50,6 +50,10 @@ public final class GameplayUpgradesGameTest {
         register(event, "package_2b2_combat_flow", GameplayUpgradesGameTest::package2B2CombatFlow);
         register(event, "sustain_windup_lifecycle", GameplayUpgradesGameTest::sustainWindupLifecycle);
         register(event, "charge_catalog_reload", GameplayUpgradesGameTest::chargeCatalogReload);
+        register(event, "windup_reload_refund", GameplayUpgradesGameTest::windupReloadRefund);
+        register(event, "energy_hud_at_cap", GameplayUpgradesGameTest::energyHudAtCap);
+        register(event, "buffered_charge_release", GameplayUpgradesGameTest::bufferedChargeRelease);
+        register(event, "combo_windup_expiry", GameplayUpgradesGameTest::comboWindupExpiry);
         register(event, "direct_cast_windup_ownership", GameplayUpgradesGameTest::directCastWindupOwnership);
         register(event, "active_only_cancel_keeps_toggle_pose", GameplayUpgradesGameTest::activeOnlyCancelKeepsTogglePose);
         register(event, "package_3a_expr_and_validator", GameplayUpgradesGameTest::package3AExprAndValidator);
@@ -179,6 +183,123 @@ public final class GameplayUpgradesGameTest {
         } finally {
             VfxServerRuntime.stop(vfx);
             for (var stage : state.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+        }
+        test.succeed();
+    }
+
+    private static void windupReloadRefund(GameTestHelper test) {
+        var player = setupArena(test, "ReloadWindup");
+        var server = test.getLevel().getServer();
+        var state = new EngineServerState();
+        state.energy.reconfigure(new SkillSpec.EngineResourceConfig(100.0, 0.0, ""));
+        long now = test.getLevel().getGameTime();
+        UUID id = player.getUUID();
+        var speed = player.getAttribute(Attributes.MOVEMENT_SPEED);
+        var modifier = Identifier.parse("runrender:cast_lock_move_scale");
+        var old = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"energy_cost":11,
+                 "cast_phase":{"windup_ticks":8,"lock_move":true,"lock_cast":true,"cancelable":false},
+                 "stage":{"motion":{"mode":"STATIONARY"}},"vfx":{"asset":"runrender:void_orb_drop"}}
+                """, "test:removed_windup");
+        // Leave room below max energy so a double refund is visible.
+        state.energy.trySpend(id, 7.0, now);
+        test.assertTrue(CastCoordinator.castDirect(state, player, old, 0.0), "Windup accepted");
+        test.assertTrue(state.pendingWindups.containsKey(id) && state.controlLocks.containsKey(id)
+                && speed.getModifier(modifier) != null, "Pending cast owns movement and cast locks");
+        test.assertValueEqual(82.0, state.energy.current(id, now), "Reserved energy");
+        CastCoordinator.onCatalogReloaded(server, state, now);
+        CastCoordinator.onCatalogReloaded(server, state, now);
+        CastCoordinator.stepWindups(server, state, now + 8);
+        test.assertValueEqual(93.0, state.energy.current(id, now), "Canceled reservation refunded exactly once");
+        test.assertTrue(state.pendingWindups.isEmpty() && state.activeStages.isEmpty(), "Old cast cannot launch");
+        test.assertTrue(state.controlLocks.isEmpty() && speed.getModifier(modifier) == null, "All locks removed");
+        EngineHudSync.syncHud(state, player, "");
+        var hud = state.sentHuds.get(id);
+        test.assertTrue(hud.energy() == 93.0 && hud.controlLockMask() == 0, "Reload HUD sees settled state");
+        test.succeed();
+    }
+
+    private static void energyHudAtCap(GameTestHelper test) {
+        var player = setupArena(test, "EnergyCap");
+        var state = new EngineServerState();
+        state.energy.reconfigure(new SkillSpec.EngineResourceConfig(10.0, 0.75, ""));
+        long odd = test.getLevel().getGameTime() | 1L;
+        UUID id = player.getUUID();
+        UUID exact = UUID.randomUUID();
+        UUID partial = UUID.randomUUID();
+        state.energy.trySpend(id, 0.5, odd - 1);
+        state.energy.trySpend(exact, 0.75, odd - 1);
+        state.energy.trySpend(partial, 2.5, odd - 1);
+        // FakePlayer is not in the live player list. Use the same recipients as settleResources.
+        var recipients = EngineHudSync.tickEnergyHud(state, odd);
+        test.assertTrue(recipients.contains(id) && recipients.contains(exact), "Odd tick emits both final updates");
+        test.assertTrue(!recipients.contains(partial), "Odd tick still throttles intermediate updates");
+        EngineHudSync.syncHud(state, player, "");
+        test.assertValueEqual(10.0, state.sentHuds.get(id).energy(), "HUD quotes the full pool");
+        test.assertValueEqual(List.of(partial), EngineHudSync.tickEnergyHud(state, odd + 1),
+                "Even tick emits progress without repeating the final update");
+        test.succeed();
+    }
+
+    private static void bufferedChargeRelease(GameTestHelper test) {
+        var player = setupArena(test, "BufferedCharge");
+        var state = new EngineServerState();
+        UUID id = player.getUUID();
+        long now = test.getLevel().getGameTime();
+        String skill = "runrender:status_charge_test";
+        test.assertTrue(EngineHudSync.selectSkill(state, player, skill), "Hold skill selected");
+        state.controlLocks.put(id, new EngineServerState.ControlLockState(CastPhaseSpec.LOCK_CAST_BIT, now, now + 1, 1));
+        CastCoordinator.handleInput(state, player, new EnginePayloads.SkillInput(skill, EnginePayloads.InputAction.PRESS, 42));
+        CastCoordinator.handleInput(state, player, new EnginePayloads.SkillInput(skill, EnginePayloads.InputAction.RELEASE, 41));
+        test.assertTrue(state.bufferedPresses.containsKey(id), "Stale release preserves newer press");
+        CastCoordinator.handleInput(state, player, new EnginePayloads.SkillInput(skill, EnginePayloads.InputAction.RELEASE, 42));
+        CastCoordinator.clearControlLock(state, player);
+        try {
+            CastCoordinator.stepBufferedPresses(test.getLevel().getServer(), state, now + 1);
+            test.assertTrue(state.bufferedPresses.isEmpty() && state.charges.held(id) == null
+                    && state.activeStages.isEmpty(), "A released key cannot start a deferred hold");
+        } finally {
+            var hold = state.charges.forceClearHold(id);
+            if (hold != null) VfxServerRuntime.stop(hold.vfxInstanceId());
+        }
+        test.succeed();
+    }
+
+    private static void comboWindupExpiry(GameTestHelper test) {
+        var player = setupArena(test, "ComboWindup");
+        var server = test.getLevel().getServer();
+        var spec = SkillCatalog.get("runrender:windup_combo_gt");
+        UUID id = player.getUUID();
+        long now = test.getLevel().getGameTime();
+        test.assertTrue(spec != null && spec.maxCharges() == 2, "Combo fixture loaded");
+        for (boolean cancel : new boolean[] { false, true }) {
+            var state = new EngineServerState();
+            state.energy.reconfigure(new SkillSpec.EngineResourceConfig(100.0, 0.0, ""));
+            // The first step has one tick left when the second press is accepted.
+            state.combos.recordStepCast(id, spec, 0, now - 1);
+            CastCoordinator.handleInput(state, player, new EnginePayloads.SkillInput(spec.id(), EnginePayloads.InputAction.PRESS, 1));
+            var pending = state.pendingWindups.get(id);
+            test.assertTrue(pending != null && pending.comboStepIndex() == 1
+                    && pending.releaseTick() == now + 4, "Final step reserved inside window");
+            try {
+                CastCoordinator.stepCombos(server, state, now + 1);
+                test.assertValueEqual(2, state.skillCharges.availableCharges(id, spec.id(), 2, 40, now + 1),
+                        "Expiry must not settle a pending continuation");
+                if (cancel) {
+                    CastCoordinator.handleInput(state, player, new EnginePayloads.SkillInput(
+                            spec.id(), EnginePayloads.InputAction.CANCEL, 1));
+                }
+                CastCoordinator.stepWindups(server, state, now + 4);
+                CastCoordinator.stepCombos(server, state, now + 4);
+                CastCoordinator.stepCombos(server, state, now + 5);
+                test.assertValueEqual(1, state.skillCharges.availableCharges(id, spec.id(), 2, 40, now + 5),
+                        "Completion or cancellation after deadline settles the chain exactly once");
+                test.assertValueEqual(cancel ? 100.0 : 97.0, state.energy.current(id, now + 5), "Reservation ownership");
+                test.assertTrue(state.pendingWindups.isEmpty() && state.activeStages.isEmpty() == cancel,
+                        "Only successful continuation launches");
+            } finally {
+                for (var stage : state.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+            }
         }
         test.succeed();
     }

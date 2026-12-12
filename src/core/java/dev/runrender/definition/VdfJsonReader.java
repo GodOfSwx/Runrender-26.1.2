@@ -717,15 +717,15 @@ public final class VdfJsonReader {
             }
             case "BEAM", "BILLBOARD", "PARTICLE" -> {
                 JsonObject bo = o.has("beam") ? obj(o, "beam", path + ".beam")
-                        : (o.has("billboard") ? obj(o, "billboard", path + ".billboard") : null);
-                String bp = o.has("beam") ? path + ".beam" : path + ".billboard";
-                if (bo != null) onlyKeys(bo, BEAM_BILLBOARD_KEYS, bp);
-                boolean axialBeam = "BEAM".equals(inferred) || o.has("beam") || (bo != null && optBool(bo, "beam", false, bp + ".beam"));
+                        : (o.has("billboard") ? obj(o, "billboard", path + ".billboard") : o);
+                String bp = bo == o ? path : path + (o.has("beam") ? ".beam" : ".billboard");
+                if (bo != o) onlyKeys(bo, BEAM_BILLBOARD_KEYS, bp);
+                boolean axialBeam = "BEAM".equals(inferred) || o.has("beam") || optBool(bo, "beam", false, bp + ".beam");
                 double defW = hasEmitter ? 0.16 : 0.4;
                 double defH = axialBeam ? 2.2 : defW;
-                double w = bo == null ? defW : optNum(bo, "width", defW, bp + ".width");
-                double h = bo == null ? defH : optNum(bo, "length", optNum(bo, "height", defH, bp + ".height"), bp + ".length");
-                ScalarExpr spin = (bo != null && bo.has("spin"))
+                double w = optNum(bo, "width", defW, bp + ".width");
+                double h = optNum(bo, "length", optNum(bo, "height", defH, bp + ".height"), bp + ".length");
+                ScalarExpr spin = bo.has("spin")
                         ? VdfExprParser.parseScalar(bo.get("spin"), bp + ".spin")
                         : ScalarExpr.constant(0.0);
                 yield new VisualSpec.Billboard(w, h, spin, axialBeam);

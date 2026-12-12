@@ -46,6 +46,7 @@ public final class SkillSimulator {
     private final RibbonSimulator ribbons;
     private final ArcGenerator arcs = new ArcGenerator();
     private final ReusableEvalContext evalCtx = new ReusableEvalContext();
+    private final ReusableEvalContext subCtx = new ReusableEvalContext();
 
     private final double[] tmpPos = new double[3];
     private final double[] tmpOffset = new double[3];
@@ -194,7 +195,7 @@ public final class SkillSimulator {
                     space.resolveBasis(el.orientationSpace(), tmpBasis, 0);
                 }
             } else {
-                resolveWorldPointWithOffset(el, tmpPos, tmpOffset, errorTag);
+                resolveWorldPointWithOffset(el, tmpPos, tmpOffset, evalCtx, errorTag);
                 space.resolveBasis(el.orientationSpace(), tmpBasis, 0);
                 double refY = (i < anchorValid.length && anchorValid[i])
                         ? (anchorY[i] - ground.offsetY())
@@ -344,7 +345,13 @@ public final class SkillSimulator {
         for (int step = 1; step < substeps; step++) {
             double p = prevProg + (currProg - prevProg) * ((double) step / substeps);
             el.path().sampleInto(p, subPos, subBasis);
-            resolveWorldPointWithOffset(el, subPos, subOffset, el.id());
+            // The offset can depend on any clock. Leave the head context intact
+            // for other expressions such as an emitter rate on this same element.
+            double age = p * el.duration();
+            double lag = clampedAge - age;
+            subCtx.set(evalCtx.effectTime - lag, evalCtx.phaseTime - lag, age, p,
+                    evalCtx.paramNames, evalCtx.paramValues, evalCtx.paramCount);
+            resolveWorldPointWithOffset(el, subPos, subOffset, subCtx, el.id());
             float nx = 0.0f, ny = 1.0f, nz = 0.0f;
             float sr = r, sg = g, sb = b;
             if (ground.enabled()) {
@@ -371,8 +378,9 @@ public final class SkillSimulator {
         }
     }
 
-    private void resolveWorldPointWithOffset(SkillDefinition.ElementSpec el, double[] posOut, double[] offScratch, String errorTag) {
-        el.offset().evalInto(evalCtx, errorTag, offScratch, 0);
+    private void resolveWorldPointWithOffset(SkillDefinition.ElementSpec el, double[] posOut, double[] offScratch,
+                                             ReusableEvalContext context, String errorTag) {
+        el.offset().evalInto(context, errorTag, offScratch, 0);
         if (el.path().space() == el.orientationSpace()) {
             posOut[0] += offScratch[0];
             posOut[1] += offScratch[1];

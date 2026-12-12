@@ -89,8 +89,8 @@ final class EngineHudSync {
                 if (p != null) syncHud(st, p, "");
             }
         }
-        List<UUID> energyChanged = st.energy.tick(now);
-        if (!energyChanged.isEmpty() && (now % 2L == 0L)) {
+        List<UUID> energyChanged = tickEnergyHud(st, now);
+        if (!energyChanged.isEmpty()) {
             for (UUID uid : energyChanged) {
                 ServerPlayer p = server.getPlayerList().getPlayer(uid);
                 if (p != null) syncHud(st, p, "");
@@ -105,6 +105,10 @@ final class EngineHudSync {
                 if (p != null) syncHud(st, p, "");
             }
         }
+    }
+
+    static List<UUID> tickEnergyHud(EngineServerState st, long now) {
+        return st.energy.tick(now, now % 2L == 0L);
     }
 
     private static boolean dockNeedsPeriodicTick(EnginePayloads.DockSync dock, long now) {

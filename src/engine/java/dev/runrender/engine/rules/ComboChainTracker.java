@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * Pure per-player combo chain state tracker managing step progression, step pacing cooldowns,
@@ -100,11 +101,18 @@ public final class ComboChainTracker {
     }
 
     public void tick(long nowTick, List<ExpiredCombo> outExpired) {
+        tick(nowTick, outExpired, null);
+    }
+
+    /** A continuation accepted before its deadline owns settlement until launch or cancellation.
+     * Deferral keeps the original deadline; it never reopens the input window. */
+    public void tick(long nowTick, List<ExpiredCombo> outExpired, Predicate<ActiveCombo> pendingContinuation) {
         outExpired.clear();
         if (active.isEmpty()) return;
         for (Iterator<Map.Entry<UUID, ActiveCombo>> it = active.entrySet().iterator(); it.hasNext(); ) {
             ActiveCombo cur = it.next().getValue();
             if (nowTick >= cur.windowExpiresTick()) {
+                if (pendingContinuation != null && pendingContinuation.test(cur)) continue;
                 it.remove();
                 outExpired.add(new ExpiredCombo(cur.casterUuid(), cur.skillId()));
             }

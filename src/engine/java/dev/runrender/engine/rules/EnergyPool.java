@@ -138,6 +138,11 @@ public final class EnergyPool {
 
     /** Advances non-frozen regenerating entries and returns actor UUIDs needing HUD sync. */
     public List<UUID> tick(long nowTick) {
+        return tick(nowTick, true);
+    }
+
+    /** Throttled ticks still report actors reaching full energy before dropping their entries. */
+    public List<UUID> tick(long nowTick, boolean includeProgress) {
         if (actors.isEmpty() || nowTick < 0L || regenPerTick <= 0.0) return List.of();
         List<UUID> changed = null;
         var it = actors.entrySet().iterator();
@@ -148,7 +153,7 @@ public final class EnergyPool {
             double before = entry.current;
             settle(entry, nowTick);
             boolean capped = entry.current >= maxEnergy - EPSILON;
-            if (Math.abs(entry.current - before) > EPSILON || capped) {
+            if (capped || (includeProgress && Math.abs(entry.current - before) > EPSILON)) {
                 if (changed == null) changed = new ArrayList<>(4);
                 changed.add(pair.getKey());
             }

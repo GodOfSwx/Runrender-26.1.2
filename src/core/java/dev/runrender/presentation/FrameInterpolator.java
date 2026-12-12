@@ -234,23 +234,53 @@ public final class FrameInterpolator {
             int pEnd = hasPrev ? pPtr + prev.stripLength(prevStrip) : 0;
             int prevHeadIdx = hasPrev ? pEnd - 1 : -1;
 
+            int tip = -1;
+            int tipFrom = -1;
+            RibbonBuffer tipSource = prev;
+            double tipBlend = 0;
+            if (hasPrev && t < 1.0) {
+                // Advance along the new samples, not straight to the last one.
+                // Otherwise an interior point can run ahead of the moving tip.
+                int retained = len;
+                while (retained > 0 && curr.pointSampleSeq(start + retained - 1) > prev.pointSampleSeq(prevHeadIdx)) {
+                    retained--;
+                }
+                int added = len - retained;
+                double advance = added * t;
+                int visible = (int) Math.ceil(advance);
+                // When the ring wraps, retire old points as their replacements
+                // become visible. Pure drain (added == 0) never resurrects points.
+                int oldEnd = pEnd - retained;
+                int oldCount = Math.min(oldEnd - pPtr, added - visible);
+                for (int i = oldEnd - oldCount; i < oldEnd; i++) {
+                    copyRibbonPoint(prev, i, out, outStrip, subdivisions);
+                }
+                len = retained + visible;
+                if (visible > 0) {
+                    tip = start + len - 1;
+                    tipFrom = visible == 1 ? prevHeadIdx : tip - 1;
+                    tipSource = visible == 1 ? prev : curr;
+                    tipBlend = advance - (visible - 1);
+                }
+            }
+
             for (int k = 0; k < len; k++) {
                 int cp = start + k;
                 int cSampleSeq = curr.pointSampleSeq(cp);
                 while (pPtr < pEnd && prev.pointSampleSeq(pPtr) < cSampleSeq) {
                     pPtr++;
                 }
-                int matchPrevIdx = -1;
+                RibbonBuffer source = cp == tip ? tipSource : prev;
+                double blend = cp == tip ? tipBlend : t;
+                int matchPrevIdx = cp == tip ? tipFrom : -1;
                 if (pPtr < pEnd && prev.pointSampleSeq(pPtr) == cSampleSeq) {
                     matchPrevIdx = pPtr;
-                } else if (k == len - 1 && hasPrev && prev.pointSampleSeq(prevHeadIdx) < cSampleSeq) {
-                    matchPrevIdx = prevHeadIdx;
                 }
 
                 if (matchPrevIdx >= 0) {
-                    float nx = lerpF(prev.nx(matchPrevIdx), curr.nx(cp), t);
-                    float ny = lerpF(prev.ny(matchPrevIdx), curr.ny(cp), t);
-                    float nz = lerpF(prev.nz(matchPrevIdx), curr.nz(cp), t);
+                    float nx = lerpF(source.nx(matchPrevIdx), curr.nx(cp), blend);
+                    float ny = lerpF(source.ny(matchPrevIdx), curr.ny(cp), blend);
+                    float nz = lerpF(source.nz(matchPrevIdx), curr.nz(cp), blend);
                     double nLen = Math.hypot(Math.hypot(nx, ny), nz);
                     if (nLen > 1e-5) {
                         nx = (float) (nx / nLen);
@@ -260,30 +290,32 @@ public final class FrameInterpolator {
                         nx = 0.0f; ny = 1.0f; nz = 0.0f;
                     }
                     out.appendPoint(outStrip,
-                            lerp(prev.x(matchPrevIdx), curr.x(cp), t),
-                            lerp(prev.y(matchPrevIdx), curr.y(cp), t),
-                            lerp(prev.z(matchPrevIdx), curr.z(cp), t),
-                            lerpF(prev.width(matchPrevIdx), curr.width(cp), t),
-                            lerpF(prev.r(matchPrevIdx), curr.r(cp), t),
-                            lerpF(prev.g(matchPrevIdx), curr.g(cp), t),
-                            lerpF(prev.b(matchPrevIdx), curr.b(cp), t),
-                            lerpF(prev.a(matchPrevIdx), curr.a(cp), t),
+                            lerp(source.x(matchPrevIdx), curr.x(cp), blend),
+                            lerp(source.y(matchPrevIdx), curr.y(cp), blend),
+                            lerp(source.z(matchPrevIdx), curr.z(cp), blend),
+                            lerpF(source.width(matchPrevIdx), curr.width(cp), blend),
+                            lerpF(source.r(matchPrevIdx), curr.r(cp), blend),
+                            lerpF(source.g(matchPrevIdx), curr.g(cp), blend),
+                            lerpF(source.b(matchPrevIdx), curr.b(cp), blend),
+                            lerpF(source.a(matchPrevIdx), curr.a(cp), blend),
                             nx, ny, nz,
-                            lerpF(prev.dist(matchPrevIdx), curr.dist(cp), t),
+                            lerpF(source.dist(matchPrevIdx), curr.dist(cp), blend),
                             cSampleSeq);
+                    if (subdivisions > 0) {
+                        out.setLastPointAge(lerpF(source.ageFraction(matchPrevIdx), curr.ageFraction(cp), blend));
+                    }
                 } else {
-                    out.appendPoint(outStrip,
-                            curr.x(cp), curr.y(cp), curr.z(cp),
-                            curr.width(cp), curr.r(cp), curr.g(cp), curr.b(cp), curr.a(cp),
-                            curr.nx(cp), curr.ny(cp), curr.nz(cp),
-                            curr.dist(cp), cSampleSeq);
-                }
-                if (subdivisions > 0) {
-                    out.setLastPointAge(matchPrevIdx >= 0
-                            ? lerpF(prev.ageFraction(matchPrevIdx), curr.ageFraction(cp), t) : curr.ageFraction(cp));
+                    copyRibbonPoint(curr, cp, out, outStrip, subdivisions);
                 }
             }
         }
+    }
+
+    private static void copyRibbonPoint(RibbonBuffer source, int i, RibbonBuffer out, int strip, int subdivisions) {
+        out.appendPoint(strip, source.x(i), source.y(i), source.z(i),
+                source.width(i), source.r(i), source.g(i), source.b(i), source.a(i),
+                source.nx(i), source.ny(i), source.nz(i), source.dist(i), source.pointSampleSeq(i));
+        if (subdivisions > 0) out.setLastPointAge(source.ageFraction(i));
     }
 
     private void interpolateVolumes(VolumeBuffer prev, VolumeBuffer curr, double t, VolumeBuffer out) {

@@ -213,6 +213,36 @@ final class Package2B2Test {
     }
 
     @Test
+    void pendingContinuationDefersOnlyItsOwnExpiryWithoutExtendingInputWindow() {
+        var skill = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:reserved_combo",
+                 "stages":[{"id":"a","motion":{"mode":"STATIONARY"}},{"id":"b","motion":{"mode":"STATIONARY"}}],
+                 "combo_chain":{"window_ticks":5,"steps":[{"stage":"a"},{"stage":"b"}]},
+                 "vfx":{"asset":"test:reserved_combo"}}
+                """);
+        var tracker = new ComboChainTracker();
+        UUID pending = UUID.randomUUID();
+        UUID other = UUID.randomUUID();
+        var expired = new ArrayList<ComboChainTracker.ExpiredCombo>();
+        tracker.recordStepCast(pending, skill, 0, 20);
+        tracker.recordStepCast(other, skill, 0, 20);
+        tracker.tick(25, expired, combo -> combo.casterUuid().equals(pending));
+        assertEquals(List.of(new ComboChainTracker.ExpiredCombo(other, skill.id())), expired);
+        assertNull(tracker.active(pending, 25));
+        assertTrue(tracker.resolvePress(pending, skill, 25).startsNewChain());
+        tracker.tick(26, expired); // Cancellation or failed dispatch releases the reservation.
+        assertEquals(List.of(new ComboChainTracker.ExpiredCombo(pending, skill.id())), expired);
+        tracker.tick(27, expired);
+        assertTrue(expired.isEmpty());
+
+        tracker.recordStepCast(pending, skill, 0, 30);
+        tracker.tick(35, expired, combo -> true);
+        assertTrue(tracker.recordStepCast(pending, skill, 1, 36));
+        tracker.tick(36, expired);
+        assertTrue(expired.isEmpty(), "A completed chain cannot time out a second time");
+    }
+
+    @Test
     void sustainTrackerHandlesEnergyDrainDurationRepeatsAndCcInterrupts() {
         SkillSpec channel = SkillJsonReader.parseSkill("""
                 {
