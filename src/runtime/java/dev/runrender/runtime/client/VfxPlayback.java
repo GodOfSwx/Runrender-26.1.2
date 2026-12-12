@@ -24,6 +24,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
+import java.util.function.BooleanSupplier;
 
 import static dev.runrender.runtime.client.VfxGeometry.color;
 
@@ -33,6 +34,7 @@ public final class VfxPlayback {
     public static final int MIN_VFX_FPS = 120;
     public static final int SUBSTEPS_PER_TICK = MIN_VFX_FPS / (int) ThreeBeatEnvelope.TICKS_PER_SECOND;
     public static final double SUBSTEP_SECONDS = TICK_SECONDS / SUBSTEPS_PER_TICK;
+    private static final BooleanSupplier LIVE_DISTORTION = DistortionPipeline::isAvailable;
 
     private final long id;
     private final Identifier asset;
@@ -588,6 +590,12 @@ public final class VfxPlayback {
     }
 
     VfxGeometry extract(CameraRenderState state, float fraction, boolean useGpuMeshes, VfxFrameBudget frame) {
+        return extract(state, fraction, useGpuMeshes, frame, LIVE_DISTORTION);
+    }
+
+    // Allows headless geometry tests to exercise a render capability without a GPU.
+    VfxGeometry extract(CameraRenderState state, float fraction, boolean useGpuMeshes, VfxFrameBudget frame,
+                        BooleanSupplier distortionAvailable) {
         geometry.begin(state, frame);
         if (state.pos != null) geometry.setCameraSortDistanceSq(cameraDistanceSq(state));
         if (isRenderable() && (appliedBeamState == null || appliedBeamState.numericArg() > 0.0)) {
@@ -599,7 +607,7 @@ public final class VfxPlayback {
             if (session.state() != SkillSession.State.PAUSED) {
                 space.applySubTickEntityPose(interp, alpha, fraction);
             }
-            submitElements(interp.elements(), useGpuMeshes, frame);
+            submitElements(interp.elements(), useGpuMeshes, frame, distortionAvailable);
             submitRibbons(interp.ribbons(), interp.elements().effectTime());
             submitArcs(interp.arcs());
             submitParticles(interp.particles(), useGpuMeshes, frame);
@@ -609,7 +617,8 @@ public final class VfxPlayback {
         return geometry;
     }
 
-    private void submitElements(FrameBuffer fb, boolean useGpuMeshes, VfxFrameBudget frame) {
+    private void submitElements(FrameBuffer fb, boolean useGpuMeshes, VfxFrameBudget frame,
+                                BooleanSupplier distortionAvailable) {
         int n = fb.count();
         // Resolve only on the first distortion element; most playbacks never use this pass.
         boolean checkedDistortion = false, drawDistortion = false;
@@ -682,7 +691,7 @@ public final class VfxPlayback {
             }
             if (kind == FrameBuffer.KIND_DISTORTION) {
                 if (!checkedDistortion) {
-                    drawDistortion = DistortionPipeline.isAvailable();
+                    drawDistortion = distortionAvailable.getAsBoolean();
                     checkedDistortion = true;
                 }
                 if (!drawDistortion) continue;
