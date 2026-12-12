@@ -71,6 +71,10 @@ final class CastCoordinator {
         rememberPlayer(st, player);
         ServerLevel level = player.level();
         long now = level.getGameTime();
+        if (st.pendingWindups.containsKey(player.getUUID())) {
+            notifyWindupPending(st, player);
+            return false;
+        }
         if (spec.comboChain().enabled()) {
             return castComboStepDirect(st, player, spec, now);
         }
@@ -183,8 +187,9 @@ final class CastCoordinator {
             }
             return PressOutcome.WAITING_TEMPORAL;
         }
-        if (windup != null && now < windup.releaseTick()) {
-            long rem = windup.releaseTick() - now;
+        // The old windup still owns this slot until stepWindups consumes it, even at its release tick.
+        if (windup != null) {
+            long rem = Math.max(0L, windup.releaseTick() - now);
             if (allowBuffer && rem <= bufferWindowTicks()) {
                 bufferPress(st, id, spec.id(), correlationId, now);
             }
@@ -351,6 +356,10 @@ final class CastCoordinator {
             EngineServerState st, ServerPlayer player, SkillSpec spec, long now, boolean direct
     ) {
         UUID id = player.getUUID();
+        if (st.pendingWindups.containsKey(id)) {
+            notifyWindupPending(st, player);
+            return false;
+        }
         double cost = EngineExprSupport.evalEnergyCost(st, spec, player, 0, now);
         if (!st.energy.trySpend(id, cost, now)) {
             EngineHudSync.notifyRejection(st, player, "skill.runrender.feedback.no_energy", 0L);
@@ -376,12 +385,12 @@ final class CastCoordinator {
             EngineHudSync.syncHud(st, player, "");
             return true;
         }
-        st.sustains.prepare(id, spec, sessionId);
-        applyControlLock(st, player, spec.castPhase(), now);
-        st.pendingWindups.put(id, new EngineServerState.PendingWindup(
+        var windup = new EngineServerState.PendingWindup(
                 player.level(), id, spec, 0, 1.0, cost, false, 0,
-                sessionId, spec.castPhase().cancelable(), now + spec.castPhase().windupTicks()));
-        SkillPoseSync.sendWindup(st, player, spec, sessionId);
+                sessionId, spec.castPhase().cancelable(), now + spec.castPhase().windupTicks());
+        if (!reserveWindup(st, player, windup, now)) return false;
+        st.sustains.prepare(id, spec, sessionId);
+        SkillPoseSync.sendWindup(st, player, windup);
         EngineHudSync.syncHud(st, player, "");
         return true;
     }
@@ -400,17 +409,34 @@ final class CastCoordinator {
             long now
     ) {
         CastPhaseSpec phase = spec.castPhase();
-        applyControlLock(st, player, phase, now);
         if (phase.windupTicks() > 0 && vfxId < 0L) {
-            st.pendingWindups.put(player.getUUID(), new EngineServerState.PendingWindup(
+            var windup = new EngineServerState.PendingWindup(
                     player.level(), player.getUUID(), spec, stageIndex, chargeRatio, energySpent,
-                    isComboStep, comboStepIndex, sustainSessionId, phase.cancelable(), now + phase.windupTicks()));
-            SkillPoseSync.sendWindup(st, player, spec, sustainSessionId);
+                    isComboStep, comboStepIndex, sustainSessionId, phase.cancelable(), now + phase.windupTicks());
+            if (!reserveWindup(st, player, windup, now)) return false;
+            SkillPoseSync.sendWindup(st, player, windup);
             EngineHudSync.syncHud(st, player, "");
             return true;
         }
+        applyControlLock(st, player, phase, now);
         return finishStageDispatch(st, player, spec, stageIndex, chargeRatio, vfxId, energySpent,
                 isComboStep, comboStepIndex, sustainSessionId, now);
+    }
+
+    private static boolean reserveWindup(EngineServerState st, ServerPlayer player,
+                                         EngineServerState.PendingWindup windup, long now) {
+        // Never replace a pending cast: it owns the release, refund and any preparing sustain.
+        if (st.pendingWindups.putIfAbsent(windup.casterUuid(), windup) != null) {
+            st.energy.refund(windup.casterUuid(), windup.energySpent(), now);
+            notifyWindupPending(st, player);
+            return false;
+        }
+        applyControlLock(st, player, windup.spec().castPhase(), now);
+        return true;
+    }
+
+    private static void notifyWindupPending(EngineServerState st, ServerPlayer player) {
+        EngineHudSync.notifyRejection(st, player, "skill.runrender.feedback.windup_pending", 0L);
     }
 
     private static boolean finishStageDispatch(
@@ -671,6 +697,7 @@ final class CastCoordinator {
                     stopSustain(st, w.casterUuid(), player, w.spec(), SustainTracker.StopReason.DISCONNECTED, now);
                 } else {
                     st.pendingWindups.remove(w.casterUuid());
+                    SkillPoseSync.cancelWindup(st, player, w);
                 }
                 continue;
             }
@@ -702,7 +729,9 @@ final class CastCoordinator {
                 if (trace != null) trace.dispatching = false;
             }
             if (!dispatched) {
-                SkillPoseSync.sendCancel(st, player, w.spec(), w.sustainSessionId());
+                SkillPoseSync.cancelWindup(st, player, w);
+            } else {
+                SkillPoseSync.finishWindup(st, w);
             }
         }
     }
@@ -844,7 +873,7 @@ final class CastCoordinator {
         UUID id = windup.casterUuid();
         if (!st.pendingWindups.remove(id, windup)) return;
         st.energy.refund(id, windup.energySpent(), now);
-        SkillPoseSync.sendCancel(st, player, windup.spec(), windup.sustainSessionId());
+        SkillPoseSync.cancelWindup(st, player, windup);
         if (player != null) clearControlLock(st, player);
         else st.controlLocks.remove(id);
     }
@@ -910,10 +939,10 @@ final class CastCoordinator {
         st.bufferedPresses.remove(id);
         stopSustain(st, id, player, null, SustainTracker.StopReason.DISCONNECTED, now);
         var windup = st.pendingWindups.remove(id);
-        if (windup != null) SkillPoseSync.sendCancel(st, player, windup.spec(), windup.sustainSessionId());
+        if (windup != null) SkillPoseSync.cancelWindup(st, player, windup);
         if (st.trace != null && st.trace.owner.equals(id)) st.clearTrace();
         st.combos.clearPlayer(id);
-        st.sustainPoses.remove(id);
+        st.skillPoses.remove(id);
         clearControlLock(st, player);
     }
 
@@ -931,7 +960,7 @@ final class CastCoordinator {
         }
         st.sustains.clearAll();
         for (var windup : st.pendingWindups.values()) {
-            SkillPoseSync.sendCancel(st, resolvePlayer(server, st, windup.casterUuid()), windup.spec(), windup.sustainSessionId());
+            SkillPoseSync.cancelWindup(st, resolvePlayer(server, st, windup.casterUuid()), windup);
         }
         st.pendingWindups.clear();
     }

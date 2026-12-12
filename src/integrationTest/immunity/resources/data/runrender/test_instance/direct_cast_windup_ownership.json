@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:direct_cast_windup_ownership",
+  "max_ticks": 160,
+  "required": true,
+  "structure": "minecraft:empty"
+}

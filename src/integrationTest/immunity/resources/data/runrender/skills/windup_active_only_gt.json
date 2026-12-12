@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "id": "runrender:windup_active_only_gt",
+  "energy_cost": 3.0,
+  "cooldown_ticks": 5,
+  "stage": {
+    "motion": { "mode": "STATIONARY" },
+    "detector": { "shape": "POINT_SPHERE", "radius": 2.0 },
+    "effects": { "damage": 1.0 }
+  },
+  "cast_phase": { "windup_ticks": 8, "cancelable": true },
+  "animation": { "active": "runrender:test_active", "cancel_on_interrupt": true },
+  "vfx": { "asset": "runrender:void_orb_drop" }
+}

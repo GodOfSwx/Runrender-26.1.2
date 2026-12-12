@@ -107,7 +107,7 @@ final class EngineServerState {
     final Map<UUID, BufferedPress> bufferedPresses = new HashMap<>();
     final Map<UUID, ControlLockState> controlLocks = new HashMap<>();
     final Map<UUID, PendingWindup> pendingWindups = new HashMap<>();
-    final Map<UUID, SkillPoseSync.SustainPose> sustainPoses = new HashMap<>();
+    final Map<UUID, SkillPoseSync.PoseOwner> skillPoses = new HashMap<>();
     final List<ComboChainTracker.ExpiredCombo> expiredCombosScratch = new ArrayList<>();
     final List<SustainTracker.StopEvent> sustainStoppedScratch = new ArrayList<>();
     final List<SustainTracker.ActiveSustain> sustainRepeatsScratch = new ArrayList<>();
@@ -380,7 +380,7 @@ final class EngineServerState {
         bufferedPresses.clear();
         controlLocks.clear();
         pendingWindups.clear();
-        sustainPoses.clear();
+        skillPoses.clear();
         expiredCombosScratch.clear();
         sustainStoppedScratch.clear();
         sustainRepeatsScratch.clear();

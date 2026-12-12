@@ -30,6 +30,7 @@
   "commands.runrender.telegraph.always": "Chỉ báo ngắm hiện cả trước khi tung kỹ năng.",
   "commands.runrender.telegraph.charging": "Chỉ báo ngắm hiện khi giữ tụ lực.",
   "screen.runrender.workbench.title": "Bảng Điều Khiển VFX RunRender",
+  "skill.runrender.feedback.windup_pending": "Đang lấy đà cho một kỹ năng",
   "skill.runrender.feedback.cooldown": "Đang hồi chiêu (%s)",
   "skill.runrender.feedback.no_energy": "Không đủ năng lượng",
   "skill.runrender.feedback.early_tap": "Giữ lâu hơn để bắn",

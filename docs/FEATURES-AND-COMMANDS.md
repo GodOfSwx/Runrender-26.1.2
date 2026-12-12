@@ -102,7 +102,7 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
 | `/skill select <skill>` | Mọi người chơi | Chọn skill hiện tại |
 | `/skill energy get` | Mọi người chơi | Xem năng lượng hiện tại |
 | `/skill passive list [target]` | Tự xem / OP cho `target` | Liệt kê passive đang được cấp |
-| `/skill cast [skill] [chargeSeconds]` | OP cấp 2 | Thi triển trực tiếp skill đang chọn hoặc theo ID (`chargeSeconds`: `0.0..10.0`, mặc định `0.75`) |
+| `/skill cast [skill] [chargeSeconds]` | OP cấp 2 | Thi triển trực tiếp skill đang chọn hoặc theo ID (`chargeSeconds`: `0.0..10.0`, mặc định `0.75`). Không ghi đè kỹ năng đang lấy đà. |
 | `/skill trace cast <skill> [chargeSeconds]` | OP cấp 2 | Thi triển thật 1 lần và ghi log trace trên server (tối đa 128 sự kiện / 600 tick, tự xóa sau 1.200 tick) |
 | `/skill trace show [page]` | OP cấp 2 | Xem báo cáo trace gần nhất của chính mình (8 sự kiện/trang) |
 | `/skill trace clear` | OP cấp 2 | Xóa báo cáo trace hiện tại |

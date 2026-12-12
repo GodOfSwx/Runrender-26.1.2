@@ -13,50 +13,60 @@ import java.util.UUID;
  * cast lifecycle transitions to tracking clients (and the caster).
  */
 final class SkillPoseSync {
-    record SustainPose(long sessionId, boolean cancelOnInterrupt) {}
+    /** The PAL layer is shared: track the last cast that actually sent a PLAY. */
+    record PoseOwner(long sessionId, EngineServerState.PendingWindup windup, boolean cancelOnInterrupt) {}
 
     private SkillPoseSync() {}
 
-    static void sendWindup(EngineServerState st, ServerPlayer caster, SkillSpec spec, long sessionId) {
-        play(st, caster, spec.animation().windupClip(), sessionId, spec.animation().cancelOnInterrupt());
+    static void sendWindup(EngineServerState st, ServerPlayer caster, EngineServerState.PendingWindup windup) {
+        SkillAnimationSpec anim = windup.spec().animation();
+        if (!anim.hasWindup()) return;
+        long sessionId = windup.sustainSessionId();
+        var owner = new PoseOwner(sessionId, sessionId > 0 ? null : windup, anim.cancelOnInterrupt());
+        play(st, caster, anim.windupClip(), owner);
     }
 
     static void sendActive(EngineServerState st, ServerPlayer caster, SkillSpec spec, long sessionId) {
         SkillAnimationSpec anim = spec.animation();
-        if (sessionId > 0 && !anim.hasActive()) {
-            // A looping windup must not outlive the preparation phase.
-            stopSustain(st, caster.getUUID(), caster, sessionId, false);
-        } else {
-            play(st, caster, anim.activeClip(), sessionId, anim.cancelOnInterrupt());
+        if (!anim.hasActive()) {
+            // A sustained looping windup must not outlive the preparation phase.
+            if (sessionId > 0) stopSustain(st, caster.getUUID(), caster, sessionId, false);
+            return;
         }
+        var owner = sessionId > 0 ? new PoseOwner(sessionId, null, anim.cancelOnInterrupt()) : null;
+        play(st, caster, anim.activeClip(), owner);
     }
 
-    private static void play(EngineServerState st, ServerPlayer caster, String clip, long sessionId, boolean cancel) {
-        if (clip.isEmpty()) return;
-        if (sessionId > 0) {
-            st.sustainPoses.put(caster.getUUID(), new SustainPose(sessionId, cancel));
-        } else {
-            // The PAL layer is shared. The old sustain no longer owns its contents.
-            st.sustainPoses.remove(caster.getUUID());
-        }
+    private static void play(EngineServerState st, ServerPlayer caster, String clip, PoseOwner owner) {
+        if (owner != null) st.skillPoses.put(caster.getUUID(), owner);
+        else st.skillPoses.remove(caster.getUUID());
         PacketDistributor.sendToPlayersTrackingEntityAndSelf(caster, SkillPosePayload.play(caster.getId(), clip));
     }
 
-    static void sendCancel(EngineServerState st, ServerPlayer caster, SkillSpec spec, long sessionId) {
-        if (sessionId > 0) {
-            if (caster != null) stopSustain(st, caster.getUUID(), caster, sessionId, true);
-        } else if (caster != null && spec.animation().hasAny() && spec.animation().cancelOnInterrupt()) {
-            st.sustainPoses.remove(caster.getUUID());
-            sendStop(caster);
+    static void cancelWindup(EngineServerState st, ServerPlayer caster, EngineServerState.PendingWindup windup) {
+        UUID id = windup.casterUuid();
+        if (windup.sustainSessionId() > 0) {
+            stopSustain(st, id, caster, windup.sustainSessionId(), true);
+            return;
         }
+        var owner = st.skillPoses.get(id);
+        // An active-only cast never owned a pose; and an older windup cannot stop a newer PLAY.
+        if (owner == null || owner.windup() != windup) return;
+        st.skillPoses.remove(id);
+        if (caster != null && owner.cancelOnInterrupt()) sendStop(caster);
+    }
+
+    static void finishWindup(EngineServerState st, EngineServerState.PendingWindup windup) {
+        var owner = st.skillPoses.get(windup.casterUuid());
+        if (owner != null && owner.windup() == windup) st.skillPoses.remove(windup.casterUuid());
     }
 
     static void stopSustain(EngineServerState st, UUID casterId, ServerPlayer caster,
                             long sessionId, boolean interrupted) {
-        var pose = st.sustainPoses.get(casterId);
-        if (pose == null || pose.sessionId() != sessionId) return;
-        st.sustainPoses.remove(casterId);
-        if (caster != null && (!interrupted || pose.cancelOnInterrupt())) sendStop(caster);
+        var owner = st.skillPoses.get(casterId);
+        if (owner == null || owner.sessionId() != sessionId) return;
+        st.skillPoses.remove(casterId);
+        if (caster != null && (!interrupted || owner.cancelOnInterrupt())) sendStop(caster);
     }
 
     private static void sendStop(ServerPlayer caster) {
