@@ -27,9 +27,13 @@ class PackLintTest {
     }
 
     String check(int expected) {
+        return check(expected, false);
+    }
+
+    String check(int expected, boolean checkPalClips) {
         var bytes = new ByteArrayOutputStream();
         try (var stream = new PrintStream(bytes, true, StandardCharsets.UTF_8)) {
-            int code = PackLint.run(pack, stream);
+            int code = PackLint.run(pack, stream, checkPalClips);
             String output = bytes.toString(StandardCharsets.UTF_8);
             assertEquals(expected, code, output);
             return output;
@@ -40,6 +44,64 @@ class PackLintTest {
         put("assets/demo/vdf/flare.vdf.json", VDF);
         put("data/demo/skills/renamed.json", SKILL);
         assertTrue(check(0).contains("0 error(s)"));
+    }
+
+    @Test void missingPalClipsAreOptInWarningsAtEachPhase() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        put("data/demo/skills/renamed.json", animatedSkill("demo:wind", "outside:active"));
+
+        assertTrue(check(0).contains("0 warning(s)"));
+        String checked = check(0, true);
+        assertTrue(checked.contains("data/demo/skills/renamed.json:$.animation.windup [WARNING]"), checked);
+        assertTrue(checked.contains("PAL clip 'demo:wind' not found in this pack root"), checked);
+        assertTrue(checked.contains("data/demo/skills/renamed.json:$.animation.active [WARNING]"), checked);
+        assertTrue(checked.contains("PAL clip 'outside:active' not found in this pack root"), checked);
+        assertTrue(checked.contains("2 warning(s)"), checked);
+    }
+
+    @Test void palClipIdentityUsesNamespaceAndAnimationKeyNotFileOrMetadataName() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        put("data/demo/skills/renamed.json", animatedSkill("anim:wind", "anim:slash/heavy"));
+        put("assets/anim/player_animations/nested/filename.json", """
+                {"format_version":"1.8.0","animations":{
+                  "wind":{"name":"metadata_ignored","animation_length":1,"bones":{}},
+                  "slash/heavy":{"animation_length":1,"bones":{}}
+                }}
+                """);
+        assertTrue(check(0, true).contains("0 warning(s)"));
+
+        put("data/demo/skills/renamed.json", animatedSkill("anim:nested/filename", "anim:metadata_ignored"));
+        assertTrue(check(0, true).contains("2 warning(s)"));
+    }
+
+    @Test void legacyPalClipsResolveNormalizedNamesAndExplicitUuid() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        put("data/demo/skills/renamed.json", animatedSkill("emotes:big_swing", "emotes:46cdaa3e-22a8-4d08-aa61-bec041c390f1"));
+        put("assets/emotes/player_animations/one.json", """
+                {"name":"Big \\\"Swing\\\"","emote":{"endTick":20,"moves":[]}}
+                """);
+        put("assets/emotes/player_animations/two.json", """
+                {"uuid":"46cdaa3e-22a8-4d08-aa61-bec041c390f1","emote":{"endTick":20,"moves":[]}}
+                """);
+        assertTrue(check(0, true).contains("0 warning(s)"));
+    }
+
+    @Test void unreadablePalDeclarationsWarnWithoutHidingOtherClips() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        put("data/demo/skills/renamed.json", animatedSkill("demo:ok", "demo:bad"));
+        put("assets/demo/player_animations/ok.json", "{\"animations\":{\"ok\":{\"bones\":{}}}}");
+        put("assets/demo/player_animations/bad.json", "{");
+        assertTrue(check(0).contains("0 warning(s)"));
+        String checked = check(0, true);
+        assertTrue(checked.contains("assets/demo/player_animations/bad.json:$ [WARNING] Could not index PAL clips"), checked);
+        assertTrue(checked.contains("PAL clip 'demo:bad' not found"), checked);
+        assertFalse(checked.contains("PAL clip 'demo:ok' not found"), checked);
+    }
+
+    private static String animatedSkill(String windup, String active) {
+        return SKILL.replace("\"vfx\":", """
+                "animation":{"windup":"%s","active":"%s"},"vfx":
+                """.formatted(windup, active));
     }
 
     @Test void serverFileLimitAppliesToDataButNotVdf() throws IOException {

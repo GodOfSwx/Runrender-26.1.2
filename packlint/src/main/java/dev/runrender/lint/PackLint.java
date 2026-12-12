@@ -34,14 +34,18 @@ public final class PackLint {
     private PackLint() {}
 
     public static void main(String[] args) {
-        if (args.length != 1) {
-            System.err.println("Usage: PackLint <unpacked-resource-root>");
+        if (args.length < 1 || args.length > 2 || (args.length == 2 && !args[1].equals("--check-pal-clips"))) {
+            System.err.println("Usage: PackLint <unpacked-resource-root> [--check-pal-clips]");
             System.exit(2);
         }
-        System.exit(run(Path.of(args[0]), System.out));
+        System.exit(run(Path.of(args[0]), System.out, args.length == 2));
     }
 
     static int run(Path root, PrintStream stdout) {
+        return run(root, stdout, false);
+    }
+
+    static int run(Path root, PrintStream stdout, boolean checkPalClips) {
         PackLint lint = new PackLint();
         try {
             if (!Files.isDirectory(root)) throw new IOException("Not a pack directory: " + root);
@@ -56,6 +60,7 @@ public final class PackLint {
                     .forEach(d -> lint.compiledDiagnostic(d, lint.passiveSources));
             SkillVdfContracts.checkReactions(bundle.reactions().values(), lint.vdfs)
                     .forEach(d -> lint.compiledDiagnostic(d, lint.reactionSources));
+            if (checkPalClips) lint.checkPalClips(root, specs);
         } catch (IOException | UncheckedIOException e) {
             lint.issue(true, ".", "$", e.getMessage());
         }
@@ -63,6 +68,22 @@ public final class PackLint {
         lint.output.forEach(stdout::println);
         stdout.printf("RunRender: %d resources, %d error(s), %d warning(s)%n", lint.files, lint.errors, lint.output.size() - lint.errors);
         return lint.errors == 0 ? 0 : 1;
+    }
+
+    private void checkPalClips(Path root, List<SkillSpec> specs) {
+        if (specs.stream().noneMatch(skill -> skill.animation().hasAny())) return;
+        var clips = PalClipIndex.scan(root, (file, message) -> issue(false, file, "$", message));
+        for (SkillSpec skill : specs) {
+            checkPalClip(skill.id(), "$.animation.windup", skill.animation().windupClip(), clips);
+            checkPalClip(skill.id(), "$.animation.active", skill.animation().activeClip(), clips);
+        }
+    }
+
+    private void checkPalClip(String skillId, String path, String clip, Set<String> indexed) {
+        if (!clip.isEmpty() && !indexed.contains(clip)) {
+            compiledDiagnostic(new Diagnostic(Diagnostic.Severity.WARNING, skillId, path,
+                    "PAL clip '" + clip + "' not found in this pack root (it may be supplied externally)"));
+        }
     }
 
     private void scan(Path root, String side) throws IOException {

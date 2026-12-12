@@ -119,7 +119,7 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
 
 - **VDF assets (resource pack):** `assets/<namespace>/vdf/**/*.vdf.json` (bản mod không kèm sẵn VDF mẫu).
 - **3D `.obj` models (resource pack):** `assets/<namespace>/models/vfx/*.obj`.
-- **Player Animations (resource pack, PAL tùy chọn):** `assets/<namespace>/player_animations/*.json`.
+- **Player Animations (resource pack, PAL tùy chọn):** `assets/<namespace>/player_animations/*.json`. PackLint mặc định không kiểm clip vì resource pack khác có thể cung cấp clip. Thêm `-PcheckPalClips=true` vào lệnh `:packlint:lintRunRenderPack` (CLI: `--check-pal-clips`) để cảnh báo nếu `animation.windup` hoặc `animation.active` không có trong thư mục đang kiểm. ID Bedrock/Blockbench lấy namespace của resource pack và key trong `animations`, không lấy tên file. Với định dạng PlayerAnimator cũ, kiểm theo tên do PAL chuẩn hóa hoặc UUID khai báo; không kiểm UUID do PAL tự sinh, keyframe hay việc phát trong game. Cảnh báo không làm lệnh thất bại.
 - **Custom shaders:** `src/runtime/resources/assets/runrender/shaders/core/` (`distortion`, `gpu_mesh`, `soft_volume`, `volume_raymarch`, `volume_composite`).
 - **Skill datapack:** `data/<namespace>/skills/`, `skill_passives/`, `skill_reactions/`, `skill_engine.json` (bản mod không kèm sẵn skill mẫu).
 - **JSON Schemas:**

@@ -20,6 +20,7 @@ tasks.register('lintRunRenderPack', JavaExec) {
     mainClass = 'dev.runrender.lint.PackLint'
     def packRoot = rootProject.file(providers.gradleProperty('packDir').getOrElse('src/integrationTest/pack')).absolutePath
     args packRoot
+    if (providers.gradleProperty('checkPalClips').map { it.toBoolean() }.getOrElse(false)) args '--check-pal-clips'
     doFirst { logger.lifecycle("RunRender PackLint: {}", packRoot) }
 }
 
