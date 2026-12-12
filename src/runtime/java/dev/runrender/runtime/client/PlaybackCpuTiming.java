@@ -45,6 +45,9 @@ final class PlaybackCpuTiming {
         currentInterpolation = currentGeometry = maxInterpolation = maxGeometry = 0L;
     }
 
+    int currentCalls() { return calls; }
+    long currentInterpolation() { return currentInterpolation; }
+    long currentGeometry() { return currentGeometry; }
     int sampleCount() { return count; }
     long interpolationP95() { return p95(interpolation); }
     long geometryP95() { return p95(geometry); }

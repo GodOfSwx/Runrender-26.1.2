@@ -17,7 +17,10 @@ import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
 import org.lwjgl.opengl.GL15C;
 import org.lwjgl.opengl.GL33C;
 
+import java.io.IOException;
 import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -43,6 +46,8 @@ public final class VfxPerfMonitor {
     private static final long MAX_FRAME_DELTA_NS = 500_000_000L;
 
     private static volatile boolean enabled;
+    private static boolean vertexTiming;
+    private static final VfxFrameCapture CAPTURE = new VfxFrameCapture(VfxFrameCapture.CAPACITY);
     private static ThreadMXBean heapMeter;
 
     enum HeapStage {
@@ -78,6 +83,9 @@ public final class VfxPerfMonitor {
     // Active frame CPU accumulators
     private static long frameExtractSubmitCpuNs;
     private static long framePassCpuNs;
+    private static long frameSubmitCpuNs;
+    private static long frameVertexCpuNs, framePlainVertices, frameTexturedVertices;
+    private static int frameVertexCalls;
     private static long frameTerrainExtractNs, frameAttachedExtractNs;
     private static boolean frameHadVfx;
     private static int frameActiveEffects;
@@ -125,6 +133,7 @@ public final class VfxPerfMonitor {
     private static final long[] FRAME_EPOCH = new long[FRAME_SLOT_COUNT];
     private static final int[] FRAME_SUBMITTED = new int[FRAME_SLOT_COUNT];
     private static final int[] FRAME_COMPLETED = new int[FRAME_SLOT_COUNT];
+    private static final int[] FRAME_PASS_MASK = new int[FRAME_SLOT_COUNT];
     private static final boolean[] FRAME_CLOSED = new boolean[FRAME_SLOT_COUNT];
     private static final boolean[] FRAME_DROPPED = new boolean[FRAME_SLOT_COUNT];
     private static final long[][] FRAME_PASS_NS = new long[FRAME_SLOT_COUNT][GPU_PASS_COUNT];
@@ -159,6 +168,7 @@ public final class VfxPerfMonitor {
         enabled = value;
         resetStats();
         if (!value) {
+            CAPTURE.stop();
             releaseGpuResources();
         }
     }
@@ -210,6 +220,7 @@ public final class VfxPerfMonitor {
         Arrays.fill(FRAME_EPOCH, 0L);
         Arrays.fill(FRAME_SUBMITTED, 0);
         Arrays.fill(FRAME_COMPLETED, 0);
+        Arrays.fill(FRAME_PASS_MASK, 0);
         Arrays.fill(FRAME_CLOSED, false);
         Arrays.fill(FRAME_DROPPED, false);
         for (long[] passes : FRAME_PASS_NS) Arrays.fill(passes, 0L);
@@ -245,6 +256,7 @@ public final class VfxPerfMonitor {
     @SubscribeEvent
     public static void onFramePost(RenderFrameEvent.Post event) {
         if (!enabled) return;
+        if (CAPTURE.isRecording()) captureCpuFrame(System.nanoTime());
         closeFrameBucket(currentGpuFrameSeq, resetEpoch);
         lastTelegraphQuads = frameTelegraphQuads;
         lastDroppedQuads = frameDroppedQuads;
@@ -269,11 +281,13 @@ public final class VfxPerfMonitor {
         int fSlot = (int) (seq & FRAME_SLOT_MASK);
         if (FRAME_SEQ[fSlot] != 0L && FRAME_SUBMITTED[fSlot] > 0 && !FRAME_DROPPED[fSlot]) {
             droppedGpuFrames++;
+            CAPTURE.dropGpu(FRAME_SEQ[fSlot], FRAME_EPOCH[fSlot]);
         }
         FRAME_SEQ[fSlot] = seq;
         FRAME_EPOCH[fSlot] = epoch;
         FRAME_SUBMITTED[fSlot] = 0;
         FRAME_COMPLETED[fSlot] = 0;
+        FRAME_PASS_MASK[fSlot] = 0;
         FRAME_CLOSED[fSlot] = false;
         FRAME_DROPPED[fSlot] = false;
         Arrays.fill(FRAME_PASS_NS[fSlot], 0L);
@@ -282,6 +296,8 @@ public final class VfxPerfMonitor {
     private static void clearCpuFrame() {
         frameExtractSubmitCpuNs = 0L;
         framePassCpuNs = 0L;
+        frameSubmitCpuNs = frameVertexCpuNs = framePlainVertices = frameTexturedVertices = 0L;
+        frameVertexCalls = 0;
         frameTerrainExtractNs = frameAttachedExtractNs = 0L;
         frameHadVfx = false;
         frameActiveEffects = 0;
@@ -305,6 +321,64 @@ public final class VfxPerfMonitor {
 
     static long beginSample() {
         return enabled ? System.nanoTime() : 0L;
+    }
+
+    static long beginVertexWrite() {
+        return enabled && vertexTiming ? System.nanoTime() : 0L;
+    }
+
+    static void endVertexWrite(long startNs, int vertices, boolean textured) {
+        frameVertexCpuNs += System.nanoTime() - startNs;
+        frameVertexCalls++;
+        if (textured) frameTexturedVertices += vertices;
+        else framePlainVertices += vertices;
+    }
+
+    static boolean isCaptureRecording() { return CAPTURE.isRecording(); }
+    static int captureSize() { return CAPTURE.size(); }
+    static boolean isCaptureFull() { return CAPTURE.isFull(); }
+
+    static boolean setVertexTiming(boolean value) {
+        if (CAPTURE.isRecording()) return false;
+        vertexTiming = value;
+        return true;
+    }
+
+    static boolean isVertexTiming() { return vertexTiming; }
+
+    static boolean startCapture() {
+        if (!enabled || CAPTURE.isRecording() || CAPTURE.size() != 0) return false;
+        CAPTURE.start();
+        return true;
+    }
+
+    static void discardCapture() { CAPTURE.discard(); }
+
+    static Path saveCapture(Path directory) throws IOException {
+        CAPTURE.stop();
+        Files.createDirectories(directory);
+        Path file = Files.createTempFile(directory, "runrender-vfx-", ".csv");
+        try (var out = Files.newBufferedWriter(file)) {
+            CAPTURE.writeCsv(out);
+        } catch (IOException e) {
+            try { Files.deleteIfExists(file); } catch (IOException cleanup) { e.addSuppressed(cleanup); }
+            throw e; // Keep the in-memory data so the user can retry.
+        }
+        CAPTURE.discard();
+        return file;
+    }
+
+    private static void captureCpuFrame(long postNs) {
+        int slot = (int) (currentGpuFrameSeq & FRAME_SLOT_MASK);
+        boolean validGpuBucket = FRAME_SEQ[slot] == currentGpuFrameSeq && FRAME_EPOCH[slot] == resetEpoch;
+        int gpuState = !validGpuBucket ? VfxFrameCapture.GPU_NONE
+                : FRAME_DROPPED[slot] ? VfxFrameCapture.GPU_DROPPED
+                : FRAME_SUBMITTED[slot] > 0 ? VfxFrameCapture.GPU_PENDING : VfxFrameCapture.GPU_NONE;
+        CAPTURE.recordCpu(currentGpuFrameSeq, resetEpoch, postNs, vertexTiming, frameVertexCpuNs,
+                frameVertexCalls, framePlainVertices, frameTexturedVertices, PLAYBACK_CPU.currentInterpolation(),
+                PLAYBACK_CPU.currentGeometry(), frameSubmitCpuNs, frameExtractSubmitCpuNs,
+                frameTerrainExtractNs, framePassCpuNs, frameActiveEffects, PLAYBACK_CPU.currentCalls(),
+                frameBudgetVertices, frameDroppedQuads, frameLimited, gpuState, validGpuBucket ? FRAME_PASS_MASK[slot] : 0);
     }
 
     static void endPlaybackSplit(long startNs, long afterInterpolationNs) {
@@ -363,7 +437,9 @@ public final class VfxPerfMonitor {
 
     static void endSubmit(long startNs) {
         if (startNs == 0L || !enabled) return;
-        frameExtractSubmitCpuNs += System.nanoTime() - startNs;
+        long elapsed = System.nanoTime() - startNs;
+        frameSubmitCpuNs += elapsed;
+        frameExtractSubmitCpuNs += elapsed;
     }
 
     static void endTelegraphExtract(long startNs, VfxGeometry geometry) {
@@ -396,6 +472,7 @@ public final class VfxPerfMonitor {
         long seq = currentGpuFrameSeq;
         long epoch = resetEpoch;
         if (!registerGpuPass(seq, epoch, queryTail - queryHead < QUERY_RING_SIZE)) return -1;
+        FRAME_PASS_MASK[(int) (seq & FRAME_SLOT_MASK)] |= 1 << kind;
         if (!queriesAllocated) {
             for (int i = 0; i < QUERY_RING_SIZE; i++) {
                 QUERY_FROM[i] = GL15C.glGenQueries();
@@ -500,6 +577,8 @@ public final class VfxPerfMonitor {
         if (submitted > 0 && FRAME_COMPLETED[fSlot] >= submitted) {
             long[] passes = FRAME_PASS_NS[fSlot];
             recordGpuFrameSample(passes[GPU_PASS_MESH], passes[GPU_PASS_DISTORTION],
+                    passes[GPU_PASS_RAYMARCH], passes[GPU_PASS_SOFT_VOLUME]);
+            CAPTURE.recordGpu(FRAME_SEQ[fSlot], epoch, passes[GPU_PASS_MESH], passes[GPU_PASS_DISTORTION],
                     passes[GPU_PASS_RAYMARCH], passes[GPU_PASS_SOFT_VOLUME]);
             FRAME_CLOSED[fSlot] = false;
             FRAME_SUBMITTED[fSlot] = 0;

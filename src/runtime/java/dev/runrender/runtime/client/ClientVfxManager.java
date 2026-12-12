@@ -153,7 +153,16 @@ public final class ClientVfxManager {
                 .executes(context -> perfCommand(context.getSource(), "toggle"))
                 .then(Commands.literal("on").executes(context -> perfCommand(context.getSource(), "on")))
                 .then(Commands.literal("off").executes(context -> perfCommand(context.getSource(), "off")))
-                .then(Commands.literal("reset").executes(context -> perfCommand(context.getSource(), "reset")));
+                .then(Commands.literal("reset").executes(context -> perfCommand(context.getSource(), "reset")))
+                .then(Commands.literal("vertices")
+                        .executes(ctx -> vertexPerfCommand(ctx.getSource(), null))
+                        .then(Commands.literal("on").executes(ctx -> vertexPerfCommand(ctx.getSource(), true)))
+                        .then(Commands.literal("off").executes(ctx -> vertexPerfCommand(ctx.getSource(), false))))
+                .then(Commands.literal("capture")
+                        .executes(ctx -> capturePerfCommand(ctx.getSource(), "status"))
+                        .then(Commands.literal("start").executes(ctx -> capturePerfCommand(ctx.getSource(), "start")))
+                        .then(Commands.literal("save").executes(ctx -> capturePerfCommand(ctx.getSource(), "save")))
+                        .then(Commands.literal("discard").executes(ctx -> capturePerfCommand(ctx.getSource(), "discard"))));
         var preview = Commands.literal("preview")
                 .executes(context -> previewCommand(context.getSource(), !EngineClientState.alwaysPreview()))
                 .then(Commands.literal("toggle").executes(context -> previewCommand(
@@ -222,6 +231,52 @@ public final class ClientVfxManager {
                     : "VFX Perf HUD: TẮT.";
         };
         source.sendSuccess(() -> Component.literal(status), false);
+        return 1;
+    }
+
+    private static int vertexPerfCommand(CommandSourceStack source, Boolean enabled) {
+        if (enabled != null && !VfxPerfMonitor.setVertexTiming(enabled)) {
+            source.sendFailure(Component.literal("Đang ghi CSV. Lưu hoặc hủy lượt đo trước khi đổi bộ đo vertex."));
+            return 0;
+        }
+        source.sendSuccess(() -> Component.literal("QuadBatch.render CPU timing: "
+                + (VfxPerfMonitor.isVertexTiming() ? "ON" : "OFF")), false);
+        return 1;
+    }
+
+    private static int capturePerfCommand(CommandSourceStack source, String action) {
+        switch (action) {
+            case "start" -> {
+                if (!VfxPerfMonitor.startCapture()) {
+                    source.sendFailure(Component.literal("Bật /vdf perf on và lưu hoặc hủy lượt CSV trước khi bắt đầu."));
+                    return 0;
+                }
+                source.sendSuccess(() -> Component.literal("Đang ghi frame CSV. Dùng /vdf perf capture save để lưu."), false);
+            }
+            case "save" -> {
+                int frames = VfxPerfMonitor.captureSize();
+                if (frames == 0) {
+                    source.sendFailure(Component.literal("Chưa có khung hình nào để lưu."));
+                    return 0;
+                }
+                try {
+                    var dir = Minecraft.getInstance().gameDirectory.toPath().resolve("runrender-perf");
+                    var file = VfxPerfMonitor.saveCapture(dir);
+                    source.sendSuccess(() -> Component.literal("Đã lưu " + frames + " khung: " + file.toAbsolutePath()), false);
+                } catch (IOException e) {
+                    LOGGER.warn("Could not save RunRender frame capture", e);
+                    source.sendFailure(Component.literal("Không lưu được CSV; dữ liệu vẫn giữ trong phiên để thử lại."));
+                    return 0;
+                }
+            }
+            case "discard" -> {
+                VfxPerfMonitor.discardCapture();
+                source.sendSuccess(() -> Component.literal("Đã bỏ dữ liệu CSV chưa lưu."), false);
+            }
+            default -> source.sendSuccess(() -> Component.literal("Frame CSV: " + VfxPerfMonitor.captureSize()
+                    + " khung (" + (VfxPerfMonitor.isCaptureRecording() ? "đang ghi"
+                    : VfxPerfMonitor.isCaptureFull() ? "đầy, dùng capture save" : "đã dừng") + ")."), false);
+        }
         return 1;
     }
 

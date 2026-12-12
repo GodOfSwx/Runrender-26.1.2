@@ -1,0 +1,69 @@
+package dev.runrender.runtime.client;
+
+import java.io.StringWriter;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+final class VfxFrameCaptureTest {
+    private static void cpu(VfxFrameCapture trace, long seq, long epoch, long postNs, boolean measureVertices,
+                            int gpuState, int gpuMask) {
+        trace.recordCpu(seq, epoch, postNs, measureVertices, 17, 2, 12, 24,
+                4, 9, 11, 20, 3, 6, 6, 5, 120, 1, true, gpuState, gpuMask);
+    }
+
+    private static List<List<String>> csv(VfxFrameCapture trace) throws Exception {
+        var text = new StringWriter();
+        trace.writeCsv(text);
+        return text.toString().lines().map(line -> List.of(line.split(",", -1))).toList();
+    }
+
+    @Test
+    void exportsRawIntervalsAndDistinguishesProbeOffFromAnEmptyCallback() throws Exception {
+        var trace = new VfxFrameCapture(3);
+        trace.start();
+        cpu(trace, 10, 1, 1_000_000L, false, VfxFrameCapture.GPU_NONE, 0);
+        cpu(trace, 11, 1, 701_000_000L, true, VfxFrameCapture.GPU_NONE, 0);
+        var data = csv(trace);
+        assertEquals(25, data.getFirst().size());
+        assertEquals(List.of("", "0", "", "", "", ""), data.get(1).subList(2, 8));
+        assertEquals(List.of("700000000", "1", "17", "2", "12", "24"), data.get(2).subList(2, 8));
+        assertEquals(List.of("none", "0", "", "", "", ""), data.get(2).subList(19, 25));
+    }
+
+    @Test
+    void joinsDelayedGpuByActualFrameAndEpochAndLeavesMissingPassesBlank() throws Exception {
+        var trace = new VfxFrameCapture(4);
+        trace.start();
+        cpu(trace, 100, 1, 100, true, VfxFrameCapture.GPU_PENDING, 1);
+        cpu(trace, 102, 2, 200, true, VfxFrameCapture.GPU_PENDING, 4);
+        cpu(trace, 103, 2, 300, true, VfxFrameCapture.GPU_PENDING, 1);
+        trace.recordGpu(101, 2, 10, 10, 10, 10);
+        trace.recordGpu(100, 2, 99, 99, 99, 99);
+        trace.recordGpu(102, 2, 0, 0, 37, 0);
+        trace.dropGpu(103, 2);
+        var data = csv(trace);
+        assertEquals(List.of("pending", "1", "", "", "", ""), data.get(1).subList(19, 25));
+        assertEquals(List.of("complete", "4", "", "", "37", ""), data.get(2).subList(19, 25));
+        assertEquals(List.of("dropped", "1", "", "", "", ""), data.get(3).subList(19, 25));
+    }
+
+    @Test
+    void capacityFreezesCpuCollectionButAllowsLateGpuThenDiscardsSafely() throws Exception {
+        var trace = new VfxFrameCapture(1);
+        trace.start();
+        cpu(trace, 800, 9, 30, true, VfxFrameCapture.GPU_PENDING, 1);
+        assertTrue(trace.isFull());
+        assertFalse(trace.isRecording());
+        assertThrows(IllegalStateException.class, trace::start);
+        cpu(trace, 801, 9, 40, true, VfxFrameCapture.GPU_NONE, 0);
+        trace.recordGpu(800, 9, 50, 0, 0, 0);
+        assertEquals("50", csv(trace).get(1).get(21));
+        trace.discard();
+        trace.start();
+        cpu(trace, 802, 9, 60, false, VfxFrameCapture.GPU_NONE, 0);
+        assertEquals(1, trace.size());
+        assertEquals("", csv(trace).get(1).get(21));
+    }
+}

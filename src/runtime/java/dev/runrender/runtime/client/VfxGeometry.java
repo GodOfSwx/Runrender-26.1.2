@@ -1867,6 +1867,7 @@ public final class VfxGeometry {
         @Override
         public void render(PoseStack.Pose pose, VertexConsumer vertices) {
             long heapStart = VfxPerfMonitor.beginHeapSample();
+            long vertexStart = VfxPerfMonitor.beginVertexWrite();
             if (textured) pose.transformNormal(0, 1, 0, normal);
             for (int row = 0; row < vertexCount; row++) {
                 int i = row * 5;
@@ -1877,6 +1878,7 @@ public final class VfxGeometry {
                             .setLight(0x00F000F0).setNormal(normal.x, normal.y, normal.z);
                 }
             }
+            if (vertexStart != 0L) VfxPerfMonitor.endVertexWrite(vertexStart, vertexCount, textured);
             VfxPerfMonitor.HeapStage.DRAW.finish(heapStart);
         }
     }
