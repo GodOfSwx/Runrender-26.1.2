@@ -4,7 +4,7 @@ package dev.runrender.model;
 public final class EmitterSpec {
     private EmitterSpec() {}
 
-    public enum SpawnShape { POINT, SPHERE, BOX, RING }
+    public enum SpawnShape { POINT, SPHERE, BOX, RING, RING_STRATIFIED }
     public enum MeshOrientation { EULER, VELOCITY }
     public enum MeshForwardAxis { POS_Z, POS_Y, POS_X }
 

@@ -751,6 +751,7 @@ public final class VdfJsonReader {
                 case "SPHERE" -> EmitterSpec.SpawnShape.SPHERE;
                 case "BOX" -> EmitterSpec.SpawnShape.BOX;
                 case "RING" -> EmitterSpec.SpawnShape.RING;
+                case "RING_STRATIFIED" -> EmitterSpec.SpawnShape.RING_STRATIFIED;
                 default -> throw new VdfException("DEF_EMIT", mp + ".shape", "Unknown spawn shape: " + sh);
             };
             spread = optVec3(mo, "spread", Vec3.ZERO, mp + ".spread");
