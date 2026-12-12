@@ -3,7 +3,7 @@ package dev.runrender.model;
 import java.util.List;
 
 /** Spatial trajectories supporting zero-allocation position and tangent basis sampling. */
-public sealed interface PathSpec permits PathSpec.Point, PathSpec.Linear, PathSpec.Bezier, PathSpec.Helix, ArcLengthBezier {
+public sealed interface PathSpec permits PathSpec.Point, PathSpec.Linear, PathSpec.Bezier, PathSpec.Helix, ArcLengthBezier, TransportedBezier {
     enum Axis { X, Y, Z }
     record BezierSegment(Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3) {}
 
@@ -52,13 +52,18 @@ public sealed interface PathSpec permits PathSpec.Point, PathSpec.Linear, PathSp
             outPos[1] = b0 * s.p0().y() + b1 * s.p1().y() + b2 * s.p2().y() + b3 * s.p3().y();
             outPos[2] = b0 * s.p0().z() + b1 * s.p1().z() + b2 * s.p2().z() + b3 * s.p3().z();
 
+            tangentInto(s, t, outBasis);
+            Orientation.fromForward(outBasis[0], outBasis[1], outBasis[2], outBasis, 0);
+        }
+
+        static void tangentInto(BezierSegment s, double t, double[] out) {
+            double inv = 1.0 - t;
             double d0 = 3.0 * inv * inv;
             double d1 = 6.0 * inv * t;
             double d2 = 3.0 * t * t;
-            double tx = d0 * (s.p1().x() - s.p0().x()) + d1 * (s.p2().x() - s.p1().x()) + d2 * (s.p3().x() - s.p2().x());
-            double ty = d0 * (s.p1().y() - s.p0().y()) + d1 * (s.p2().y() - s.p1().y()) + d2 * (s.p3().y() - s.p2().y());
-            double tz = d0 * (s.p1().z() - s.p0().z()) + d1 * (s.p2().z() - s.p1().z()) + d2 * (s.p3().z() - s.p2().z());
-            Orientation.fromForward(tx, ty, tz, outBasis, 0);
+            out[0] = d0 * (s.p1().x() - s.p0().x()) + d1 * (s.p2().x() - s.p1().x()) + d2 * (s.p3().x() - s.p2().x());
+            out[1] = d0 * (s.p1().y() - s.p0().y()) + d1 * (s.p2().y() - s.p1().y()) + d2 * (s.p3().y() - s.p2().y());
+            out[2] = d0 * (s.p1().z() - s.p0().z()) + d1 * (s.p2().z() - s.p1().z()) + d2 * (s.p3().z() - s.p2().z());
         }
     }
 

@@ -112,6 +112,12 @@
       "type": "object",
       "properties": {
         "kind": { "type": "string", "enum": ["POINT", "LINEAR", "BEZIER", "HELIX"], "default": "POINT" },
+        "orientationMode": {
+          "type": "string",
+          "enum": ["REFERENCE_UP", "TRANSPORT"],
+          "default": "REFERENCE_UP",
+          "description": "Optional Bézier orientation. TRANSPORT carries a rotation-minimizing frame along a connected path."
+        },
         "parameterization": {
           "type": "string",
           "enum": ["PARAMETRIC", "ARC_LENGTH"],
@@ -149,6 +155,9 @@
       },
       "allOf": [
         { "if": { "required": ["parameterization"] }, "then": { "required": ["kind"], "properties": { "kind": { "const": "BEZIER" } } } },
+        { "if": { "required": ["orientationMode"] }, "then": { "required": ["kind"], "properties": { "kind": { "const": "BEZIER" } } } },
+        { "if": { "required": ["orientationMode"], "properties": { "orientationMode": { "const": "TRANSPORT" } } },
+          "then": { "required": ["segments"], "properties": { "segments": { "maxItems": 64 } } } },
         { "if": { "required": ["parameterization"], "properties": { "parameterization": { "const": "ARC_LENGTH" } } },
           "then": { "required": ["segments"], "properties": { "segments": { "maxItems": 64 } } } }
       ]

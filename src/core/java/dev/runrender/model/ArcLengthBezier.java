@@ -51,13 +51,30 @@ public final class ArcLengthBezier implements PathSpec {
             return;
         }
         double target = progress * endDistance[endDistance.length - 1];
-        int interval = Arrays.binarySearch(endDistance, target);
-        if (interval < 0) interval = -interval - 1;
+        int interval = findInterval(target);
+        int segment = (int) from[interval];
+        double t = (from[interval] - segment) + parameterDelta(interval, target);
+        PathSpec.Bezier.sampleSegmentInto(curve.segments().get(segment), t, outPos, outBasis);
+    }
+
+    /** Raw segment + local t for independently sampling the transported frame. */
+    double rawParameterAt(double progress) {
+        double unit = Math.clamp(progress, 0.0, 1.0);
+        if (endDistance.length == 0 || unit <= 0.0 || unit >= 1.0) return unit * curve.segments().size();
+        double target = unit * endDistance[endDistance.length - 1];
+        int interval = findInterval(target);
+        return from[interval] + parameterDelta(interval, target);
+    }
+
+    private int findInterval(double target) {
+        int found = Arrays.binarySearch(endDistance, target);
+        return found < 0 ? -found - 1 : found;
+    }
+
+    private double parameterDelta(int interval, double target) {
         double start = interval == 0 ? 0.0 : endDistance[interval - 1];
         double ratio = (target - start) / (endDistance[interval] - start);
-        int segment = (int) from[interval];
-        double t = (from[interval] - segment) + (to[interval] - from[interval]) * ratio;
-        PathSpec.Bezier.sampleSegmentInto(curve.segments().get(segment), t, outPos, outBasis);
+        return (to[interval] - from[interval]) * ratio;
     }
 
     private static void subdivide(Vec3 a, Vec3 b, Vec3 c, Vec3 d, double t0, double t1,
