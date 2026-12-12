@@ -16,11 +16,8 @@ import java.util.List;
 /** Edits only the selected asset's local preview while the world remains visible. */
 final class VdfParameterScreen extends Screen {
     private final VdfWorkbenchScreen workbench;
-    private final Identifier asset;
-    private final SkillDefinition definition;
+    private final Editor editor;
     private final List<SkillDefinition.ParamSpec> parameters;
-    private final long previewId;
-    private final boolean resume;
     private int index;
     private VdfWorkbenchLayout layout;
     private EditBox value;
@@ -30,12 +27,8 @@ final class VdfParameterScreen extends Screen {
     VdfParameterScreen(VdfWorkbenchScreen workbench, Identifier asset, SkillDefinition definition, VfxPlayback preview) {
         super(Component.literal("Tham số VDF"));
         this.workbench = workbench;
-        this.asset = asset;
-        this.definition = definition;
+        editor = new Editor(asset, definition, preview);
         parameters = List.copyOf(definition.params().values());
-        previewId = preview == null ? -1 : preview.id();
-        resume = preview != null && !preview.isPaused();
-        if (resume) preview.setPaused(true);
     }
 
     @Override
@@ -68,25 +61,13 @@ final class VdfParameterScreen extends Screen {
 
     private Button presetButton(String label, int x, int y, int w, WorkbenchParamPresets.Slot slot, boolean save) {
         var b = button(label, x, y, w, () -> {
-            var entry = VdfAssetCatalog.entry(asset);
-            if (entry == null || entry.definition() != definition) {
+            error = editor.preset(slot, save);
+            if (error != null) {
                 notice = null;
-                error = "VDF đã tải lại: mở lại Tham số";
-                return;
-            }
-            if (save) {
-                ClientVfxManager.saveWorkbenchPreset(asset, definition, slot);
-                error = null;
+            } else if (save) {
                 notice = "Đã lưu bộ " + slot + " cho VDF này";
                 updateButtons();
             } else {
-                var current = ClientVfxManager.localPreview(previewId);
-                if ((previewId >= 0 && current == null)
-                        || !ClientVfxManager.applyWorkbenchPreset(asset, definition, current, slot)) {
-                    notice = null;
-                    error = "Bộ " + slot + " không khớp VDF hoặc pha hiện tại";
-                    return;
-                }
                 select(index);
                 notice = "Đang dùng bộ " + slot;
             }
@@ -101,7 +82,7 @@ final class VdfParameterScreen extends Screen {
         index = Math.floorMod(next, parameters.size());
         var spec = parameters.get(index);
         value.setTooltip(Tooltip.create(Component.literal(spec.name())));
-        value.setValue(Double.toString(ClientVfxManager.workbenchParamValue(asset, definition, spec)));
+        value.setValue(Double.toString(editor.currentValue(spec)));
         error = notice = null;
         updateButtons();
     }
@@ -118,14 +99,14 @@ final class VdfParameterScreen extends Screen {
         var spec = parameters.get(index);
         double entered = enteredValue();
         boolean valid = Double.isFinite(entered) && entered >= spec.min() && entered <= spec.max();
-        double current = ClientVfxManager.workbenchParamValue(asset, definition, spec);
+        double current = editor.currentValue(spec);
         apply.active = valid && entered != current;
         reset.active = current != spec.defaultValue() || entered != spec.defaultValue();
         // Never replace an uncommitted edit by switching presets.
         boolean clean = valid && entered == current;
         saveA.active = saveB.active = clean;
-        loadA.active = clean && ClientVfxManager.hasWorkbenchPreset(asset, WorkbenchParamPresets.Slot.A);
-        loadB.active = clean && ClientVfxManager.hasWorkbenchPreset(asset, WorkbenchParamPresets.Slot.B);
+        loadA.active = clean && ClientVfxManager.hasWorkbenchPreset(editor.asset, WorkbenchParamPresets.Slot.A);
+        loadB.active = clean && ClientVfxManager.hasWorkbenchPreset(editor.asset, WorkbenchParamPresets.Slot.B);
         value.setTextColor(valid ? 0xFFE6F1FF : 0xFFFF9F9F);
     }
 
@@ -134,11 +115,80 @@ final class VdfParameterScreen extends Screen {
     }
 
     private void commit(double number) {
-        var spec = parameters.get(index);
-        if (ClientVfxManager.applyWorkbenchParam(asset, definition, ClientVfxManager.localPreview(previewId), spec.name(), number)) {
-            select(index);
-        } else {
-            error = "Giá trị này không phát được ở khung hiện tại";
+        error = editor.commit(parameters.get(index), number);
+        if (error == null) select(index);
+        else notice = null;
+    }
+
+    /** Parameter and preset actions share this editor for the lifetime of one open screen. */
+    static final class Editor {
+        static final String REOPEN = "Mở lại Tham số để cập nhật";
+        private final Identifier asset;
+        private final boolean resume;
+        private SkillDefinition definition;
+        private VfxPlayback preview;
+        private boolean closed;
+
+        Editor(Identifier asset, SkillDefinition definition, VfxPlayback preview) {
+            this.asset = asset;
+            this.definition = definition;
+            this.preview = preview;
+            resume = preview != null && !preview.isPaused();
+            if (resume) preview.setPaused(true);
+        }
+
+        double currentValue(SkillDefinition.ParamSpec spec) {
+            return ClientVfxManager.workbenchParamValue(asset, definition, spec);
+        }
+
+        private boolean isCurrent() {
+            // A draft is valid only while it remains a draft. Local IDs survive preview replacement.
+            if (closed || !asset.equals(ClientVfxManager.getSelectedAsset())
+                    || ClientVfxManager.selectedPlayback() != preview) return false;
+            var entry = VdfAssetCatalog.entry(asset);
+            if (entry == null || !entry.isValid()) return false;
+            if (definition != entry.definition()) {
+                // Compare only on an edit after this asset was reparsed. If the raw models compare
+                // equal, use the latest one; otherwise do not infer compatibility from parameter names.
+                if (!definition.equals(entry.definition())) return false;
+                definition = entry.definition();
+            }
+            return true;
+        }
+
+        String commit(SkillDefinition.ParamSpec spec, double number) {
+            if (!isCurrent()) return REOPEN;
+            if (!ClientVfxManager.applyWorkbenchParam(asset, definition, preview, spec.name(), number)) {
+                return "Giá trị này không phát được ở khung hiện tại";
+            }
+            adoptReplacement();
+            return null;
+        }
+
+        String preset(WorkbenchParamPresets.Slot slot, boolean save) {
+            if (!isCurrent()) return REOPEN;
+            if (save) {
+                ClientVfxManager.saveWorkbenchPreset(asset, definition, slot);
+            } else {
+                if (!ClientVfxManager.applyWorkbenchPreset(asset, definition, preview, slot)) {
+                    return "Bộ " + slot + " không khớp VDF hoặc pha hiện tại";
+                }
+                adoptReplacement();
+            }
+            return null;
+        }
+
+        private void adoptReplacement() {
+            // Only successful synchronous edits transfer ownership of the pause.
+            if (preview != null) preview = ClientVfxManager.localPreview(preview.id());
+        }
+
+        void close() {
+            if (closed) return;
+            closed = true;
+            if (resume && preview != null && ClientVfxManager.localPreview(preview.id()) == preview) {
+                preview.setPaused(false);
+            }
         }
     }
 
@@ -175,8 +225,7 @@ final class VdfParameterScreen extends Screen {
 
     @Override
     public void removed() {
-        var pb = ClientVfxManager.localPreview(previewId);
-        if (resume && pb != null) pb.setPaused(false);
+        editor.close();
         super.removed();
     }
 }
