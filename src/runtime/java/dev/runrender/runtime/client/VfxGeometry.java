@@ -1183,14 +1183,26 @@ public final class VfxGeometry {
                 if (!canEmitShape(n * 4)) break;
                 merged += row - prevRow - 1;
                 float uStep = 1.0f / n;
-                for (int j = 0; j < n; j++) {
-                    float u0 = j * uStep;
-                    float u1 = (j + 1) * uStep;
-                    batch.vertex(pX[j], pY[j], pZ[j], pCol[j], u0, prevV);
-                    batch.vertex(pX[j + 1], pY[j + 1], pZ[j + 1], pCol[j + 1], u1, prevV);
-                    batch.vertex(cX[j + 1], cY[j + 1], cZ[j + 1], cCol[j + 1], u1, v);
-                    batch.vertex(cX[j], cY[j], cZ[j], cCol[j], u0, v);
-                    quads++;
+                if (batch.reserveTubeBand(this, n * 4)) {
+                    for (int j = 0; j < n; j++) {
+                        float u0 = j * uStep;
+                        float u1 = (j + 1) * uStep;
+                        batch.writeReservedTubeVertex(pX[j], pY[j], pZ[j], pCol[j], u0, prevV);
+                        batch.writeReservedTubeVertex(pX[j + 1], pY[j + 1], pZ[j + 1], pCol[j + 1], u1, prevV);
+                        batch.writeReservedTubeVertex(cX[j + 1], cY[j + 1], cZ[j + 1], cCol[j + 1], u1, v);
+                        batch.writeReservedTubeVertex(cX[j], cY[j], cZ[j], cCol[j], u0, v);
+                    }
+                    quads += n;
+                } else {
+                    for (int j = 0; j < n; j++) {
+                        float u0 = j * uStep;
+                        float u1 = (j + 1) * uStep;
+                        batch.vertex(pX[j], pY[j], pZ[j], pCol[j], u0, prevV);
+                        batch.vertex(pX[j + 1], pY[j + 1], pZ[j + 1], pCol[j + 1], u1, prevV);
+                        batch.vertex(cX[j + 1], cY[j + 1], cZ[j + 1], cCol[j + 1], u1, v);
+                        batch.vertex(cX[j], cY[j], cZ[j], cCol[j], u0, v);
+                        quads++;
+                    }
                 }
             }
 
@@ -1922,6 +1934,35 @@ public final class VfxGeometry {
                 colors = Arrays.copyOf(colors, colors.length * 2);
                 data = Arrays.copyOf(data, colors.length * 5);
             }
+            int i = vertexCount * 5;
+            data[i] = (float) x;
+            data[i + 1] = (float) y;
+            data[i + 2] = (float) z;
+            data[i + 3] = u;
+            data[i + 4] = v;
+            colors[vertexCount++] = color;
+        }
+
+        // The caller has already preflighted the entire band on this geometry.
+        // Do not bypass the per-quad path if the batch belongs to another owner or
+        // has an incomplete quad. A reserved band must be written in full.
+        private boolean reserveTubeBand(VfxGeometry expectedOwner, int vertices) {
+            if (owner != expectedOwner || (vertexCount & 3) != 0
+                    || owner.batchVertices + vertices > MAX_VERTICES_PER_EFFECT) return false;
+            if (owner.frame != null && !owner.frame.tryVertices(vertices)) return false;
+            int needed = vertexCount + vertices;
+            if (needed > colors.length) {
+                int capacity = colors.length * 2;
+                while (capacity < needed) capacity *= 2;
+                colors = Arrays.copyOf(colors, capacity);
+                data = Arrays.copyOf(data, capacity * 5);
+            }
+            owner.batchVertices += vertices;
+            droppingQuad = false;
+            return true;
+        }
+
+        private void writeReservedTubeVertex(double x, double y, double z, int color, float u, float v) {
             int i = vertexCount * 5;
             data[i] = (float) x;
             data[i + 1] = (float) y;
