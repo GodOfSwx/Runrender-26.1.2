@@ -116,6 +116,15 @@ public final class SkillSimulator {
             String[] paramNames, double[] paramValues, int paramCount,
             RenderSnapshot out
     ) {
+        stepPhaseTick(phase, phaseVisit, phaseTime, effectTime, dt, paramNames, paramValues, paramCount, out, phaseTime);
+    }
+
+    /** At an automatic transition only the upper rate bound may reach the exact phase boundary. */
+    public void stepPhaseTick(
+            SkillDefinition.PhaseSpec phase, int phaseVisit, double phaseTime, double effectTime, double dt,
+            String[] paramNames, double[] paramValues, int paramCount,
+            RenderSnapshot out, double ratePhaseTime
+    ) {
         particles.beginTick(phaseVisit, dt, space);
         ribbons.advanceAges(dt);
 
@@ -144,7 +153,8 @@ public final class SkillSimulator {
             // Rate integrates only the overlap of (previous, now] with the element's window.
             // An exact start still delivers its burst, even at dt=0, but earns no rate time.
             double emitDt = emitterSlot < 0 || dt <= 0.0 ? 0.0 : Math.max(0.0,
-                    Math.min(elAge, el.duration()) - Math.max(0.0, phaseTime - dt - el.startDelay()));
+                    Math.min(ratePhaseTime - el.startDelay(), el.duration())
+                            - Math.max(0.0, phaseTime - dt - el.startDelay()));
             if (!isActive && emitDt == 0.0) {
                 anchorValid[i] = false;
                 writeInactive(fb, i, el);

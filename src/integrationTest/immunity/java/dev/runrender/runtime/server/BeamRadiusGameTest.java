@@ -7,12 +7,14 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.common.util.FakePlayer;
 import net.neoforged.neoforge.registries.RegisterEvent;
 
+import java.util.Collections;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -22,8 +24,81 @@ public final class BeamRadiusGameTest {
     public static void register(RegisterEvent event) {
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:beam_radius"),
                 () -> (Consumer<GameTestHelper>) BeamRadiusGameTest::run);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:beam_crossing"),
+                () -> (Consumer<GameTestHelper>) BeamRadiusGameTest::beamCrossing);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:beam_targets"),
                 () -> (Consumer<GameTestHelper>) BeamRadiusGameTest::beamTargets);
+    }
+
+    private enum Crossing { BLOCK_OWNER, BLOCK_PARTNER, NEAR_MISS, CENTER, TANGENT, MOVED_AWAY }
+
+    private static void beamCrossing(GameTestHelper test) {
+        GameplayUpgradesGameTest.forceArenaChunks(test);
+        var level = test.getLevel();
+        long now = level.getGameTime();
+        var origin = Vec3.atBottomCenterOf(test.absolutePos(new BlockPos(0, 158, 0)));
+        var owner = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "CrossOwnerGT"));
+        var partner = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "CrossPartnerGT"));
+        owner.connection.markClientLoaded();
+        partner.connection.markClientLoaded();
+        owner.setPos(origin);
+        owner.setYRot(0);
+        owner.setXRot(0);
+        partner.setYRot(-90);
+        partner.setXRot(0);
+        var amplifier = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"stage":{
+                 "motion":{"mode":"CASTER_ATTACHED","range":8,"hit_radius":0.3},
+                 "detector":{"shape":"RAY_CAPSULE"},
+                 "cadence":{"mode":"PERIODIC","duration_ticks":8,"interval_ticks":4},
+                 "interactions":[{"relation":"ANY","target_tags":["partner"],"action":"AMPLIFY","damage_multiplier":2}]},
+                 "vfx":{"asset":"runrender:solaris_beam"}}
+                """, "test:amplifier");
+        var beam = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"stage":{"stage_tags":["partner"],
+                 "motion":{"mode":"CASTER_ATTACHED","range":8,"hit_radius":0.5},
+                 "detector":{"shape":"RAY_CAPSULE"},
+                 "cadence":{"mode":"PERIODIC","duration_ticks":8,"interval_ticks":4}},
+                 "vfx":{"asset":"runrender:solaris_beam"}}
+                """, "test:partner");
+        for (boolean reverse : new boolean[]{false, true}) {
+            for (var scenario : Crossing.values()) {
+                // +Z and +X cross four blocks from both muzzles. The combined radius is 0.8.
+                double height = scenario == Crossing.TANGENT ? 0.8 : scenario == Crossing.NEAR_MISS ? 0.81 : 0;
+                partner.setPos(origin.add(-4, height, 4));
+                BlockPos wall = switch (scenario) {
+                    case BLOCK_OWNER -> BlockPos.containing(owner.getEyePosition().add(0, 0, 2));
+                    case BLOCK_PARTNER -> BlockPos.containing(partner.getEyePosition().add(2, 0, 0));
+                    default -> null;
+                };
+                var previous = wall == null ? null : level.getBlockState(wall);
+                var st = new EngineServerState();
+                String label = scenario + " reverse=" + reverse;
+                try {
+                    test.assertTrue(StageRunner.launch(st, owner, amplifier, 1, -1, now)
+                            && StageRunner.launch(st, partner, beam, 1, -1, now), "Launch " + label);
+                    var a = st.activeStages.getFirst();
+                    var b = st.activeStages.getLast();
+                    if (reverse) Collections.reverse(st.activeStages);
+                    if (wall != null) level.setBlockAndUpdate(wall, Blocks.STONE.defaultBlockState());
+                    if (scenario == Crossing.MOVED_AWAY) partner.setPos(origin.add(4, 0, 4));
+                    StageRunner.stepAll(level.getServer(), st, now + 1);
+                    test.assertTrue(st.activeStages.size() == 2
+                                    && Math.abs(a.travelled - (scenario == Crossing.BLOCK_OWNER ? 1.5 : 8)) < 1e-5
+                                    && Math.abs(b.travelled - (scenario == Crossing.BLOCK_PARTNER ? 1.5 : 8)) < 1e-5,
+                            "Updated beam lengths " + label);
+                    double expected = scenario == Crossing.CENTER || scenario == Crossing.TANGENT ? 2 : 1;
+                    test.assertValueEqual(expected, b.context.damageMultiplier(), "Beam contact " + label);
+                    test.assertValueEqual(1.0, a.context.damageMultiplier(), "Owner unchanged " + label);
+                    StageRunner.stepAll(level.getServer(), st, now + 2);
+                    test.assertValueEqual(expected, b.context.damageMultiplier(), "No duplicate trigger " + label);
+                } finally {
+                    if (wall != null) level.setBlockAndUpdate(wall, previous);
+                    for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+                }
+            }
+        }
+        test.succeed();
     }
 
     private static void beamTargets(GameTestHelper test) {

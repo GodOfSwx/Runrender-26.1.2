@@ -411,6 +411,15 @@ final class StageInteractionRunner {
         double endY = beam.posY + beam.dirY * beam.travelled;
         double endZ = beam.posZ + beam.dirZ * beam.travelled;
         double sumR = stageRadius(beam) + stageRadius(other);
+        if (isBeam(other)) {
+            // Both beams occupy their current clipped segments, not the path of either muzzle.
+            return segmentToSegmentDistSq(
+                    beam.posX, beam.posY, beam.posZ, endX, endY, endZ,
+                    other.posX, other.posY, other.posZ,
+                    other.posX + other.dirX * other.travelled,
+                    other.posY + other.dirY * other.travelled,
+                    other.posZ + other.dirZ * other.travelled) <= sumR * sumR + 1.0e-6;
+        }
         return segmentToSegmentDistSq(
                 beam.posX, beam.posY, beam.posZ, endX, endY, endZ,
                 other.prevPosX, other.prevPosY, other.prevPosZ, other.posX, other.posY, other.posZ) <= sumR * sumR + 1.0e-6;
