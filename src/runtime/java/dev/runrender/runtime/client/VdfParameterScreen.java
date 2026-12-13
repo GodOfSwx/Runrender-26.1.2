@@ -36,7 +36,7 @@ final class VdfParameterScreen {
         this.layout = layout;
         String draft = value == null ? null : value.getValue();
         widgets.clear();
-        int x = layout.vdfInnerX(), w = layout.vdfInnerWidth();
+        int x = layout.popInnerX(), w = layout.popInnerWidth();
         button("Xong", x + w - 42, 0, 42, workbench::closeParameters);
         button("‹", x, 1, 20, () -> select(index - 1)).active = parameters.size() > 1;
         button("›", x + w - 20, 1, 20, () -> select(index + 1)).active = parameters.size() > 1;
@@ -200,11 +200,11 @@ final class VdfParameterScreen {
     }
 
     void draw(GuiGraphicsExtractor g, Font font, int mx, int my) {
-        int x = layout.vdfX(), y = layout.paramY(), w = layout.vdfWidth();
+        int x = layout.popX(), y = layout.paramY(), w = layout.popWidth();
         var spec = parameters.get(index);
         int offset = (layout.paramButtonHeight() - 8) / 2;
         VdfWorkbenchScreen.drawPanel(g, x, y, w, layout.paramHeight());
-        g.text(font, "Thông số", x + 8, layout.paramRow(0) + offset, 0xFFECF4FF);
+        g.text(font, "Tham số VFX", x + 8, layout.paramRow(0) + offset, 0xFFECF4FF);
         g.centeredText(font, font.plainSubstrByWidth(spec.name(), w - 66), x + w / 2,
                 layout.paramRow(1) + offset, 0xFFECF4FF);
         String range = "Từ " + spec.min() + " đến " + spec.max();

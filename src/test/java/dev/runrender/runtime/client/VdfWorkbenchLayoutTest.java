@@ -62,6 +62,33 @@ final class VdfWorkbenchLayoutTest {
     }
 
     @Test
+    void compactDockAndLibraryUseHalfTheSpaceOfThePreviousDesign() {
+        for (int height : new int[]{1017, 1080}) {
+            int factor = VdfWorkbenchLayout.uiScale(1920, height);
+            var l = VdfWorkbenchLayout.compute(1920 / factor, height / factor, 9);
+            assertEquals(70, factor * l.dockHeight());
+            assertEquals(240, factor * l.vdfWidth());
+            assertEquals(9, l.rows());
+        }
+        var l = VdfWorkbenchLayout.compute(640, 360);
+        assertEquals(30, l.dockHeight());
+        assertEquals(88, l.vdfWidth());
+    }
+
+    @Test
+    void perfReadoutFitsAtEveryScaleAndUsesTwoPhysicalPixelsAtFullHd() {
+        for (int guiScale = 1; guiScale <= 4; guiScale++) {
+            int width = 1920 / guiScale;
+            float scale = VdfWorkbenchLayout.perfScale(width, guiScale, 760);
+            assertEquals(2f, guiScale * scale, .001f);
+            for (int lineWidth : new int[]{200, 620, 760, 1120, 2090}) {
+                float fit = VdfWorkbenchLayout.perfScale(width, guiScale, lineWidth);
+                assertTrue(fit > 0 && fit * lineWidth <= width - 16 + .001f);
+            }
+        }
+    }
+
+    @Test
     void libraryShrinksToTheCatalogWithoutMovingOtherTools() {
         var full = VdfWorkbenchLayout.compute(960, 540, 100);
         var five = VdfWorkbenchLayout.compute(960, 540, 5);
@@ -97,13 +124,17 @@ final class VdfWorkbenchLayoutTest {
     @Test
     void narrowDrawerFitsSearchReloadAndFiveFiltersEvenWithWideFonts() {
         var l = VdfWorkbenchLayout.compute(240, 180);
-        assertTrue(l.searchWidth() >= 100);
+        assertTrue(l.searchWidth() >= 55);
+        assertTrue(l.presetBtnX() >= l.vdfInnerX() + 20);
+        assertTrue(l.presetBtnX() + 22 < l.instantBtnX());
+        assertTrue(l.instantBtnX() + l.instantBtnWidth() < l.collapseX());
+        assertTrue(l.collapseX() + 13 <= l.vdfInnerX() + l.vdfInnerWidth());
         assertTrue(l.searchX() + l.searchWidth() < l.reloadBtnX());
-        assertTrue(l.reloadBtnX() + 25 <= l.vdfInnerX() + l.vdfInnerWidth());
+        assertTrue(l.reloadBtnX() + 23 <= l.vdfInnerX() + l.vdfInnerWidth());
         int width = 0;
         for (int i = 0; i < 5; i++) {
             int chip = l.chipWidth(i, 5, 44, 220);
-            assertTrue(chip >= 20);
+            assertTrue(chip >= 14);
             width += chip;
         }
         assertEquals(l.vdfInnerWidth(), width + 8);
@@ -115,7 +146,8 @@ final class VdfWorkbenchLayoutTest {
             for (int h = 180; h <= 540; h++) {
                 var l = VdfWorkbenchLayout.compute(w, h);
                 int bottom = l.vdfY() + l.vdfHeight();
-                assertTrue(l.popX() == l.vdfX() && l.popWidth() == l.vdfWidth()
+                assertTrue(l.popX() >= 0 && l.popX() + l.popWidth() == l.vdfX() + l.vdfWidth()
+                        && l.popInnerX() + l.popInnerWidth() == l.closeXyzBtnX() + 15
                         && l.vdfX() >= 0 && l.vdfX() + l.vdfWidth() == l.dockX() + l.dockWidth()
                         && l.dockX() + l.dockWidth() <= w, l::toString);
                 assertTrue(l.popY() >= 0 && l.vdfY() >= 0 && l.paramY() >= 0
@@ -143,11 +175,15 @@ final class VdfWorkbenchLayoutTest {
                 assertEquals(l.rightX() + l.wingWidth(), width - l.leftX());
                 assertEquals(l.leftX() + l.wingWidth(), l.lastX() + l.stepWidth());
                 assertTrue(l.stepWidth() >= 14 && l.middleWidth() >= 14);
-                assertTrue(l.buttonY(0) > l.dockY() && l.buttonY(2) + l.buttonHeight() < l.dockY() + l.dockHeight());
+                assertTrue(l.buttonY(0) >= l.dockY() && l.buttonY(2) + l.buttonHeight() <= l.dockY() + l.dockHeight());
+                assertTrue(l.buttonHeight() >= 10 && l.buttonY(0) + l.buttonHeight() <= l.buttonY(1)
+                        && l.buttonY(1) + l.buttonHeight() <= l.buttonY(2));
+                assertTrue(l.row1Y() + l.phaseHeight() < l.row2Y() && l.controlHeight() >= 14);
+                assertTrue(l.row2Y() + l.controlHeight() <= l.dockY() + l.dockHeight());
                 assertTrue(l.phasesMaxWidth() >= 98 && l.phasesX() + l.phasesMaxWidth() < l.lockBtnX());
                 assertTrue(l.lockBtnX() + l.lockBtnWidth() <= end - l.readoutWidth());
                 assertTrue(l.scrubberAt(start, l.row2Y()) && l.scrubberAt(end, l.row2Y()));
-                assertFalse(l.scrubberAt(l.lockBtnX(), l.row1Y() + 17));
+                assertFalse(l.scrubberAt(l.lockBtnX(), l.row1Y() + l.phaseHeight() - 1));
                 assertFalse(l.scrubberAt(l.lastX() + l.stepWidth(), l.row2Y()));
                 assertFalse(l.scrubberAt(l.rightX(), l.row2Y()));
             }

@@ -15,6 +15,12 @@ record VdfWorkbenchLayout(
         return Math.max(1, Math.min(width / 800, height / 450));
     }
 
+    // Keep glyphs on physical pixel boundaries unless a line cannot fit even at 1x.
+    static float perfScale(int screenWidth, int guiScale, int lineWidth) {
+        float fit = (screenWidth - 16) * guiScale / (float) lineWidth;
+        return (fit < 1 ? fit : Math.min(2, (int) fit)) / guiScale;
+    }
+
     static VdfWorkbenchLayout compute(int width, int height) {
         return compute(width, height, Integer.MAX_VALUE);
     }
@@ -22,11 +28,12 @@ record VdfWorkbenchLayout(
     static VdfWorkbenchLayout compute(int width, int height, int catalogSize) {
         // Force Unicode can leave only 240 x 180 logical pixels.
         int margin = height < 220 || width < 320 ? 3 : 8;
-        int dockH = height < 220 ? 56 : height >= 450 ? 70 : 60;
+        // Three tool buttons need at least ten pixels each for the Minecraft font.
+        int dockH = height >= 450 ? 35 : 30;
         int dockY = height - margin - dockH;
         int panelBottom = dockY - (height < 220 ? 4 : 6);
         int available = panelBottom - margin;
-        int panelW = Math.clamp(width / 4, 176, 244);
+        int panelW = Math.clamp(width / 8, 88, 122);
         int panelX = width - margin - panelW;
         int rows = Math.clamp(Math.min(catalogSize, (height / 2 - 62) / ROW_HEIGHT), 3, 12);
         int panelH = Math.min(available, 62 + rows * ROW_HEIGHT);
@@ -48,17 +55,19 @@ record VdfWorkbenchLayout(
         return row < rows() && index >= 0 && index < count ? index : -1;
     }
 
-    int vdfInnerX() { return vdfX + 8; }
-    int vdfInnerWidth() { return vdfWidth - 16; }
-    int collapseX() { return vdfInnerX() + vdfInnerWidth() - 15; }
+    int vdfInnerX() { return vdfX + 4; }
+    int vdfInnerWidth() { return vdfWidth - 8; }
+    int pinX() { return vdfInnerX() + vdfInnerWidth() - 12; }
+    int collapseX() { return vdfInnerX() + vdfInnerWidth() - 13; }
     int instantBtnX() { return collapseX() - 2 - instantBtnWidth(); }
     int instantBtnY() { return vdfY + 3; }
-    int instantBtnWidth() { return 58; }
+    int instantBtnWidth() { return vdfWidth < 110 ? 18 : 32; }
+    int presetBtnX() { return instantBtnX() - 24; }
     int searchX() { return vdfInnerX(); }
     int searchY() { return vdfY + 21; }
-    int searchWidth() { return vdfInnerWidth() - 28; }
+    int searchWidth() { return vdfInnerWidth() - 25; }
     int searchHeight() { return 15; }
-    int reloadBtnX() { return searchX() + searchWidth() + 3; }
+    int reloadBtnX() { return searchX() + searchWidth() + 2; }
     int chipY() { return vdfY + 39; }
     int chipHeight() { return 14; }
     int chipWidth(int index, int count, int textWidth, int allTextWidth) {
@@ -76,15 +85,20 @@ record VdfWorkbenchLayout(
     int wingWidth() { return dockWidth < 300 ? 46 : Math.clamp(dockWidth / 10, 60, 78); }
     int leftX() { return dockX + inset(); }
     int rightX() { return dockX + dockWidth - inset() - wingWidth(); }
-    int buttonHeight() { return (dockHeight - 10) / 3; }
-    int buttonY(int row) { return dockY + (dockHeight - 3 * buttonHeight() - 4) / 2 + row * (buttonHeight() + 2); }
+    int buttonHeight() { return 10; }
+    int buttonY(int row) {
+        int gap = dockHeight > 30 ? 1 : 0;
+        return dockY + gap + row * (buttonHeight() + gap);
+    }
     int stepWidth() { return (wingWidth() - 4) / 3; }
     int middleX() { return leftX() + stepWidth() + 2; }
     int middleWidth() { return wingWidth() - 2 * stepWidth() - 4; }
     int lastX() { return leftX() + wingWidth() - stepWidth(); }
-    int row1Y() { return dockY + (dockHeight - 42) / 2; }
-    int row2Y() { return row1Y() + 22; }
-    int controlHeight() { return 20; }
+    int row1Y() { return dockY + 2; }
+    int phaseHeight() { return dockHeight >= 35 ? 15 : 13; }
+    int phaseTextY() { return row1Y() + (phaseHeight() - 8) / 2; }
+    int row2Y() { return row1Y() + phaseHeight() + 1; }
+    int controlHeight() { return dockY + dockHeight - row2Y(); }
     int scrubberX() { return leftX() + wingWidth() + (dockWidth < 320 ? 5 : 10); }
     int scrubberTrackWidth() { return screenWidth - 2 * scrubberX(); }
     boolean scrubberAt(double mx, double my) {
@@ -110,11 +124,14 @@ record VdfWorkbenchLayout(
         return new PhaseRow(first, end, (phasesMaxWidth() + 2) / slots - 2, next);
     }
 
-    int popX() { return vdfX; }
-    int popWidth() { return vdfWidth; }
-    int popInnerX() { return vdfInnerX(); }
-    int popInnerWidth() { return vdfInnerWidth(); }
-    int resetXyzBtnX() { return collapseX() - 46; }
+    // Keep the editors wide enough for numeric fields and sliders. Only one
+    // panel is visible at a time, with its right edge aligned to the dock.
+    int popWidth() { return 176; }
+    int popX() { return vdfX + vdfWidth - popWidth(); }
+    int popInnerX() { return popX() + 8; }
+    int popInnerWidth() { return popWidth() - 16; }
+    int closeXyzBtnX() { return popInnerX() + popInnerWidth() - 15; }
+    int resetXyzBtnX() { return closeXyzBtnX() - 46; }
     int markerBtnX() { return resetXyzBtnX() - 30; }
     int resetXyzBtnY() { return popY + 3; }
     int popButtonHeight() { return popHeight < 130 ? 14 : 16; }
