@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "runrender:zz_visual_recast_gt",
+  "cooldown_ticks": 40,
+  "energy_cost": 10,
+  "recast": { "energy_cost": 7, "min_delay_ticks": 0, "window_ticks": 40, "end_on_recast": true,
+    "recast_vfx_asset": "aimcheck:generic" },
+  "stage": {
+    "motion": { "mode": "STATIONARY", "cast_range": 0, "ground": { "anchor_to_surface": false } },
+    "detector": { "shape": "POINT_SPHERE", "radius": 2, "radial_falloff": false },
+    "cadence": { "mode": "PERIODIC", "duration_ticks": 40, "interval_ticks": 5 },
+    "effects": { "recast_vfx_asset": "aimcheck:beam" }
+  },
+  "on_hit_statuses": [{ "id": "visualgt", "kind": "MARK", "duration_ticks": 20 }],
+  "vfx": { "asset": "runrender:void_orb_drop" }
+}

@@ -700,20 +700,7 @@ final class StageDetectorRunner {
         }
     }
 
-    static void resolveEndOrRecastBurst(
-            EngineServerState st, StageInstance inst, Entity caster,
-            double damage, double forceStrength, String vfxOverride, SoundEvent fallbackSound, Logger logger
-    ) {
-        resolveEndOrRecastBurst(st, inst, caster, ExprValue.constant(damage), forceStrength, vfxOverride, fallbackSound, logger);
-    }
-
-    static void resolveEndOrRecastBurst(
-            EngineServerState st, StageInstance inst, Entity caster,
-            ExprValue damageExpr, double forceStrength, String vfxOverride, SoundEvent fallbackSound, Logger logger
-    ) {
-        SkillStageSpec stage = inst.stage();
-        StageEffectSpec fx = stage.effects();
-        long now = inst.level.getGameTime();
+    static Vec3 playBurstVisual(EngineServerState st, StageInstance inst, String vfxOverride, Logger logger) {
         Vec3 center = inst.wallFrame != null
                 ? new Vec3(inst.wallFrame.centerX(), inst.wallFrame.baseY() + inst.wallFrame.wallHeight() * 0.4, inst.wallFrame.centerZ())
                 : new Vec3(inst.posX, inst.posY + 0.5, inst.posZ);
@@ -729,6 +716,24 @@ final class StageDetectorRunner {
             VfxServerRuntime.start(vfxId, VfxAnchor.world(inst.level, center.x, center.y, center.z, yaw, 0.0f),
                     null, false, params, 1.0);
         }
+        return center;
+    }
+
+    static void resolveEndOrRecastBurst(
+            EngineServerState st, StageInstance inst, Entity caster,
+            double damage, double forceStrength, String vfxOverride, SoundEvent fallbackSound, Logger logger
+    ) {
+        resolveEndOrRecastBurst(st, inst, caster, ExprValue.constant(damage), forceStrength, vfxOverride, fallbackSound, logger);
+    }
+
+    static void resolveEndOrRecastBurst(
+            EngineServerState st, StageInstance inst, Entity caster,
+            ExprValue damageExpr, double forceStrength, String vfxOverride, SoundEvent fallbackSound, Logger logger
+    ) {
+        SkillStageSpec stage = inst.stage();
+        StageEffectSpec fx = stage.effects();
+        long now = inst.level.getGameTime();
+        Vec3 center = playBurstVisual(st, inst, vfxOverride, logger);
 
         if (inst.tetheredTargetUuid != null && caster != null) {
             if (inst.level.getEntity(inst.tetheredTargetUuid) instanceof LivingEntity target && target.isAlive() && !target.isRemoved()) {
