@@ -37,6 +37,12 @@ public final class TerminalInteractionGameTest {
                 () -> (Consumer<GameTestHelper>) test -> failedTransition(test, true));
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_transition_tether"),
                 () -> (Consumer<GameTestHelper>) test -> failedTransition(test, false));
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_fixed_single"),
+                () -> (Consumer<GameTestHelper>) test -> fixedCapacity(test, "SINGLE", 1));
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_fixed_fan"),
+                () -> (Consumer<GameTestHelper>) test -> fixedCapacity(test, "FAN", 2));
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_fixed_staggered_salvo"),
+                () -> (Consumer<GameTestHelper>) test -> fixedCapacity(test, "STAGGERED_SALVO", 2));
     }
 
     private static FakePlayer caster(GameTestHelper test) {
@@ -257,6 +263,74 @@ public final class TerminalInteractionGameTest {
         test.succeed();
     }
 
+    private static SkillSpec transitionSpec(String destination) {
+        return SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:transition","recast":{"min_delay_ticks":0,"window_ticks":60},
+                 "stages":[{"id":"live","motion":{"mode":"STATIONARY","cast_range":0},
+                  "cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":5},
+                  "transitions":{"on_recast":"next"},
+                  "interactions":[{"relation":"SELF","target_tags":["field"],
+                                   "action":"TRIGGER_TRANSITION","next_stage":"next"}]},
+                  {"id":"next","cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":5},%s}],
+                 "vfx":{"asset":"runrender:void_orb_drop"}}
+                """.formatted(destination));
+    }
+
+    private static void fixedCapacity(GameTestHelper test, String mode, int count) {
+        var player = caster(test);
+        long now = test.getLevel().getGameTime();
+        for (int headroom : new int[]{4, 0, -1}) {
+            boolean fits = headroom >= 0;
+            for (boolean direct : new boolean[]{true, false}) {
+                // Direct: a different skill occupies one server slot with the same motion.
+                // Deferred: a newer cast of this skill occupies one caster slot.
+                int limit = count + 1 + headroom;
+                var spec = transitionSpec("""
+                        "motion":{"mode":"STATIONARY"},"max_active_per_%s":%d,
+                        "spawn_pattern":{"mode":"%s","count":%d,"stagger_interval_ticks":2}
+                        """.formatted(direct ? "server" : "caster", limit, mode, count));
+                var st = new EngineServerState();
+                try {
+                    test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now)
+                            && StageRunner.launch(st, player, field(80, false), 1, -1, now), "Stage and field launched");
+                    var old = st.activeStages.getFirst();
+                    boolean switched;
+                    long newerId = 0;
+                    if (direct) {
+                        switched = StageRunner.executeRecast(st, player, spec, old.activeId, spec.recast(), now);
+                    } else {
+                        test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now,
+                                player.getEyePosition().add(8, 0, 0), new Vec3(0, 0, 1), null, null),
+                                "New cast outside the interaction");
+                        newerId = st.activeStages.getLast().activeId;
+                        StageRunner.stepAll(test.getLevel().getServer(), st, now + 1);
+                        switched = st.activeStages.contains(old);
+                    }
+                    int others = direct ? 1 : 2;
+                    int pending = fits && mode.equals("STAGGERED_SALVO") ? count - 1 : 0;
+                    test.assertTrue(switched == fits && st.activeStages.contains(old) == fits && old.stageIndex == 1
+                            && st.activeStages.size() == others + (fits ? count : 0) - pending
+                            && st.pendingSalvos.size() == pending,
+                            mode + " direct=" + direct + " limit=" + limit + " switched=" + switched
+                                    + " active=" + st.activeStages.size() + " pending=" + st.pendingSalvos.size());
+                    if (!fits) {
+                        test.assertTrue(!VfxServerRuntime.stop(old.vfxInstanceId) && st.stageInteractions.isEmpty(),
+                                "Denied before starting a partial pattern; old VFX and pairs retired");
+                        test.assertValueEqual(newerId, st.recasts.peek(player.getUUID(), spec.id(), now + 1).activeId(),
+                                "Only the newer cast may retain a recast");
+                    } else if (pending > 0) {
+                        StageRunner.stepAll(test.getLevel().getServer(), st, now + 3);
+                        test.assertTrue(st.pendingSalvos.isEmpty() && st.activeStages.size() == others + count,
+                                "Exact-fit salvo releases its delayed slot");
+                    }
+                } finally {
+                    for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+                }
+            }
+        }
+        test.succeed();
+    }
+
     private static void failedTransition(GameTestHelper test, boolean capacity) {
         var player = caster(test);
         long now = test.getLevel().getGameTime();
@@ -267,16 +341,7 @@ public final class TerminalInteractionGameTest {
                 "motion":{"mode":"LINKED_TETHER","cast_range":1,"hit_radius":0.1,"break_range":2},
                 "detector":{"shape":"LINKED_TARGET","radius":1}
                 """;
-        var spec = SkillJsonReader.parseSkill("""
-                {"schema_version":2,"id":"test:transition","recast":{"min_delay_ticks":0,"window_ticks":60},
-                 "stages":[{"id":"live","motion":{"mode":"STATIONARY","cast_range":0},
-                  "cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":5},
-                  "transitions":{"on_recast":"next"},
-                  "interactions":[{"relation":"SELF","target_tags":["field"],
-                                   "action":"TRIGGER_TRANSITION","next_stage":"next"}]},
-                  {"id":"next","cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":5},%s}],
-                 "vfx":{"asset":"runrender:void_orb_drop"}}
-                """.formatted(destination));
+        var spec = transitionSpec(destination);
         // A full-charge two-slot fan exceeds its caster limit; the short tether aims into empty space.
         for (boolean direct : new boolean[]{true, false}) {
             for (boolean newerCast : new boolean[]{true, false}) {

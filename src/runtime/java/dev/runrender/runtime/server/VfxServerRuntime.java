@@ -247,8 +247,11 @@ public final class VfxServerRuntime {
             entry.anchorPose = VfxPayloads.Control.worldPosition(id, entry.level.getGameTime(), origin);
             entry.chunkPos = ChunkPos.containing(BlockPos.containing(origin));
             if (oldEntity != null) {
-                PacketDistributor.sendToPlayersTrackingEntityAndSelf(oldEntity, entry.anchorPose);
+                // NeoForge returns seenBy only. Initial entity broadcasts include the player itself.
+                var previous = entry.level.getChunkSource().chunkMap.getPlayersWatching(oldEntity);
+                transferWorldWatchers(entry, previous, oldEntity instanceof ServerPlayer self ? self : null);
             } else {
+                // An already removed entity no longer has a reliable watcher list.
                 PacketDistributor.sendToPlayersTrackingChunk(entry.level, entry.chunkPos, entry.anchorPose);
             }
             return;
@@ -270,17 +273,24 @@ public final class VfxServerRuntime {
         var map = entry.level.getChunkSource().chunkMap;
         var old = map.getPlayers(entry.chunkPos, false);
         entry.chunkPos = destination;
-        var next = map.getPlayers(entry.chunkPos, false);
+        transferWorldWatchers(entry, old, null);
+    }
+
+    private static void transferWorldWatchers(ActiveEntry entry, List<ServerPlayer> old, ServerPlayer self) {
+        var next = entry.level.getChunkSource().chunkMap.getPlayers(entry.chunkPos, false);
         VfxPayloads.Start start = null;
         for (ServerPlayer player : next) {
-            if (old.contains(player)) PacketDistributor.sendToPlayer(player, entry.anchorPose);
+            if (player == self || old.contains(player)) PacketDistributor.sendToPlayer(player, entry.anchorPose);
             else {
                 if (start == null) start = entry.toStartPayload();
                 PacketDistributor.sendToPlayer(player, start);
             }
         }
         for (ServerPlayer player : old) {
-            if (!next.contains(player)) PacketDistributor.sendToPlayer(player, VfxPayloads.Control.stop(id));
+            if (!next.contains(player)) PacketDistributor.sendToPlayer(player, VfxPayloads.Control.stop(entry.id));
+        }
+        if (self != null && !old.contains(self) && !next.contains(self)) {
+            PacketDistributor.sendToPlayer(self, VfxPayloads.Control.stop(entry.id));
         }
     }
 

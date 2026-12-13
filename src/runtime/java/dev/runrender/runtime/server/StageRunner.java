@@ -566,19 +566,28 @@ final class StageRunner {
         Vec3 baseDir = new Vec3(inst.dirX, inst.dirY, inst.dirZ);
         List<SpawnPatternCalculator.SpawnSlot> patternSlots = List.of();
         var pattern = nextStage.spawnPattern();
-        if (!pattern.countExpr().isConstant()) {
+        boolean dynamic = !pattern.countExpr().isConstant();
+        if (dynamic) {
             LivingEntity trigger = nextContext.triggerTargetId() != null
                     && inst.level.getEntity(nextContext.triggerTargetId()) instanceof LivingEntity le ? le : null;
             pattern = SpawnCountResolver.resolve(st, inst.level, caster, inst.casterUuid, inst.spec, nextStage,
                     nextContext, new Vec3(inst.posX, inst.posY, inst.posZ), trigger, inst.comboStepIndex, now);
-            int additional = pattern.effectiveCount() - (st.activeStages.contains(inst) ? 1 : 0);
+        }
+        // Admit the whole destination before reusing the first slot or queuing siblings.
+        // Fixed patterns can skip both scans when even counting every active stage and
+        // charging the reused slot twice fits. Dynamic counts also reserve pending salvos.
+        int count = pattern.effectiveCount();
+        long upperBound = (long) st.activeStages.size() + count;
+        if (dynamic || upperBound > nextStage.maxActivePerServer()
+                || (nextStage.maxActivePerCaster() > 0 && upperBound > nextStage.maxActivePerCaster())) {
+            int additional = count - (st.activeStages.contains(inst) ? 1 : 0);
             if (!hasStageCapacity(st, inst.casterUuid, inst.spec, nextStage, additional)) {
                 if (st.tracing(inst)) st.trace.event(now, "denied transition capacity: requested=" + additional);
                 abortAfterPairCleanup(st, inst);
                 return false;
             }
         }
-        if (pattern.effectiveCount() > 1) {
+        if (count > 1) {
             patternSlots = SpawnPatternCalculator.generate(
                     pattern, baseDir.x, baseDir.y, baseDir.z, now ^ inst.activeId);
             SpawnPatternCalculator.SpawnSlot first = patternSlots.get(0);
