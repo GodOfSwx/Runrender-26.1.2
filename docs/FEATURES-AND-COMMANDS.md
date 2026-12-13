@@ -11,6 +11,15 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
 - **Mô phỏng 120 Hz + nội suy mượt:** `VfxPlayback` chia mỗi tick `0.05s` thành 6 substep (`MIN_VFX_FPS = 120`), nội suy liên tục theo `partialTick`, xoay 3D bằng quaternion SLERP (`FrameInterpolator.slerpBasis`).
 - **Quỹ đạo Bézier:** `"parameterization": "ARC_LENGTH"` cho hiệu ứng đi quãng đường gần đều theo thời gian mà không đổi hình đường hay thời lượng. Chỉ áp dụng cho các đoạn Bézier nối liền (tối đa 64 đoạn); bỏ trường này giữ cách chạy cũ (`PARAMETRIC`). Đoạn đứng yên không lấy thời lượng; bảng lấy mẫu ưu tiên đoạn có sai số lớn. Không đổi quỹ đạo va chạm của skill phía server.
 - **Hướng mesh khi đi theo Bézier:** `"orientationMode": "TRANSPORT"` giữ hướng xoay quanh tiếp tuyến khi đường lượn qua phương đứng. Bộ lấy mẫu tự tăng độ chi tiết ở đoạn đổi hướng nhanh. Có thể bật cùng `ARC_LENGTH` hoặc dùng nhịp cũ. Cần các đoạn nối liền, tối đa 64 đoạn. Không ảnh hưởng hướng va chạm hoặc animation nhân vật; hướng đi vẫn có thể đổi gấp ở góc gãy hoặc điểm quay đầu thật. Với đường khép kín 3D, hai đầu không nhất thiết cùng góc xoay.
+- **Đường cong vô hướng:** Dùng `"MONOTONE_CUBIC"` để làm mượt chuyển động khi đến đỉnh hoặc đổi chiều, không vượt quá khoảng giá trị của hai mốc kề nhau. Ví dụ, hạt đạt kích thước tối đa ở 40% tuổi thọ rồi thu nhỏ:
+
+  ```json
+  {"sizeOverLife":{"interpolation":"MONOTONE_CUBIC","keys":[[0,0],[0.4,1],[1,0]]}}
+  ```
+
+  Mỗi cặp là `[thời điểm, giá trị]`. Cần ít nhất hai mốc, thời điểm tăng **nghiêm ngặt** trong `[0,1]` (loader và PackLint kiểm tra thứ tự). Ngoài hai mốc đầu và cuối, giá trị được giữ ở đầu tương ứng. Hai mốc cho đường thẳng; nếu độ dốc quá lớn để biểu diễn, riêng đoạn đó dùng đường thẳng. Số đơn vẫn là hằng số; mảng cũ vẫn nội suy tuyến tính và cho phép lặp thời điểm để tạo bước nhảy.
+
+  Áp dụng cho `sizeOverLife`, `alphaOverLife` của hạt, `widthOverLife` của ribbon và trail, `densityOverLife`, `scaleOverLife` của volume, `dissolveOverLife` của mesh (mọi giá trị phải nằm trong `[0,1]`) và trong biểu thức như `{"curve":{"interpolation":"MONOTONE_CUBIC","keys":[[0,0],[0.4,1],[1,0]]},"clock":"LIFE"}`. Không áp dụng cho `colorOverLife`.
 - **Các loại hình học 3D:**
   - `MESH`: Nạp Wavefront `.obj` tĩnh trên GPU VBO (`GpuMeshCache`, Blinn-Phong + Fresnel rim + `uvScroll` + dissolve theo chiều cao `dissolveOverLife` / `dissolveEdgeWidth` / `dissolveEdgeColor` / `dissolveScale` + fallback vanilla neo chân cố định) hoặc primitive tích hợp (`CUBE`, `PYRAMID`, `SPHERE`, `CONE`, `CYLINDER`, `TORUS`, `ARC_BLADE`, `RING_SHELL`).
     Thêm `"followPathBetweenTicks": true` trong `mesh` để lấy lại vị trí/hướng trực tiếp trên Bézier giữa hai mẫu mô phỏng, tránh cắt góc và xoay sớm. Chỉ áp dụng cho mesh dùng Bézier không bật bám đất; pack cũ giữ nội suy mặc định.

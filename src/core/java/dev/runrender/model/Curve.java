@@ -2,7 +2,7 @@ package dev.runrender.model;
 
 import java.util.Arrays;
 
-/** Immutable piecewise-linear keyframes over normalized [0, 1] lifetime/progress with a baked LUT fast path. */
+/** Immutable scalar keyframes. Linear by default (baked LUT), optionally shape-preserving cubic. */
 public final class Curve {
     public static final Curve ONE = constant(1.0);
     public static final Curve ZERO = constant(0.0);
@@ -54,10 +54,23 @@ public final class Curve {
     private final double[] values;
     private final double[] lut;
     private final long exactMask;
+    private final double[] cubicSlopes;
 
     public Curve(double[] times, double[] values) {
+        this(times, values, false);
+    }
+
+    /** Strictly increasing times; each segment stays between its two authored values. */
+    public static Curve monotoneCubic(double[] times, double[] values) {
+        return new Curve(times, values, true);
+    }
+
+    private Curve(double[] times, double[] values, boolean cubic) {
         if (times == null || values == null || times.length == 0 || times.length != values.length) {
             throw new VdfException("MODEL_CURVE", "curve", "Curve requires matching non-empty times and values");
+        }
+        if (cubic && times.length < 2) {
+            throw new VdfException("MODEL_CURVE", "curve", "MONOTONE_CUBIC requires at least two keys");
         }
         double prev = -1.0;
         for (int i = 0; i < times.length; i++) {
@@ -68,12 +81,16 @@ public final class Curve {
             if (t < prev) {
                 throw new VdfException("MODEL_CURVE", "curve", "Curve keyframe times must be non-decreasing");
             }
+            if (cubic && t == prev) {
+                throw new VdfException("MODEL_CURVE", "curve", "MONOTONE_CUBIC times must be strictly increasing");
+            }
             prev = t;
         }
         this.times = Arrays.copyOf(times, times.length);
         this.values = Arrays.copyOf(values, values.length);
-        this.exactMask = exactIntervals(this.times);
-        if (this.times.length == 1) {
+        this.cubicSlopes = cubic ? bakeCubicSlopes(this.times, this.values) : null;
+        this.exactMask = cubic ? 0 : exactIntervals(this.times);
+        if (cubic || this.times.length == 1) {
             this.lut = null;
         } else {
             this.lut = new double[LUT_SEGMENTS + 1];
@@ -81,6 +98,30 @@ public final class Curve {
                 this.lut[i] = sampleExact(i / (double) LUT_SEGMENTS);
             }
         }
+    }
+
+    // Left/right derivatives per segment, normalized by its secant. Endpoint derivatives
+    // match the end secants; a flat segment or a change of direction leaves a zero tangent.
+    private static double[] bakeCubicSlopes(double[] times, double[] values) {
+        double[] slopes = new double[2 * (times.length - 1)];
+        slopes[0] = slopes[slopes.length - 1] = 1;
+        double left = 0;
+        for (int i = 0; i < times.length - 1; i++) {
+            double h = times[i + 1] - times[i];
+            double right = (values[i + 1] - values[i]) / h;
+            if (!Double.isFinite(right)) {
+                // Extreme finite keys can overflow a secant. Only this segment becomes linear.
+                slopes[2 * i] = slopes[2 * i + 1] = 1;
+            } else if (i > 0 && Double.isFinite(left) && ((left > 0 && right > 0) || (left < 0 && right < 0))) {
+                // Weighted harmonic mean, divided by each secant before evaluation to
+                // avoid products of huge or tiny slopes. Ratios in [0,3] preserve shape.
+                double w = (1 + h / (times[i + 1] - times[i - 1])) / 3;
+                slopes[2 * i - 1] = Math.min(3, 1 / (w + (1 - w) * (left / right)));
+                slopes[2 * i] = Math.min(3, 1 / (1 - w + w * (right / left)));
+            }
+            left = right;
+        }
+        return slopes;
     }
 
     public static Curve constant(double v) {
@@ -106,6 +147,7 @@ public final class Curve {
     }
 
     public double sample(double t) {
+        if (cubicSlopes != null) return sampleExact(t);
         if (lut == null || Double.isNaN(t)) return values[0];
         if (t <= 0.0) return lut[0];
         if (t >= 1.0) return lut[LUT_SEGMENTS];
@@ -121,8 +163,22 @@ public final class Curve {
         int last = times.length - 1;
         if (t >= times[last]) return values[last];
         int hi = upperKey(times, t);
-        double f = (t - times[hi - 1]) / (times[hi] - times[hi - 1]);
-        return mix(values[hi - 1], values[hi], f);
+        double span = times[hi] - times[hi - 1];
+        double left = t - times[hi - 1];
+        double a = values[hi - 1], b = values[hi];
+        if (cubicSlopes == null) return mix(a, b, left / span);
+        if (t == times[hi]) return b;
+        // Evaluate from the nearer endpoint to avoid cancellation at narrow peaks.
+        double right = times[hi] - t;
+        double m0 = cubicSlopes[2 * hi - 2], m1 = cubicSlopes[2 * hi - 1];
+        double value = left <= right
+                ? mix(a, b, hermite(left / span, m0, m1))
+                : mix(b, a, hermite(right / span, m1, m0));
+        return Math.clamp(value, Math.min(a, b), Math.max(a, b));
+    }
+
+    private static double hermite(double f, double m0, double m1) {
+        return f * (m0 + f * (3 - 2 * m0 - m1 + f * (m0 + m1 - 2)));
     }
 
     /** Four-channel piecewise-linear RGBA color curve over [0, 1] with a baked LUT fast path. */
