@@ -180,6 +180,10 @@ public final class ParticleSimulator {
     private void advanceAlive(double dt, SpaceTransform space) {
         if (dt <= 0.0) return;
         simulationTime += dt;
+        // Cache only within this advance: input boundaries and seeks can change dt, and
+        // still-live particles can retain different emitter specs after a phase handoff.
+        double lastDrag = -1.0, dragDamp = 0.0;
+        double vortexDamp = -1.0, trailVortexDamp = -1.0;
         for (int a = activeCount - 1; a >= 0; a--) {
             int i = activeSlots[a];
             if (trCount[i] > 0) {
@@ -218,11 +222,15 @@ public final class ParticleSimulator {
                 vy[i] += Math.cos(px[i] * 1.9 + pz[i] * 1.7 + phase) * 0.55 * turb * dt;
                 vz[i] += Math.sin(px[i] * 2.3 - phase) * turb * dt;
             }
-            if (spec.drag() > 0.0) {
-                double damp = Math.exp(-spec.drag() * dt);
-                vx[i] *= damp;
-                vy[i] *= damp;
-                vz[i] *= damp;
+            double drag = spec.drag();
+            if (drag > 0.0) {
+                if (drag != lastDrag) {
+                    dragDamp = Math.exp(-drag * dt);
+                    lastDrag = drag;
+                }
+                vx[i] *= dragDamp;
+                vy[i] *= dragDamp;
+                vz[i] *= dragDamp;
             }
             EmitterSpec.ParticleMesh mesh = spec.mesh();
             boolean velocityOriented = mesh != null
@@ -240,7 +248,15 @@ public final class ParticleSimulator {
             EmitterSpec.Vortex vortex = spec.vortex();
             if (vortex.isActive()) {
                 double prevX = px[i], prevY = py[i], prevZ = pz[i];
-                stepVortex(i, spec, vortex, dt);
+                EmitterSpec.ParticleTrail trail = spec.trail();
+                if (trail == null) {
+                    if (vortexDamp < 0.0) vortexDamp = Math.exp(-3.0 * dt);
+                    stepVortex(i, vortex, null, 1, dt, vortexDamp);
+                } else {
+                    double subDt = dt / 3;
+                    if (trailVortexDamp < 0.0) trailVortexDamp = Math.exp(-3.0 * subDt);
+                    stepVortex(i, vortex, trail, 3, subDt, trailVortexDamp);
+                }
                 if (velocityOriented) {
                     double dx = px[i] - prevX, dy = py[i] - prevY, dz = pz[i] - prevZ;
                     if (dx * dx + dy * dy + dz * dz > 1e-12) {
@@ -840,10 +856,9 @@ public final class ParticleSimulator {
         }
     }
 
-    private void stepVortex(int i, EmitterSpec.Spec spec, EmitterSpec.Vortex vortex, double dt) {
+    private void stepVortex(int i, EmitterSpec.Vortex vortex, EmitterSpec.ParticleTrail trail,
+                            int substeps, double subDt, double rDamp) {
         double ax = vorAx[i], ay = vorAy[i], az = vorAz[i];
-        int substeps = spec.trail() != null ? 3 : 1;
-        double subDt = dt / substeps;
 
         for (int step = 0; step < substeps; step++) {
             double dx = px[i] - vorOx[i], dy = py[i] - vorOy[i], dz = pz[i] - vorOz[i];
@@ -882,7 +897,6 @@ public final class ParticleSimulator {
             double hNext = h + vAx * subDt;
 
             // Keep tangent velocity updated coherently so any leftover ballistic motion matches the orbit.
-            double rDamp = Math.exp(-3.0 * subDt);
             vx[i] = (vx[i] * rDamp) + (tx * tanSpeed + ax * targetLift) * (1.0 - rDamp);
             vy[i] = (vy[i] * rDamp) + (ty * tanSpeed + ay * targetLift) * (1.0 - rDamp);
             vz[i] = (vz[i] * rDamp) + (tz * tanSpeed + az * targetLift) * (1.0 - rDamp);
@@ -891,9 +905,9 @@ public final class ParticleSimulator {
             py[i] = vorOy[i] + ay * hNext + rotY;
             pz[i] = vorOz[i] + az * hNext + rotZ;
 
-            if (spec.trail() != null) {
+            if (trail != null) {
                 double at = simulationTime - (substeps - 1 - step) * subDt;
-                maybePushTrailSample(i, spec.trail(), px[i], py[i], pz[i], at);
+                maybePushTrailSample(i, trail, px[i], py[i], pz[i], at);
             }
         }
     }
