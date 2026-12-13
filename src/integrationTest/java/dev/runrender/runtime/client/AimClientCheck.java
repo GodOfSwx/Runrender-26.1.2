@@ -53,6 +53,16 @@ public final class AimClientCheck {
         } catch (Exception ex) { throw new ExceptionInInitializerError(ex); }
     }
 
+    // This dedicated test runs two real windows. Mouse focus changes must not steer the caster
+    // out of the test cone. Apply the scripted view before LocalPlayer sends its rotation.
+    @SubscribeEvent
+    public static void aim(ClientTickEvent.Pre event) {
+        var mc = Minecraft.getInstance();
+        if (mc.player == null || followingEyes || !mc.getUser().getName().equals("AimCaster")) return;
+        mc.player.setYRot(pullPreview && Files.exists(SHARED.resolve("check-free")) ? -90.0F : 0.0F);
+        mc.player.setXRot(0.0F);
+    }
+
     @SubscribeEvent
     public static void tick(ClientTickEvent.Post event) throws Exception {
         var mc = Minecraft.getInstance();
@@ -101,6 +111,9 @@ public final class AimClientCheck {
             if (spec != null && spec.skillId().equals("aimcheck:beam")) {
                 if (!perfPreview) throw new IllegalStateException("Missing standalone preview measurement");
                 if (SHOWN.size() != 4) throw new IllegalStateException("Missing preview kinds " + SHOWN);
+                if (!spec.allowLockOn()) throw new IllegalStateException("Beam fixture must support target lock");
+                LogUtils.getLogger().info("AIM_LOCK_REQUEST yaw={} pitch={} position={}",
+                        mc.player.getYRot(), mc.player.getXRot(), mc.player.position());
                 TargetLockController.toggle(mc);
                 lockRequested = true;
             }
@@ -142,7 +155,8 @@ public final class AimClientCheck {
                 pullPreview = true;
             }
         }
-        if (followingEyes || !Files.exists(SHARED.resolve("check-free")) || mc.player.getYRot() > -30) return;
+        if (followingEyes || !Files.exists(SHARED.resolve("check-free"))
+                || EngineClientState.lockedEntityId() >= 0 || Math.abs(mc.player.getYRot() + 90) > 0.01F) return;
         for (Object item : ((Map<?, ?>) SYNCED.get(null)).values()) {
             if (!(item instanceof VfxPlayback beam) || !beam.asset().toString().equals("aimcheck:beam")) continue;
             var muzzle = mc.player.getEyePosition().add(mc.player.getLookAngle().scale(1.45));

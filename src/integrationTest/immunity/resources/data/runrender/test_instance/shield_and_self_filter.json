@@ -4,5 +4,5 @@
   "function": "runrender:shield_and_self_filter",
   "max_ticks": 80,
   "required": true,
-  "structure": "minecraft:empty"
+  "structure": "runrender:arena"
 }

@@ -11,7 +11,7 @@
       "hit_radius": 0.25,
       "launch_forward_offset": 1.45
     },
-    "detector": { "shape": "RAY_CAPSULE" },
+    "detector": { "shape": "RAY_CAPSULE", "selector": { "priority": "LOCKED_TARGET" } },
     "cadence": { "mode": "PERIODIC", "duration_ticks": 260, "interval_ticks": 260 },
     "effects": {
       "damage": 0.0,

@@ -4,5 +4,5 @@
   "function": "runrender:single_cast_trace",
   "max_ticks": 120,
   "required": true,
-  "structure": "minecraft:empty"
+  "structure": "runrender:arena"
 }

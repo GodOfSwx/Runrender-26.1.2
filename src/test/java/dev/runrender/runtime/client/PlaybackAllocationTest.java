@@ -66,6 +66,38 @@ final class PlaybackAllocationTest {
     }
 
     @Test
+    void irisUsesEntityLayoutEvenWhenSubmissionAndDrawingStraddleAShaderToggle() {
+        var camera = new CameraRenderState();
+        var geometry = new VfxGeometry(1);
+        geometry.begin(camera);
+        var texture = Identifier.parse("runrender:textures/vfx/tiles_2x2.png");
+        var batches = List.of(geometry.batch(null), geometry.batch(null, true), geometry.meshBatch(null, false),
+                geometry.meshBatch(texture, true), geometry.meshBatch(texture, false), geometry.capsuleBatch(true));
+        for (var batch : batches) geometry.billboard(batch, 0, 0, 5, 1, 1, 0, -1);
+        visible.add(geometry);
+        var sink = new VertexCounter();
+        var draws = new java.util.ArrayList<net.minecraft.client.renderer.SubmitNodeCollector.CustomGeometryRenderer>();
+        var collector = new SubmitNodeStorage() {
+            @Override public void submitCustomGeometry(PoseStack pose, RenderType type, CustomGeometryRenderer renderer) {
+                assertSame(net.minecraft.client.renderer.RenderPipelines.ENTITY_TRANSLUCENT_EMISSIVE, type.pipeline());
+                draws.add(renderer);
+            }
+        };
+        var pose = new PoseStack();
+        try {
+            ShaderPackCompat.setTestDetectorOverride(() -> true);
+            visible.submit(new SubmitCustomGeometryEvent(null, collector, pose, List.of()));
+        } finally {
+            ShaderPackCompat.resetForTest();
+        }
+        assertEquals(batches.size(), draws.size());
+        for (var draw : draws) draw.render(pose.last(), sink);
+        assertEquals(4 * batches.size(), sink.vertices);
+        assertEquals(sink.vertices, sink.uvs);
+        assertEquals(sink.vertices, sink.normals);
+    }
+
+    @Test
     void playbackAndSubmittedGeometryAllocateZeroBytesAfterWarmup() {
         var meter = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
         assumeTrue(meter != null && meter.isThreadAllocatedMemorySupported());
@@ -113,7 +145,7 @@ final class PlaybackAllocationTest {
     }
 
     private static final class VertexCounter implements VertexConsumer {
-        int vertices;
+        int vertices, uvs, normals;
         double positionSum;
         @Override public VertexConsumer addVertex(float x, float y, float z) {
             vertices++;
@@ -122,10 +154,10 @@ final class PlaybackAllocationTest {
         }
         @Override public VertexConsumer setColor(int r, int g, int b, int a) { return this; }
         @Override public VertexConsumer setColor(int color) { return this; }
-        @Override public VertexConsumer setUv(float u, float v) { return this; }
+        @Override public VertexConsumer setUv(float u, float v) { uvs++; return this; }
         @Override public VertexConsumer setUv1(int u, int v) { return this; }
         @Override public VertexConsumer setUv2(int u, int v) { return this; }
-        @Override public VertexConsumer setNormal(float x, float y, float z) { return this; }
+        @Override public VertexConsumer setNormal(float x, float y, float z) { normals++; return this; }
         @Override public VertexConsumer setLineWidth(float width) { return this; }
     }
 }

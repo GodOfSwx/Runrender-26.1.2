@@ -47,6 +47,7 @@ public final class VfxPlayback {
     private final WorkbenchAnchor editingAnchor;
     private final RenderSnapshot interp;
     private int radialEstimate = -1;
+    private double cullExtent = -1;
     private final RenderSnapshot[] subSnapshots = new RenderSnapshot[SUBSTEPS_PER_TICK + 1];
     // Lazy-initialized only when CPU volumetric slicing fallback actually runs (saves ~224 KiB per non-CPU-volume VFX).
     private VolumeSlicer volumeSlicer;
@@ -585,6 +586,7 @@ public final class VfxPlayback {
 
     private void captureInitialSubSnapshots() {
         radialEstimate = -1;
+        cullExtent = -1;
         var curr = session.currentSnapshot();
         for (RenderSnapshot snap : subSnapshots) {
             snap.copyFrom(curr);
@@ -598,6 +600,7 @@ public final class VfxPlayback {
     private void stepOneGameTickWithSubsteps(double tickDuration, boolean syncSubstepPose, boolean captureFrame) {
         if (tickDuration <= 0.0) return;
         radialEstimate = -1;
+        cullExtent = -1;
         if (captureFrame) {
             // The preceding endpoint is already the exact start sample. Its old start
             // buffer is free for this tick's final write, even after hidden replay ticks.
@@ -654,6 +657,81 @@ public final class VfxPlayback {
 
     VfxGeometry extract(CameraRenderState state, float fraction, boolean useGpuMeshes) {
         return extract(state, fraction, useGpuMeshes, null);
+    }
+
+    boolean inView(PlaybackFrustum frustum) {
+        // A live hand/entity pose can move after the tick snapshots. Never reject it from stale bounds.
+        // The cheap inner box also avoids scanning snapshots at all for on-screen anchors.
+        if (isEntityAnchored() || frustum.intersects(space.ox, space.oy, space.oz, 6)) return true;
+        if (cullExtent < 0) cullExtent = measureExtent();
+        return frustum.intersects(space.ox, space.oy, space.oz, cullExtent);
+    }
+
+    private double offset(double x, double y, double z) {
+        return maxAbs(x - space.ox, y - space.oy, z - space.oz);
+    }
+
+    private static double maxAbs(double x, double y, double z) {
+        return Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z)));
+    }
+
+    private double meshRadius(String name, boolean flip) {
+        var game = Minecraft.getInstance();
+        return ObjMeshCache.resolve(game == null ? null : game.getResourceManager(), texId(name), flip).boundingRadius();
+    }
+
+    /** Bound the entire tick, not just the last pose. Keep displacement and size independent
+     * so interpolation, rotating bases and long trails cannot escape the box between samples. */
+    private double measureExtent() {
+        double reach = 0, padding = 6; // also covers the largest terrain light radius
+        double maxScale = 0, maxShape = 0;
+        for (var snap : subSnapshots) {
+            var e = snap.elements();
+            for (int i = 0; i < e.count(); i++) {
+                if (!e.active(i)) continue;
+                reach = Math.max(reach, offset(e.x(i), e.y(i), e.z(i)));
+                double scale = maxAbs(e.scaleX(i), e.scaleY(i), e.scaleZ(i));
+                if (e.visualKind(i) == FrameBuffer.KIND_MESH) {
+                    padding = Math.max(padding, scale * meshRadius(e.meshResource(i), e.axialBeam(i)));
+                } else {
+                    maxScale = Math.max(maxScale, scale);
+                    maxShape = Math.max(maxShape, Math.abs(e.geomWidth(i)) + Math.abs(e.geomHeight(i)));
+                }
+            }
+            var p = snap.particles();
+            for (int i = 0; i < p.count(); i++) {
+                reach = Math.max(reach, offset(p.x(i), p.y(i), p.z(i)));
+                double radius = p.meshResource(i) == null ? 1 : meshRadius(p.meshResource(i), p.meshFlipV(i));
+                padding = Math.max(padding, radius * Math.abs(p.size(i)));
+            }
+            var t = snap.trails();
+            for (int i = 0; i < t.pointCount(); i++) {
+                reach = Math.max(reach, offset(t.x(i), t.y(i), t.z(i)));
+                padding = Math.max(padding, 2 * Math.abs(t.width(i)));
+            }
+            var r = snap.ribbons();
+            for (int i = 0; i < r.pointCount(); i++) {
+                // Allow spline overshoot between control points.
+                reach = Math.max(reach, 2 * offset(r.x(i), r.y(i), r.z(i)));
+                padding = Math.max(padding, 2 * Math.abs(r.width(i)));
+            }
+            var a = snap.arcs();
+            for (int i = 0; i < a.totalNodeCount(); i++) {
+                reach = Math.max(reach, offset(a.x(i), a.y(i), a.z(i)));
+                // Core half-width, corona (up to 14x) and end caps.
+                padding = Math.max(padding, 22 * Math.abs(a.width(i)));
+            }
+            var v = snap.volumes();
+            for (int i = 0; i < v.count(); i++) {
+                var spec = v.spec(i);
+                if (spec == null) continue;
+                reach = Math.max(reach, offset(v.x(i), v.y(i), v.z(i)));
+                double size = maxAbs(v.scaleX(i), v.scaleY(i), v.scaleZ(i));
+                double scale = Math.max(0.05, size * Math.max(0.01, spec.scaleOverLife().maximum()));
+                padding = Math.max(padding, scale * (2 * spec.radius() + spec.height()));
+            }
+        }
+        return reach + Math.max(padding, maxScale * maxShape) + 0.25;
     }
 
     double cameraDistanceSq(CameraRenderState state) {

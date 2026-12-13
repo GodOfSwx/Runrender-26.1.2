@@ -4,5 +4,5 @@
   "function": "runrender:package_3b_passives_and_modifiers",
   "max_ticks": 160,
   "required": true,
-  "structure": "minecraft:empty"
+  "structure": "runrender:arena"
 }

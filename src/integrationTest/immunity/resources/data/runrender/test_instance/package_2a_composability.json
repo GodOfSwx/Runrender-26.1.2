@@ -4,5 +4,5 @@
   "function": "runrender:package_2a_composability",
   "max_ticks": 120,
   "required": true,
-  "structure": "minecraft:empty"
+  "structure": "runrender:arena"
 }
