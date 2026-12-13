@@ -96,6 +96,17 @@ public final class ArcLengthBezier implements PathSpec {
         return (from[interval] - segmentAtInterval(interval)) + (to[interval] - from[interval]) * ratio;
     }
 
+    // Forward lookup in the same bounded table. A gap (stationary piece) adds no distance.
+    double distanceFractionAt(int segment, double t) {
+        double parameter = segment + t;
+        int found = Arrays.binarySearch(to, parameter);
+        int i = found < 0 ? -found - 1 : found;
+        if (i == to.length) return 1.0;
+        double start = i == 0 ? 0.0 : endDistance[i - 1];
+        double ratio = Math.max(0.0, (parameter - from[i]) / (to[i] - from[i]));
+        return (start + ratio * (endDistance[i] - start)) / endDistance[endDistance.length - 1];
+    }
+
     private record Interval(Vec3 a, Vec3 b, Vec3 c, Vec3 d, double from, double to,
                             int depth, double length, double error) {}
 

@@ -18,8 +18,15 @@ public final class TransportedBezier implements PathSpec {
     private final PathSpec.Bezier curve;
     private final ArcLengthBezier distance;
     private final SegmentFrames[] segments;
+    private final ArcLengthBezier rollDistance;
+    private final double seamRoll;
 
     public TransportedBezier(PathSpec.Bezier curve, boolean arcLength) {
+        this(curve, arcLength, false);
+    }
+
+    /** Closed transport spreads the residual roll over distance, independently of the timing mode. */
+    public TransportedBezier(PathSpec.Bezier curve, boolean arcLength, boolean closed) {
         this.curve = curve;
         int count = curve.segments().size();
         if (count > ArcLengthBezier.MAX_SEGMENTS) {
@@ -33,11 +40,57 @@ public final class TransportedBezier implements PathSpec {
                 throw new VdfException("MODEL_PATH", "segments[" + i + "].p0", "TRANSPORT segments must join end to start");
             }
         }
-        distance = arcLength ? new ArcLengthBezier(curve) : null;
+        if (closed) validateLoop(curve);
+        var metric = arcLength || closed ? new ArcLengthBezier(curve) : null;
+        distance = arcLength ? metric : null;
+        rollDistance = closed ? metric : null;
         int baseSteps = Math.min(MAX_STEPS_PER_SEGMENT, MAX_STEPS / count);
         int baseDepth = 31 - Integer.numberOfLeadingZeros(baseSteps);
         segments = new SegmentFrames[count];
         compileFrames(baseDepth);
+        seamRoll = closed ? residualRoll() : 0.0;
+    }
+
+    private static void validateLoop(PathSpec.Bezier curve) {
+        var first = curve.segments().getFirst();
+        var last = curve.segments().getLast();
+        String end = "segments[" + (curve.segments().size() - 1) + "]";
+        Vec3 a = first.p0(), b = last.p3();
+        if (a.x() != b.x() || a.y() != b.y() || a.z() != b.z()) {
+            throw new VdfException("MODEL_PATH", end + ".p3", "TRANSPORT_CLOSED must end at the first p0");
+        }
+        // Test the actual derivatives, not the fallback frames carried across stationary knots.
+        Vec3 incoming = endpointDirection(last, 1, end + ".p2");
+        for (int i = 0; i < curve.segments().size(); i++) {
+            var segment = curve.segments().get(i);
+            String field = "segments[" + i + "]";
+            Vec3 outgoing = endpointDirection(segment, 0, field + ".p1");
+            if (i == 0 && incoming.sub(outgoing).length() > JOIN_EPSILON) {
+                throw new VdfException("MODEL_PATH", end + ".p2", "TRANSPORT_CLOSED seam tangents must point the same way");
+            }
+            if (incoming.add(outgoing).length() <= JOIN_EPSILON) {
+                throw new VdfException("MODEL_PATH", field + ".p1", "TRANSPORT_CLOSED does not support cusps");
+            }
+            if (i + 1 < curve.segments().size()) incoming = endpointDirection(segment, 1, field + ".p2");
+        }
+    }
+
+    private static Vec3 endpointDirection(PathSpec.BezierSegment segment, double t, String field) {
+        var tangent = new double[3];
+        PathSpec.Bezier.tangentInto(segment, t, tangent);
+        if (!usable(tangent)) {
+            throw new VdfException("MODEL_PATH", field, "TRANSPORT_CLOSED requires finite nonzero tangents");
+        }
+        return new Vec3(tangent[0], tangent[1], tangent[2]).normalized();
+    }
+
+    private double residualRoll() {
+        // Signed shortest turn from final +X to initial +X about the common forward (+Z).
+        double[] a = segments[0].frames, b = segments[segments.length - 1].frames;
+        int i = b.length - 9;
+        double sin = a[0] * b[i + 3] + a[1] * b[i + 4] + a[2] * b[i + 5];
+        double cos = a[0] * b[i] + a[1] * b[i + 1] + a[2] * b[i + 2];
+        return Math.atan2(sin, cos);
     }
 
     @Override public CoordSpace space() { return curve.space(); }
@@ -48,6 +101,10 @@ public final class TransportedBezier implements PathSpec {
             KnotBuilder knots = new KnotBuilder(baseDepth);
             knots.subdivide(edge(segment.p0(), segment.p1()), edge(segment.p1(), segment.p2()),
                     edge(segment.p2(), segment.p3()), 0, 0.0, 1.0);
+            if (rollDistance != null && !knots.resolved) {
+                throw new VdfException("MODEL_PATH", "segments[" + i + "]",
+                        "TRANSPORT_CLOSED cannot resolve a cusp or sharp turn within the subdivision budget");
+            }
             double[] times = Arrays.copyOf(knots.times, knots.size);
             segments[i] = new SegmentFrames(times, new double[times.length * 9]);
         }
@@ -62,7 +119,12 @@ public final class TransportedBezier implements PathSpec {
             var table = segments[i];
             for (int j = 0; j < table.times.length; j++) {
                 PathSpec.Bezier.tangentInto(segment, table.times[j], tangent);
-                if (usable(tangent)) Orientation.alignBasisShortestArc(frame, 0, POS_Z, tangent[0], tangent[1], tangent[2]);
+                if (usable(tangent)) {
+                    Orientation.alignBasisShortestArc(frame, 0, POS_Z, tangent[0], tangent[1], tangent[2]);
+                } else if (rollDistance != null) {
+                    throw new VdfException("MODEL_PATH", "segments[" + i + "]",
+                            "TRANSPORT_CLOSED requires finite nonzero tangents");
+                }
                 System.arraycopy(frame, 0, table.frames, j * 9, 9);
             }
         }
@@ -110,6 +172,7 @@ public final class TransportedBezier implements PathSpec {
         private final double[] times;
         private int budget = MAX_EXTRA_STEPS_PER_SEGMENT;
         private int size = 1; // first knot at t = 0
+        private boolean resolved = true;
 
         private KnotBuilder(int baseDepth) {
             this.baseDepth = baseDepth;
@@ -118,7 +181,10 @@ public final class TransportedBezier implements PathSpec {
 
         private void subdivide(Vec3 a, Vec3 b, Vec3 c, int depth, double from, double to) {
             if (depth >= baseDepth) {
-                if (budget == 0 || depth == MAX_DEPTH || inCone(a, b, c)) {
+                boolean smooth = inCone(a, b, c);
+                if (smooth || budget == 0 || depth == MAX_DEPTH) {
+                    // In-cone nonzero endpoint derivatives cannot cancel inside this interval.
+                    resolved &= smooth;
                     times[size++] = to;
                     return;
                 }
@@ -165,6 +231,7 @@ public final class TransportedBezier implements PathSpec {
         }
         var cubic = curve.segments().get(segment);
         PathSpec.Bezier.positionInto(cubic, t, outPos);
+        if (outBasis == null) return;
         var table = segments[segment];
         int found = Arrays.binarySearch(table.times, t);
         int knot = found < 0 ? -found - 2 : found;
@@ -174,5 +241,14 @@ public final class TransportedBezier implements PathSpec {
         System.arraycopy(table.frames, knot * 9, outBasis, 0, 9);
         // Follow the exact tangent at sub-knot times; only the twist reference is tabulated.
         if (valid) Orientation.alignBasisShortestArc(outBasis, 0, POS_Z, tx, ty, tz);
+        if (rollDistance != null) {
+            if (progress >= 1.0) {
+                // Avoid a final sin/cos roundoff difference at the loop boundary.
+                System.arraycopy(segments[0].frames, 0, outBasis, 0, 9);
+            } else if (progress > 0.0) {
+                double fraction = distance == null ? rollDistance.distanceFractionAt(segment, t) : progress;
+                Orientation.rotateAxisColumnRoll(outBasis, 0, POS_Z, seamRoll * fraction);
+            }
+        }
     }
 }

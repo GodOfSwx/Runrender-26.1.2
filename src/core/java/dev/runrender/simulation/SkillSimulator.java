@@ -58,7 +58,6 @@ public final class SkillSimulator {
     private final double[] meshTransform = new double[30];
     private final double[] subPos = new double[3];
     private final double[] subOffset = new double[3];
-    private final double[] subBasis = new double[9];
     private final TerrainSample terrainTmp = new TerrainSample();
 
     private String[] anchorIds;
@@ -373,7 +372,7 @@ public final class SkillSimulator {
         public void sample(double lag, double[] out) {
             double age = Math.max(0.0, endAge - lag);
             double progress = age / element.duration();
-            element.path().sampleInto(progress, out, subBasis);
+            element.path().samplePositionInto(progress, out);
             // The rate window may close at an exact transition slightly beyond the head clock.
             double delta = age - evalCtx.elementAge;
             subCtx.set(evalCtx.effectTime + delta, evalCtx.phaseTime + delta, age, progress,
@@ -399,7 +398,7 @@ public final class SkillSimulator {
                 ? anchorY[elementSlot] : Double.NaN;
         for (int step = 1; step < substeps; step++) {
             double p = prevProg + (currProg - prevProg) * ((double) step / substeps);
-            el.path().sampleInto(p, subPos, subBasis);
+            el.path().samplePositionInto(p, subPos);
             // The offset can depend on any clock. Leave the head context intact
             // for other expressions such as an emitter rate on this same element.
             double age = p * el.duration();
