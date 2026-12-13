@@ -220,6 +220,43 @@ final class VolumeSmokeSlicerTest {
     }
 
     @Test
+    void transparentGalaxyCornersKeepTheirHeatTintEvenWhenOnlyTheDiagonalIsVisible() {
+        var galaxy = new VisualSpec.VolumeSmoke(VisualSpec.VolumeSmoke.Shape.GALAXY,
+                1.35, 1.7, 2.1, 1.5, .64, 1.2, 6, 7, new Vec3(.07, .15, -.12),
+                .38, Curve.ONE, Curve.ONE, new Vec3(.85, .54, .27), new Vec3(.23, .4, .39), 1.75);
+        var volumes = new VolumeBuffer(1);
+        volumes.add(0, 1, galaxy, 0, .25, 0, 1, .9, 1.25, null, 0, .5, .4);
+        var slicer = new VolumeSlicer();
+        var full = new VolumeSlicer.QuadOutput(256);
+        var prefix = new VolumeSlicer.QuadOutput(256);
+        slicer.sliceInto(volumes, 0, .25, -8.2, full);
+        // The original eager shading computes RGB on every lattice vertex. Alpha alone
+        // cannot tell us whether a corner will affect an adjacent quad's interpolation.
+        assertEquals(100, full.quadCount());
+        assertEquals(0f, full.va(0));
+        assertEquals(0f, full.va(1));
+        assertTrue(full.va(2) >= .002f);
+        assertEquals(0f, full.va(3));
+        assertEquals(.28477734f, full.vr(0), 1e-6f);
+        assertEquals(.41337696f, full.vg(0), 1e-6f);
+        assertEquals(.38095176f, full.vb(0), 1e-6f);
+
+        // Reuse the same scratch at a smaller grid and different axis before truncating.
+        slicer.sliceOverflow(volumes, 0, 8, .25, 0, prefix, 128);
+        slicer.sliceInto(volumes, 0, .25, -8.2, prefix, 17);
+        assertEquals(17, prefix.quadCount());
+        for (int v = 0; v < prefix.quadCount() * 4; v++) {
+            assertEquals(full.vx(v), prefix.vx(v));
+            assertEquals(full.vy(v), prefix.vy(v));
+            assertEquals(full.vz(v), prefix.vz(v));
+            assertEquals(full.vr(v), prefix.vr(v));
+            assertEquals(full.vg(v), prefix.vg(v));
+            assertEquals(full.vb(v), prefix.vb(v));
+            assertEquals(full.va(v), prefix.va(v));
+        }
+    }
+
+    @Test
     void coarseTorusSamplesTheTubeInsteadOfOnlyTheHoleAndExterior() {
         verifyThinTorus(false, .2);
         verifyThinTorus(false, .08);

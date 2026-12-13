@@ -96,3 +96,13 @@ vanilla slicing from AUTO raymarch, and group AUTO results by actual half/full
 mode and depth-copy presence. A warmed ordinary/volume capture pair checks
 probe overhead. A mode or vertex-count change alone does not prove where GPU
 time went.
+
+For two collected captures, see [comparing volume CSVs](VFX-VOLUME-CSV-COMPARISON.md).
+The [half-res scissor audit](VOLUME-SCISSOR-AUDIT.md) is an offline bounds check,
+not a rendering mode or a FPS result.
+
+The CPU slicer defers heat/color evaluation on low-alpha lattice points for
+GALAXY, TORUS and SHOCK_SHELL. It still shades every corner that can reach an
+emitted quad, including transparent corners, and keeps the same threshold,
+quad order and budget. Dense shapes keep eager shading. This targets normal or
+overflow CPU slicing, not the AUTO raymarch shaders.
