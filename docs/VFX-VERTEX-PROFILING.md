@@ -130,3 +130,32 @@ columns) are unchanged; `start geometry` adds 15 columns to the volume format.
   breakdown when it is inactive; `start geometry` reserves about 7.5 MiB more
   than `start volume` at the same bounded frame limit. The offline comparer
   recognizes the extra columns; neither probe changes the draw path or shader.
+
+## Optional six-effect headless regression
+
+From the repository root, with JDK 25 and the original
+`Doma-Runtime-Trials-26.1.2.zip` resource pack kept outside the repository:
+
+```powershell
+.\gradlew.bat :test --tests "*GeometrySixFixtureTest" "-PgeometryFixture=E:\path\Doma-Runtime-Trials-26.1.2.zip"
+```
+
+On Linux, use `./gradlew` and an absolute Linux path. The original pack SHA-256
+is `19ae288bb14f3ec8ac9b3e362cedcb553deb78dbe3e4d785a1a678ecf392face`.
+The pack stays external and is not downloaded or installed by the test. Without
+the property the regular test suite skips this fixture.
+
+The test replays two copies of each of Aurora, Rift, and Orrery through the
+production CPU fallback, with modeled Front, Angle, and Stack cameras.
+For each view it samples the same 41 ticks with ordinary capture and geometry
+capture, comparing ordered raw vertex-data checksums and frame budgets.
+It verifies that the ordinary CSV keeps its original columns, timer subsets
+are nested, and ribbon, trail and vanilla volume output was exercised.
+Successful captures are saved under `build/reports/geometry-replay/`, one
+ordinary CSV and one geometry CSV per view.
+
+This is a parity check for enabling the profiler, not an FPS benchmark or a
+golden reference for rendering changes. It does not run Minecraft's render
+loop, apply the client frustum, draw with OpenGL, or test GPU shaders/Iris.
+The CSV intervals here are synthetic test-loop intervals; do not use their
+p99 to judge the 120 FPS target.
