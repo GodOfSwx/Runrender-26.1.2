@@ -4,17 +4,19 @@ import dev.runrender.model.SkillDefinition;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import org.lwjgl.glfw.GLFW;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /** Edits only the selected asset's local preview while the world remains visible. */
-final class VdfParameterScreen extends Screen {
+final class VdfParameterScreen {
+    final List<AbstractWidget> widgets = new ArrayList<>();
     private final VdfWorkbenchScreen workbench;
     private final Editor editor;
     private final List<SkillDefinition.ParamSpec> parameters;
@@ -25,42 +27,47 @@ final class VdfParameterScreen extends Screen {
     private String error, notice;
 
     VdfParameterScreen(VdfWorkbenchScreen workbench, Identifier asset, SkillDefinition definition, VfxPlayback preview) {
-        super(Component.literal("Tham số VDF"));
         this.workbench = workbench;
         editor = new Editor(asset, definition, preview);
         parameters = List.copyOf(definition.params().values());
     }
 
-    @Override
-    protected void init() {
-        layout = VdfWorkbenchLayout.compute(width, height);
-        int x = layout.vdfInnerX(), y = layout.vdfY(), w = layout.vdfInnerWidth();
-        button("Xong", x + w - 42, y + 3, 42, this::onClose);
-        button("‹", x, y + 25, 20, () -> select(index - 1)).active = parameters.size() > 1;
-        button("›", x + w - 20, y + 25, 20, () -> select(index + 1)).active = parameters.size() > 1;
-        value = addRenderableWidget(new EditBox(font, x, y + 49, w - 56, 18, Component.literal("Giá trị tham số")));
+    void init(VdfWorkbenchLayout layout, Font font) {
+        this.layout = layout;
+        String draft = value == null ? null : value.getValue();
+        widgets.clear();
+        int x = layout.popInnerX(), w = layout.popInnerWidth();
+        button("Xong", x + w - 42, 0, 42, workbench::closeParameters);
+        button("‹", x, 1, 20, () -> select(index - 1)).active = parameters.size() > 1;
+        button("›", x + w - 20, 1, 20, () -> select(index + 1)).active = parameters.size() > 1;
+        value = new EditBox(font, x, layout.paramRow(2), w - 56, layout.paramButtonHeight(),
+                Component.literal("Giá trị tham số"));
+        widgets.add(value);
         value.setMaxLength(48);
-        apply = button("Áp dụng", x + w - 53, y + 49, 53, this::applyValue);
-        reset = button("Mặc định", x, y + 92, 58, () -> commit(parameters.get(index).defaultValue()));
+        apply = button("Áp dụng", x + w - 53, 2, 53, this::applyValue);
+        reset = button("Mặc định", x, 3, w, () -> commit(parameters.get(index).defaultValue()));
         int half = (w - 4) / 2;
-        saveA = presetButton("Lưu A", x, y + 115, half, WorkbenchParamPresets.Slot.A, true);
-        saveB = presetButton("Lưu B", x + half + 4, y + 115, w - half - 4, WorkbenchParamPresets.Slot.B, true);
-        loadA = presetButton("Dùng A", x, y + 136, half, WorkbenchParamPresets.Slot.A, false);
-        loadB = presetButton("Dùng B", x + half + 4, y + 136, w - half - 4, WorkbenchParamPresets.Slot.B, false);
+        saveA = presetButton("Lưu A", x, 4, half, WorkbenchParamPresets.Slot.A, true);
+        saveB = presetButton("Lưu B", x + half + 4, 4, w - half - 4, WorkbenchParamPresets.Slot.B, true);
+        loadA = presetButton("Dùng A", x, 5, half, WorkbenchParamPresets.Slot.A, false);
+        loadB = presetButton("Dùng B", x + half + 4, 5, w - half - 4, WorkbenchParamPresets.Slot.B, false);
         value.setResponder(ignored -> {
             error = notice = null;
             updateButtons();
         });
         select(index);
+        if (draft != null) value.setValue(draft);
     }
 
-    private Button button(String label, int x, int y, int width, Runnable action) {
-        return addRenderableWidget(Button.builder(Component.literal(label), b -> action.run())
-                .bounds(x, y, width, 18).build());
+    private Button button(String label, int x, int row, int width, Runnable action) {
+        var button = new VdfWorkbenchScreen.WorkbenchButton(x, layout.paramRow(row), width,
+                layout.paramButtonHeight(), Component.literal(label), b -> action.run(), null);
+        widgets.add(button);
+        return button;
     }
 
-    private Button presetButton(String label, int x, int y, int w, WorkbenchParamPresets.Slot slot, boolean save) {
-        var b = button(label, x, y, w, () -> {
+    private Button presetButton(String label, int x, int row, int w, WorkbenchParamPresets.Slot slot, boolean save) {
+        var b = button(label, x, row, w, () -> {
             error = editor.preset(slot, save);
             if (error != null) {
                 notice = null;
@@ -72,16 +79,16 @@ final class VdfParameterScreen extends Screen {
                 notice = "Đang dùng bộ " + slot;
             }
         });
-        b.setTooltip(Tooltip.create(Component.literal(save
+        workbench.setTip(b, save
                 ? "Lưu toàn bộ tham số đã áp dụng. Lưu lại sẽ ghi đè ô này."
-                : "Dùng tham số đã lưu tại pha và thời điểm hiện tại.")));
+                : "Dùng tham số đã lưu tại pha và thời điểm hiện tại.");
         return b;
     }
 
     private void select(int next) {
         index = Math.floorMod(next, parameters.size());
         var spec = parameters.get(index);
-        value.setTooltip(Tooltip.create(Component.literal(spec.name())));
+        workbench.setTip(value, spec.name());
         value.setValue(Double.toString(editor.currentValue(spec)));
         error = notice = null;
         updateButtons();
@@ -192,40 +199,33 @@ final class VdfParameterScreen extends Screen {
         }
     }
 
-    @Override
-    public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {}
-
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-        int x = layout.vdfX(), y = layout.vdfY(), w = layout.vdfWidth();
+    void draw(GuiGraphicsExtractor g, Font font, int mx, int my) {
+        int x = layout.popX(), y = layout.paramY(), w = layout.popWidth();
         var spec = parameters.get(index);
-        g.fill(x, y, x + w, y + 161, 0xF0111B29);
-        g.fill(x, y, x + w, y + 23, 0xEE1F2E44);
-        g.text(font, getTitle(), x + 8, y + 8, 0xFFECF4FF);
-        g.centeredText(font, font.plainSubstrByWidth(spec.name(), w - 66), x + w / 2, y + 30, 0xFFECF4FF);
+        int offset = (layout.paramButtonHeight() - 8) / 2;
+        VdfWorkbenchScreen.drawPanel(g, x, y, w, layout.paramHeight());
+        g.text(font, "Tham số VFX", x + 8, layout.paramRow(0) + offset, 0xFFECF4FF);
+        g.centeredText(font, font.plainSubstrByWidth(spec.name(), w - 66), x + w / 2,
+                layout.paramRow(1) + offset, 0xFFECF4FF);
         String range = "Từ " + spec.min() + " đến " + spec.max();
         String status = error != null ? error : notice != null ? notice : range;
         g.text(font, font.plainSubstrByWidth(status, w - 16),
-                x + 8, y + 75, error == null ? 0xFFB0C2D5 : 0xFFFF9F9F);
-        super.extractRenderState(g, mouseX, mouseY, partialTick);
+                x + 8, layout.paramStatusY(), error == null ? 0xFFB0C2D5 : 0xFFFF9F9F);
+        if (mx >= x && mx < x + w && my >= layout.paramStatusY() && my < layout.paramRow(3)
+                && font.width(status) > w - 16) {
+            workbench.tooltip(g, Component.literal(status), mx, my);
+        }
     }
 
-    @Override
-    public boolean keyPressed(KeyEvent event) {
-        if (value.isFocused() && (event.key() == GLFW.GLFW_KEY_ENTER || event.key() == GLFW.GLFW_KEY_KP_ENTER)) {
+    boolean editing() { return value.isFocused(); }
+
+    boolean keyPressed(KeyEvent event) {
+        if (editing() && (event.key() == GLFW.GLFW_KEY_ENTER || event.key() == GLFW.GLFW_KEY_KP_ENTER)) {
             applyValue();
             return true;
         }
-        return super.keyPressed(event);
+        return false;
     }
 
-    @Override public boolean isPauseScreen() { return false; }
-
-    @Override public void onClose() { minecraft.setScreen(workbench); }
-
-    @Override
-    public void removed() {
-        editor.close();
-        super.removed();
-    }
+    void close() { editor.close(); }
 }

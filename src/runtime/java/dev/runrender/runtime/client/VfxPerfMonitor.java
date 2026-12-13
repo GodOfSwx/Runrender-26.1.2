@@ -741,6 +741,20 @@ public final class VfxPerfMonitor {
         return line3;
     }
 
+    static void drawWorkbenchHud(GuiGraphicsExtractor g, Font font, int width, int guiScale) {
+        int boxW = Math.max(Math.max(font.width(line1), font.width(line2)),
+                Math.max(font.width(line3), font.width(line4))) + 12;
+        float scale = VdfWorkbenchLayout.perfScale(width, guiScale, boxW);
+        g.pose().pushMatrix();
+        try {
+            g.pose().translate((width - boxW * scale) / 2, 8);
+            g.pose().scale(scale);
+            drawHudAt(g, font, 0, 0, boxW, line1, line2, line3, line4);
+        } finally {
+            g.pose().popMatrix();
+        }
+    }
+
     static void drawHudCentered(GuiGraphicsExtractor g, Font font, int screenW, int y, int maxRightEdge, int fallbackY) {
         if (!enabled) return;
         String l1 = line1;
