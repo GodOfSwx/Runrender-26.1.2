@@ -112,14 +112,20 @@ final class SoftVolumePipeline {
         if (mainTarget == null || !mainTarget.useDepth) {
             return false;
         }
+        GpuTextureView colorTarget = RenderSystem.outputColorTextureOverride != null
+                ? RenderSystem.outputColorTextureOverride : mainTarget.getColorTextureView();
         GpuTextureView depthTarget = RenderSystem.outputDepthTextureOverride != null
-                ? RenderSystem.outputDepthTextureOverride
-                : mainTarget.getDepthTextureView();
-        if (depthTarget == null) {
-            return false;
-        }
-        GpuTexture srcDepth = depthTarget.texture();
-        return srcDepth != null && (srcDepth.usage() & GpuTexture.USAGE_COPY_SRC) != 0;
+                ? RenderSystem.outputDepthTextureOverride : mainTarget.getDepthTextureView();
+        return canRenderTargets(colorTarget == null ? null : colorTarget.texture(),
+                depthTarget == null ? null : depthTarget.texture());
+    }
+
+    // Extraction must leave volumes in the vanilla batch if this pass would drop them.
+    static boolean canRenderTargets(GpuTexture color, GpuTexture depth) {
+        if (color == null || depth == null || (depth.usage() & GpuTexture.USAGE_COPY_SRC) == 0) return false;
+        int w = depth.getWidth(0);
+        int h = depth.getHeight(0);
+        return w > 0 && h > 0 && color.getWidth(0) == w && color.getHeight(0) == h;
     }
 
     static void clear() {
@@ -188,11 +194,10 @@ final class SoftVolumePipeline {
 
         GpuTexture srcColor = colorTarget.texture();
         GpuTexture srcDepth = depthTarget.texture();
-        if (srcColor == null || srcDepth == null || (srcDepth.usage() & GpuTexture.USAGE_COPY_SRC) == 0) return;
+        if (!canRenderTargets(srcColor, srcDepth)) return;
 
         int w = srcDepth.getWidth(0);
         int h = srcDepth.getHeight(0);
-        if (w <= 0 || h <= 0 || srcColor.getWidth(0) != w || srcColor.getHeight(0) != h) return;
 
         ensureDepthSnapshot(device, srcDepth.getFormat(), w, h);
         GpuBuffer vertices = ensureVertexBuffer(device, totalQuads);

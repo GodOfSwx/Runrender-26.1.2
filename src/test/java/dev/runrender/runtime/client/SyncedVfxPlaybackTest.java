@@ -9,7 +9,11 @@ import dev.runrender.playback.SignalPayload;
 import dev.runrender.playback.SkillSession;
 import dev.runrender.presentation.ParticleBuffer;
 import dev.runrender.runtime.network.VfxPayloads;
+import io.netty.buffer.Unpooled;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
@@ -22,6 +26,66 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class SyncedVfxPlaybackTest {
+    private static <T> T wire(StreamCodec<RegistryFriendlyByteBuf, T> codec, T message) {
+        var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        try {
+            codec.encode(buf, message);
+            var decoded = codec.decode(buf);
+            assertEquals(0, buf.readableBytes());
+            return decoded;
+        } finally {
+            buf.release();
+        }
+    }
+
+    private static void assertWorldMarker(VfxPlayback effect, float fraction, double x, double z) {
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        var bounds = vertexBounds(effect.extract(camera, fraction, false).batch(null, false));
+        assertEquals(x, bounds.avgX(), 1e-5);
+        assertEquals(z, bounds.avgZ(), 1e-5);
+    }
+
+    @Test
+    void entityToWorldRedirectOwnsTheExactHandoffFrameForLiveAndLateTrackers() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","phases":{"flight":{"duration":2,"elements":[{
+                  "id":"marker","duration":2,"path":{"kind":"POINT","space":"LOCAL","offset":[0,0,2]},
+                  "plane":{"width":1,"height":1}}]}}}
+                """);
+        var target = new Vec3(4, 2, 7);
+        var move = VfxPayloads.Control.worldPosition(1, 102, target);
+        var turn = new VfxPayloads.Control(1, VfxPayloads.ControlAction.REDIRECT, 102, "", 0,
+                target, new Vec3(1, 0, 0));
+        var live = beam(def);
+        var start = wire(VfxPayloads.Start.STREAM_CODEC, beamStart(100, null));
+        live.syncAnchor(null, start.forwardOffset());
+        live.beginSynced(start, 101);
+        // StageInteractionRunner freezes the tracked entity at a world point before redirecting.
+        live.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, move));
+        live.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, turn));
+        live.advanceSynced(102);
+        assertWorldMarker(live, 0, 0, 4);
+
+        // The tracker snapshot carries the latest position separately from the replayable turn.
+        var joined = wire(VfxPayloads.Start.STREAM_CODEC, new VfxPayloads.Start(1, start.asset(), "", false,
+                100, 340, VfxPayloads.ANCHOR_WORLD, -1, target.x, target.y, target.z, 0, 0,
+                Map.of(), List.of(turn), start.forwardOffset(), false, move));
+        var late = new VfxPlayback(1, joined.asset(), def, null, false, -1, false, target,
+                VfxPlayback.Placement.horizontal(0), joined.params());
+        late.syncAnchor(null, joined.forwardOffset());
+        late.beginSynced(joined, 102);
+        for (var effect : List.of(live, late)) {
+            assertEquals(target, effect.worldAnchorPosition());
+            assertEquals(0.1, effect.effectTime(), 1e-9);
+            assertWorldMarker(effect, 1, 6, 7);
+            effect.advanceSynced(103);
+            assertWorldMarker(effect, 0, 6, 7);
+            assertWorldMarker(effect, 1, 6, 7);
+        }
+    }
+
     @Test
     void aLateRicochetReplaysTheReflectedPathWithoutRestartingTheFlight() {
         var def = VdfJsonReader.load("""

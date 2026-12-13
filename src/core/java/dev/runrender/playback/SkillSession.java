@@ -38,8 +38,9 @@ public final class SkillSession {
     private final PhaseClock clock = new PhaseClock();
     private final FrameInterpolator interpolator = new FrameInterpolator();
 
-    private final RenderSnapshot prevSnapshot = RenderSnapshot.createDefault();
-    private final RenderSnapshot currSnapshot = RenderSnapshot.createDefault();
+    private final RenderSnapshot.Layout snapshotLayout;
+    private final RenderSnapshot prevSnapshot;
+    private final RenderSnapshot currSnapshot;
 
     private final String[] paramNames;
     private final double[] paramValues;
@@ -63,6 +64,9 @@ public final class SkillSession {
         this.definition = definition;
         this.space = space;
         this.simulator = new SkillSimulator(definition, space);
+        this.snapshotLayout = RenderSnapshot.Layout.forDefinition(definition);
+        this.prevSnapshot = newRenderSnapshot();
+        this.currSnapshot = newRenderSnapshot();
 
         Map<String, SkillDefinition.ParamSpec> defs = definition.params();
         this.paramNames = new String[defs.size()];
@@ -303,13 +307,16 @@ public final class SkillSession {
         tickCount++;
         int transitionsAtSameTime = 0;
         while (state == State.RUNNING) {
+            boolean anchorChanged = false;
             while (nextInput < inputs.size() && inputs.get(nextInput).time() <= clock.effectTime() + EPSILON
                     && state == State.RUNNING) {
                 Input input = inputs.get(nextInput++);
-                if (input.signal() != null) applySignal(input.signal());
-                else if (input.origin() != null) {
+                if (input.signal() != null) {
+                    if (applySignal(input.signal())) anchorChanged = false; // New phase already sampled.
+                } else if (input.origin() != null) {
                     Vec3 p = input.origin();
                     space.anchorToWorld(p.x(), p.y(), p.z(), input.forward());
+                    anchorChanged = true;
                 } else applyParam(input.parameter(), input.value());
             }
             if (state != State.RUNNING) return;
@@ -321,7 +328,12 @@ public final class SkillSession {
                 }
                 continue;
             }
-            if (state != State.RUNNING || clock.effectTime() >= end) return;
+            if (state != State.RUNNING || clock.effectTime() >= end) {
+                // A redirect at the endpoint has no remaining step to publish its pose.
+                // Sample once at zero elapsed time, after the original step's births and bursts.
+                if (anchorChanged) refreshSnapshot();
+                return;
+            }
             double next = end;
             if (!trailingDrainOnly && !holdIsolatedEnd) {
                 next = Math.min(next, clock.effectTime() + (automaticBoundaryTime() - clock.phaseTime()));
@@ -542,6 +554,10 @@ public final class SkillSession {
     public boolean isPhaseLocked() { return lockPhase; }
     public boolean isTrailingDrain() { return trailingDrainOnly; }
     public int tickCount() { return tickCount; }
+
+    /** Creates an independent substep or interpolation buffer sized for this session's definition. */
+    public RenderSnapshot newRenderSnapshot() { return snapshotLayout.create(); }
+
     public RenderSnapshot currentSnapshot() { return currSnapshot; }
     public RenderSnapshot previousSnapshot() { return prevSnapshot; }
 }

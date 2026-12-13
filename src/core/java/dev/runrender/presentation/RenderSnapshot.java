@@ -1,5 +1,8 @@
 package dev.runrender.presentation;
 
+import dev.runrender.model.SkillDefinition;
+import dev.runrender.model.VisualSpec;
+
 /** Unified double-bufferable tick/interpolated snapshot containing elements, particles, trails, ribbons, volumes, and electric arcs. */
 public final class RenderSnapshot {
     private final FrameBuffer elements;
@@ -26,8 +29,34 @@ public final class RenderSnapshot {
         this.arcs = new ArcBuffer(arcStripCap, arcNodeCap);
     }
 
+    /** Initial sizes only. Each buffer still owns independent, growable storage. */
+    public record Layout(boolean particles, boolean trails, boolean ribbons, boolean arcs) {
+        private static final Layout ALL = new Layout(true, true, true, true);
+
+        public static Layout forDefinition(SkillDefinition definition) {
+            boolean particles = false, trails = false, ribbons = false, arcs = false;
+            // Include delayed/isolated phases and residual strips from previous visits.
+            for (var phase : definition.phases().values()) {
+                for (var element : phase.elements()) {
+                    var emitter = element.emitter();
+                    particles |= emitter != null;
+                    trails |= emitter != null && emitter.trail() != null;
+                    ribbons |= element.visual() instanceof VisualSpec.Ribbon;
+                    arcs |= element.visual() instanceof VisualSpec.Arc;
+                }
+            }
+            return new Layout(particles, trails, ribbons, arcs);
+        }
+
+        public RenderSnapshot create() {
+            // Zero requests the existing constructor minimum, never a lazy first write.
+            return new RenderSnapshot(8, particles ? 128 : 0, trails ? 64 : 0, trails ? 512 : 0,
+                    8, ribbons ? 256 : 0, 4, arcs ? 96 : 0, arcs ? 1536 : 0);
+        }
+    }
+
     public static RenderSnapshot createDefault() {
-        return new RenderSnapshot(8, 128, 64, 512, 8, 256, 4, 96, 1536);
+        return Layout.ALL.create();
     }
 
     public void clearAll() {

@@ -44,7 +44,7 @@ public final class VfxPlayback {
     private RibbonSpline ribbonSpline;
     private final DynamicSpace space;
     private final WorkbenchAnchor editingAnchor;
-    private final RenderSnapshot interp = RenderSnapshot.createDefault();
+    private final RenderSnapshot interp;
     private int radialEstimate = -1;
     private final RenderSnapshot[] subSnapshots = new RenderSnapshot[SUBSTEPS_PER_TICK + 1];
     // Lazy-initialized only when CPU volumetric slicing fallback actually runs (saves ~224 KiB per non-CPU-volume VFX).
@@ -115,8 +115,9 @@ public final class VfxPlayback {
             });
             this.session.start();
         }
+        this.interp = session.newRenderSnapshot();
         for (int i = 0; i < subSnapshots.length; i++) {
-            subSnapshots[i] = RenderSnapshot.createDefault();
+            subSnapshots[i] = session.newRenderSnapshot();
         }
         captureInitialSubSnapshots();
     }
