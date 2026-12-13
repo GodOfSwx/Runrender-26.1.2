@@ -134,7 +134,10 @@ final class VfxPerfMonitorTest {
 
         var rows = Files.readAllLines(VfxPerfMonitor.saveCapture(dir)).stream()
                 .map(line -> List.of(line.split(",", -1))).toList();
-        assertEquals(25, rows.getFirst().size());
+        var header = rows.getFirst();
+        assertEquals(List.of("gpu_status", "gpu_pass_mask", "gpu_mesh_ns", "gpu_distortion_ns",
+                "gpu_raymarch_ns", "gpu_soft_ns"), header.subList(19, 25));
+        for (var row : rows) assertEquals(header.size(), row.size());
         assertEquals(List.of("gpu_status", "none", "complete", "dropped", "canceled", "canceled",
                 "canceled", "complete", "pending"), rows.stream().map(row -> row.get(19)).toList());
         assertEquals(List.of(Long.toString(partial), Long.toString(firstEpoch)), rows.get(4).subList(0, 2));
