@@ -22,6 +22,71 @@ public final class BeamRadiusGameTest {
     public static void register(RegisterEvent event) {
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:beam_radius"),
                 () -> (Consumer<GameTestHelper>) BeamRadiusGameTest::run);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:beam_targets"),
+                () -> (Consumer<GameTestHelper>) BeamRadiusGameTest::beamTargets);
+    }
+
+    private static void beamTargets(GameTestHelper test) {
+        GameplayUpgradesGameTest.forceArenaChunks(test);
+        var level = test.getLevel();
+        var owner = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "BeamTargetsGT"));
+        owner.connection.markClientLoaded();
+        owner.setPos(Vec3.atBottomCenterOf(test.absolutePos(new BlockPos(0, 145, 0))));
+        owner.setYRot(0);
+        owner.setXRot(0);
+        checkTargets(test, owner, false);
+        checkTargets(test, owner, true);
+        test.succeed();
+    }
+
+    private static void checkTargets(GameTestHelper test, FakePlayer owner, boolean chain) {
+        var level = test.getLevel();
+        var beam = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:beam_targets","stage":{
+                  "motion":{"mode":"CASTER_ATTACHED","range":8,"hit_radius":1},
+                  "detector":{"shape":"RAY_CAPSULE","max_targets":1,
+                    "selector":{"priority":"HIGHEST_HP","health_ratio_below":0.95},
+                    "chain":{"range":1.2,"max_hops":%d,"damage_multiplier":0.5}},
+                  "cadence":{"mode":"PERIODIC","initial_pulse_delay_ticks":1,"duration_ticks":6,"interval_ticks":1},
+                  "effects":{"damage":2,"hit_icd_ticks":4,"bypass_vanilla_iframes":true}},
+                 "vfx":{"asset":"runrender:solaris_beam"}}
+                """.formatted(chain ? 1 : 0));
+        var near = test.spawnWithNoFreeWill(EntityType.HUSK, 0, 145, 2);
+        var excluded = test.spawnWithNoFreeWill(EntityType.HUSK, 0, 145, 4);
+        var far = test.spawnWithNoFreeWill(EntityType.HUSK, 0, 145, 6);
+        var padding = test.spawnWithNoFreeWill(EntityType.HUSK, 2, 145, 6);
+        padding.setPos(owner.position().add(1.5, 0, 6));
+        near.setHealth(8);
+        far.setHealth(16);
+        padding.setHealth(18);
+        long now = level.getGameTime();
+        var st = new EngineServerState();
+        try {
+            double gap = padding.getBoundingBox().minX - owner.getX();
+            test.assertTrue(gap > 1 && gap < 1.35, "Off-axis target is only in the query padding");
+            test.assertTrue(StageRunner.launch(st, owner, beam, 1, -1, now), "Capped beam launched");
+            StageRunner.stepAll(level.getServer(), st, now + 1);
+            test.assertTrue(far.getHealth() < 16 && near.getHealth() == 8 && excluded.getHealth() == 20,
+                    "Only the highest-HP eligible beam contact gets the direct slot");
+            if (chain) {
+                test.assertTrue(padding.getHealth() < 18, "The selected original seed can chain outside the capsule");
+            } else {
+                test.assertValueEqual(18f, padding.getHealth(), "Padding cannot consume the direct slot");
+                float afterHit = far.getHealth();
+                StageRunner.stepAll(level.getServer(), st, now + 2);
+                test.assertTrue(far.getHealth() == afterHit && near.getHealth() == 8,
+                        "ICD suppresses the selected hit without backfilling the slot");
+                near.setHealth(17);
+                StageRunner.stepAll(level.getServer(), st, now + 3);
+                test.assertTrue(near.getHealth() < 17, "Earlier non-selected contacts did not spend their ICD");
+            }
+        } finally {
+            for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+            near.discard();
+            excluded.discard();
+            far.discard();
+            padding.discard();
+        }
     }
 
     private static void run(GameTestHelper test) {

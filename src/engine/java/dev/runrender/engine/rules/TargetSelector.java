@@ -130,7 +130,7 @@ public final class TargetSelector {
             int[] outIndices
     ) {
         return collectOrdered(originX, originY, originZ, maxRadius, condition, candidates,
-                los, maxTargets, outIndices, false);
+                los, maxTargets, outIndices, Shape.SPHERE, candidates.size());
     }
 
     /**
@@ -143,27 +143,43 @@ public final class TargetSelector {
             int maxTargets, int[] outIndices
     ) {
         return collectOrdered(originX, originY, originZ, radius, condition, candidates,
-                los, maxTargets, outIndices, true);
+                los, maxTargets, outIndices, Shape.CYLINDER, candidates.size());
     }
+
+    /**
+     * Orders original candidate indices from a caller's exact shape query. The first
+     * {@code matchCount} entries are both input and scratch: the heap only writes to
+     * slots already read. Keep the original candidate list intact for chain hops.
+     */
+    public static int collectMatchedOrdered(
+            double originX, double originY, double originZ,
+            TargetConditionSpec condition, List<Candidate> candidates,
+            int maxTargets, int[] indices, int matchCount
+    ) {
+        return collectOrdered(originX, originY, originZ, 0, condition, candidates,
+                null, maxTargets, indices, Shape.MATCHED, matchCount);
+    }
+
+    private enum Shape { SPHERE, CYLINDER, MATCHED }
 
     private static int collectOrdered(
             double originX, double originY, double originZ, double maxRadius,
             TargetConditionSpec condition, List<Candidate> candidates, LosProbe los,
-            int maxTargets, int[] outIndices, boolean cylinder
+            int maxTargets, int[] outIndices, Shape shape, int n
     ) {
         TargetConditionSpec cond = condition == null ? TargetConditionSpec.DEFAULT : condition;
         int capacity = maxTargets > 0 ? Math.min(maxTargets, outIndices.length) : outIndices.length;
         if (capacity == 0) return 0;
         int count = 0;
         double maxDistSq = maxRadius * maxRadius + 1.0e-9;
-        int n = candidates.size();
-        for (int i = 0; i < n; i++) {
+        for (int p = 0; p < n; p++) {
+            int i = shape == Shape.MATCHED ? outIndices[p] : p;
             Candidate c = candidates.get(i);
             if (!matchesCondition(c, cond)) continue;
-            if (cylinder) {
+            if (shape == Shape.CYLINDER) {
                 if (c.minY() >= originY + maxRadius || c.maxY() <= originY - maxRadius
                         || Math.hypot(c.centerX() - originX, c.centerZ() - originZ) > maxRadius + 1.0e-9) continue;
-            } else if (c.distanceSqToPoint(originX, originY, originZ) > maxDistSq) {
+            } else if (shape == Shape.SPHERE && c.distanceSqToPoint(originX, originY, originZ) > maxDistSq) {
                 continue;
             }
             // The root of a full heap is the worst retained candidate. Don't raycast for
