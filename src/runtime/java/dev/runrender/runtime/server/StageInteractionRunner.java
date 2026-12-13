@@ -429,8 +429,10 @@ final class StageInteractionRunner {
             case SkillMotionSpec.GravityBallistic g -> Math.max(0.2, g.hitRadius());
             case SkillMotionSpec.ArcBezier a -> Math.max(0.2, a.hitRadius());
             case SkillMotionSpec.TerrainFollow t -> Math.max(0.25, t.hitRadius());
-            case SkillMotionSpec.Orbit o -> Math.max(0.25, Math.max(o.hitRadius(), stage.detector().radius()));
-            case SkillMotionSpec.Stationary s -> Math.max(0.5, stage.detector().radius());
+            // Dynamic detector definitions carry a zero placeholder; use the stage-entry
+            // snapshot before applying the contact floor and the live multiplier below.
+            case SkillMotionSpec.Orbit o -> Math.max(0.25, Math.max(o.hitRadius(), inst.resolvedDetectorRadius));
+            case SkillMotionSpec.Stationary s -> Math.max(0.5, inst.resolvedDetectorRadius);
             case SkillMotionSpec.WallFrame wf -> Math.max(wf.halfThickness(), 0.5);
             case SkillMotionSpec.CasterAttached ca -> Math.max(0.3, ca.hitRadius());
             case SkillMotionSpec.LinkedTether lt -> Math.max(0.25, lt.hitRadius());

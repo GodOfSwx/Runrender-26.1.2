@@ -15,17 +15,19 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Thread-safe cache of baked {@link ObjMesh} instances resolved from client resource packs. */
 public final class ObjMeshCache {
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static final Map<Identifier, ObjMesh> CACHE = new ConcurrentHashMap<>();
-    private static final Map<Identifier, ObjMesh> FLIPPED_CACHE = new ConcurrentHashMap<>();
-    private static volatile Map<Identifier, Map<String, Optional<Identifier>>> textureCache = new ConcurrentHashMap<>();
+    private static volatile Generation generation = new Generation();
+
+    private static final class Generation {
+        final Map<Identifier, ObjMesh> normal = new ConcurrentHashMap<>();
+        final Map<Identifier, ObjMesh> flipped = new ConcurrentHashMap<>();
+        final Map<Identifier, Map<String, Optional<Identifier>>> textures = new ConcurrentHashMap<>();
+    }
 
     private ObjMeshCache() {}
 
     public static void clear() {
-        CACHE.clear();
-        FLIPPED_CACHE.clear();
-        // A late alias insertion must not republish a previous resource generation.
-        textureCache = new ConcurrentHashMap<>();
+        // In-flight loads may finish, but hits, misses and aliases stay in the retired maps.
+        generation = new Generation();
         GpuMeshCache.clear();
     }
 
@@ -35,7 +37,8 @@ public final class ObjMeshCache {
     }
 
     static int cachedMeshCountForTest() {
-        return CACHE.size() + FLIPPED_CACHE.size();
+        var current = generation;
+        return current.normal.size() + current.flipped.size();
     }
 
     public static Identifier resolveDefaultTexture(ResourceManager rm, Identifier objId, String mapKd) {
@@ -43,7 +46,7 @@ public final class ObjMeshCache {
         if (rm == null) {
             return guessDefaultTextureId(objId, mapKd);
         }
-        var cache = textureCache;
+        var cache = generation.textures;
         var textures = cache.get(objId);
         Identifier normalized = null;
         if (textures == null) {
@@ -110,7 +113,8 @@ public final class ObjMeshCache {
     }
 
     private static Map<Identifier, ObjMesh> meshCache(boolean flipV) {
-        return flipV ? FLIPPED_CACHE : CACHE;
+        var current = generation;
+        return flipV ? current.flipped : current.normal;
     }
 
     private static ObjMesh loadMesh(Map<Identifier, ObjMesh> cache, ResourceManager rm, Identifier normalized, boolean flipV) {

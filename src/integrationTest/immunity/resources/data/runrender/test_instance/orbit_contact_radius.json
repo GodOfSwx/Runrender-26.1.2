@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:orbit_contact_radius",
+  "max_ticks": 120,
+  "required": true,
+  "structure": "minecraft:empty"
+}

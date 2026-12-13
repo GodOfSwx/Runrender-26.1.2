@@ -776,8 +776,10 @@ final class StageDetectorRunner {
         AABB box = inst.wallFrame != null
                 ? new AABB(center.x - reach, inst.wallFrame.baseY() - 0.5, center.z - reach,
                 center.x + reach, inst.wallFrame.baseY() + inst.wallFrame.wallHeight() + 1.0, center.z + reach)
-                : new AABB(inst.posX - reach, inst.posY - reach, inst.posZ - reach,
-                inst.posX + reach, inst.posY + reach, inst.posZ + reach);
+                // Query around the same raised center as the exact test. AABB overlap
+                // is strict, so include tangencies by rounding the bounds outward.
+                : new AABB(Math.nextDown(center.x - reach), Math.nextDown(center.y - reach), Math.nextDown(center.z - reach),
+                Math.nextUp(center.x + reach), Math.nextUp(center.y + reach), Math.nextUp(center.z + reach));
         List<Entity> nearby = collectNearby(inst.level, box, caster, inst.casterUuid, inst.spec, inst, inst.wallFrame == null);
         DamageSource src = CombatResolver.bypassCooldownMagicSource(inst.level, caster);
         for (int i = 0; i < nearby.size(); i++) {

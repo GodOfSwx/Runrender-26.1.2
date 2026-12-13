@@ -5,6 +5,8 @@ import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayInputStream;
 import java.lang.reflect.Proxy;
@@ -14,6 +16,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -98,6 +104,69 @@ final class ObjMeshCacheTest {
         VdfAssetCatalog.reload(resources);
         checkAliases(null, SHORT, MODELS, OBJ);
         assertEquals(List.of(OBJ, MTL, VFX, TEXTURES, SIBLING), requests);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aLateBakeCannotRestoreThePreviousMeshAfterReload(boolean flipV) throws Exception {
+        verifyLateLoad(flipV, "v 0 0 0\nv 4 0 0\nv 1 1 0\nf 1 2 3\n");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aLateMissCannotHideANewMeshAfterReload(boolean flipV) throws Exception {
+        verifyLateLoad(flipV, null);
+    }
+
+    private void verifyLateLoad(boolean flipV, String oldObj) throws Exception {
+        ObjMeshCache.clear();
+        var old = crossReload(OBJ, oldObj, rm -> ObjMeshCache.resolve(rm, SHORT, flipV));
+        if (oldObj == null) assertSame(ObjMesh.EMPTY, old);
+        else assertEquals(4f, old.positions()[3]);
+        requests.clear();
+        var fresh = ObjMeshCache.resolve(resources, OBJ, flipV);
+        assertNotSame(old, fresh);
+        assertEquals(List.of(OBJ, MTL), requests);
+        assertEquals("Paint.png", fresh.defaultTextureMap());
+        assertEquals(1f, fresh.positions()[3]);
+        assertEquals(flipV ? .75f : .25f, fresh.uvs()[1]);
+        assertSame(fresh, ObjMeshCache.resolve(resources, SHORT, flipV));
+        assertSame(fresh, ObjMeshCache.resolve(resources, MODELS, flipV));
+        assertEquals(List.of(OBJ, MTL), requests);
+    }
+
+    @Test
+    void aLateTextureMissStillCannotHideANewTextureAfterReload() throws Exception {
+        files.put(VFX, "");
+        assertNull(crossReload(VFX, null, rm -> ObjMeshCache.resolveDefaultTexture(rm, SHORT, VFX.toString())));
+        assertEquals(VFX, ObjMeshCache.resolveDefaultTexture(resources, OBJ, VFX.toString()));
+        assertEquals(VFX, ObjMeshCache.resolveDefaultTexture(resources, SHORT, VFX.toString()));
+    }
+
+    // Pause an old lookup after it selected its cache but before it can publish a hit or miss.
+    private <T> T crossReload(Identifier expected, String oldText, Function<ResourceManager, T> lookup)
+            throws Exception {
+        var started = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var previous = (ResourceManager) Proxy.newProxyInstance(ResourceManager.class.getClassLoader(),
+                new Class<?>[]{ResourceManager.class}, (proxy, method, args) -> {
+                    assertEquals("getResource", method.getName());
+                    assertEquals(expected, args[0]);
+                    started.countDown();
+                    assertTrue(resume.await(10, TimeUnit.SECONDS));
+                    return oldText == null ? Optional.empty() : Optional.of(new Resource(null,
+                            () -> new ByteArrayInputStream(oldText.getBytes(StandardCharsets.UTF_8))));
+                });
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var pending = executor.submit(() -> lookup.apply(previous));
+            try {
+                assertTrue(started.await(10, TimeUnit.SECONDS));
+                VdfAssetCatalog.reload(resources);
+            } finally {
+                resume.countDown();
+            }
+            return pending.get(10, TimeUnit.SECONDS);
+        }
     }
 
     @Test
