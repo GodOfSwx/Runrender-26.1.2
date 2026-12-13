@@ -3,6 +3,7 @@ package dev.runrender.runtime.server;
 import com.mojang.authlib.GameProfile;
 import dev.runrender.engine.definition.SkillJsonReader;
 import dev.runrender.engine.model.SkillSpec;
+import dev.runrender.engine.model.StageContext;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -28,6 +29,10 @@ public final class TerminalInteractionGameTest {
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::cleanup);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_pair_retirement"),
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::retirement);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_depth_guard"),
+                () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::depthGuard);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_recast_guard"),
+                () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::recastGuard);
     }
 
     private static FakePlayer caster(GameTestHelper test) {
@@ -163,6 +168,85 @@ public final class TerminalInteractionGameTest {
                     "Same-ID transition re-enters and records fresh suppression in this tick");
             StageRunner.stepAll(server, st, now + 4);
             test.assertTrue(st.stageInteractions.isEmpty(), "Final cleanup retained no pairs");
+        } finally {
+            for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+        }
+        test.succeed();
+    }
+
+    private static SkillSpec loopingStage(boolean byInteraction) {
+        String action = byInteraction ? """
+                "action":"TRIGGER_TRANSITION","next_stage":"live"
+                """ : """
+                "action":"AMPLIFY"
+                """;
+        return SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:loop","recast":{"min_delay_ticks":0,"window_ticks":80},
+                 "stages":[{"id":"live","motion":{"mode":"STATIONARY","cast_range":0},
+                  "cadence":{"mode":"PERIODIC","duration_ticks":80,"interval_ticks":5},
+                  "transitions":{"on_recast":"live"},
+                  "interactions":[{"relation":"SELF","target_tags":["field"],%s}]}],
+                 "vfx":{"asset":"runrender:void_orb_drop"}}
+                """.formatted(action));
+    }
+
+    private static void depthGuard(GameTestHelper test) {
+        var player = caster(test);
+        var server = test.getLevel().getServer();
+        var spec = loopingStage(true);
+        long now = test.getLevel().getGameTime();
+        for (boolean newerCast : new boolean[] {false, true}) {
+            var st = new EngineServerState();
+            try {
+                test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now)
+                        && StageRunner.launch(st, player, field(80, false), 1, -1, now), "Loop and field launched");
+                var old = st.activeStages.getFirst();
+                for (int i = 1; i <= StageContext.DEFAULT_MAX_SPAWN_DEPTH; i++) {
+                    StageRunner.stepAll(server, st, now + i);
+                    test.assertValueEqual(i, old.context.spawnDepth(), "Deferred interaction re-entered the same ID");
+                }
+                long denied = now + StageContext.DEFAULT_MAX_SPAWN_DEPTH + 1;
+                test.assertValueEqual(old.activeId, st.recasts.peek(player.getUUID(), spec.id(), denied).activeId(),
+                        "Old window still active before the depth guard");
+                if (newerCast) {
+                    test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, denied), "A new cast owns the window");
+                }
+                long expected = newerCast ? st.activeStages.getLast().activeId : 0;
+                StageRunner.stepAll(server, st, denied);
+                test.assertTrue(!st.activeStages.contains(old) && !VfxServerRuntime.stop(old.vfxInstanceId),
+                        "Depth guard removed old stage and VFX");
+                long armed = st.recasts.peek(player.getUUID(), spec.id(), denied).activeId();
+                test.assertTrue(st.stageInteractions.isEmpty() && armed == expected,
+                        "Depth guard cleanup: pairsEmpty=" + st.stageInteractions.isEmpty()
+                                + ", armed=" + armed + ", expected=" + expected);
+            } finally {
+                for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+            }
+        }
+        test.succeed();
+    }
+
+    private static void recastGuard(GameTestHelper test) {
+        var player = caster(test);
+        var st = new EngineServerState();
+        var spec = loopingStage(false);
+        long now = test.getLevel().getGameTime();
+        try {
+            test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now)
+                    && StageRunner.launch(st, player, field(80, false), 1, -1, now), "Recast and field launched");
+            var loop = st.activeStages.getFirst();
+            for (int i = 0; i < StageInstance.MAX_STAGE_TRANSITIONS_PER_TICK; i++) {
+                test.assertTrue(StageRunner.executeRecast(st, player, spec, loop.activeId, spec.recast(), now),
+                        "Same-tick recast within transition budget");
+            }
+            StageRunner.stepAll(test.getLevel().getServer(), st, now);
+            test.assertTrue(!st.stageInteractions.isEmpty() && st.recasts.isArmed(player.getUUID(), spec.id(), now),
+                    "Contact suppressed and window armed before final recast");
+            test.assertTrue(!StageRunner.executeRecast(st, player, spec, loop.activeId, spec.recast(), now),
+                    "Per-tick guard rejected the next recast");
+            test.assertTrue(!st.activeStages.contains(loop) && !VfxServerRuntime.stop(loop.vfxInstanceId)
+                    && !st.recasts.isArmed(player.getUUID(), spec.id(), now), "Ended recast and VFX");
+            test.assertTrue(st.stageInteractions.isEmpty(), "No orphaned pair before the next tick");
         } finally {
             for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
         }

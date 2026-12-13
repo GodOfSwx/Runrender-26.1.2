@@ -548,7 +548,7 @@
                 "spread": { "$ref": "#/$defs/vec3Const" },
                 "vel": { "$ref": "#/$defs/vec3Const" },
                 "velJitter": { "$ref": "#/$defs/vec3Const" },
-                "accel": { "$ref": "#/$defs/vec3Const" },
+                "accel": { "$ref": "#/$defs/vec3Const", "description": "World-axis acceleration, even when particle.space is LOCAL." },
                 "drag": { "type": "number", "minimum": 0 },
                 "radialSpeed": { "type": "number" },
                 "spinSpeed": { "type": "number" },
@@ -598,6 +598,7 @@
                 "sizeJitter": { "$ref": "#/$defs/particleSizeJitter" },
                 "space": {
                   "type": "string", "default": "WORLD",
+                  "description": "LOCAL rotates the spawn offset and initial velocity with the effect anchor. Existing particles do not follow the anchor. Acceleration is always expressed in world axes.",
                   "anyOf": [{ "enum": ["LOCAL", "WORLD"] }, { "pattern": "^(?:[Ll][Oo][Cc][Aa][Ll]|[Ww][Oo][Rr][Ll][Dd])$" }]
                 },
                 "sizeOverLife": { "$ref": "#/$defs/curve" },

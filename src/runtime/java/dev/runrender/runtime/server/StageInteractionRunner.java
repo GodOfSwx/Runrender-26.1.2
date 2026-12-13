@@ -106,10 +106,11 @@ final class StageInteractionRunner {
             }
         }
 
+        st.beginStagePairBatch();
         try {
             applyDeferredInteractions(st, now);
         } finally {
-            st.flushRetiredStagePairs();
+            st.endStagePairBatch();
         }
     }
 

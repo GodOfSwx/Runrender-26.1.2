@@ -20,9 +20,9 @@ public final class SkillSession {
     private static final double EPSILON = Epsilons.TIME;
 
     private record Input(double time, SignalPayload signal, String parameter, double value,
-                         Vec3 origin, Vec3 forward, boolean liveEdit) {
+                         Vec3 origin, Vec3 forward, boolean liveEdit, boolean movingAnchor) {
         Input(double time, SignalPayload signal, String parameter, double value) {
-            this(time, signal, parameter, value, null, null, false);
+            this(time, signal, parameter, value, null, null, false, false);
         }
     }
 
@@ -249,12 +249,16 @@ public final class SkillSession {
 
     /** Rotates a running flight path at a contact without restarting the phase or its trail. */
     public void scheduleAnchor(double effectTime, Vec3 origin, Vec3 forward) {
+        scheduleAnchor(effectTime, origin, forward, false);
+    }
+
+    public void scheduleAnchor(double effectTime, Vec3 origin, Vec3 forward, boolean movingAnchor) {
         if (origin == null || forward == null) throw new IllegalArgumentException("Missing flight pose");
-        schedule(new Input(effectTime, null, null, 0, origin, forward, false));
+        schedule(new Input(effectTime, null, null, 0, origin, forward, false, movingAnchor));
     }
 
     private void recordLiveParam(double effectTime, String name, double value) {
-        Input edit = new Input(effectTime, null, name, value, null, null, true);
+        Input edit = new Input(effectTime, null, name, value, null, null, true, false);
         // Only coalesce consecutive live edits at this exact cursor. A signal or
         // scheduled input between edits may have observed the earlier value.
         for (int i = nextInput - 1; i >= 0; i--) {
@@ -315,7 +319,8 @@ public final class SkillSession {
                     if (applySignal(input.signal())) anchorChanged = false; // New phase already sampled.
                 } else if (input.origin() != null) {
                     Vec3 p = input.origin();
-                    space.anchorToWorld(p.x(), p.y(), p.z(), input.forward());
+                    if (input.movingAnchor()) space.beginWorldMotion(p, input.forward());
+                    else space.anchorToWorld(p.x(), p.y(), p.z(), input.forward());
                     anchorChanged = true;
                 } else applyParam(input.parameter(), input.value());
             }

@@ -94,6 +94,31 @@ final class ServerLifecycleRegressionTest {
     }
 
     @Test
+    void nestedPairCleanupWaitsForOuterSweepButStandaloneRetirementDoesNot() {
+        var st = new EngineServerState();
+        var pairs = st.stageInteractions;
+        pairs.recordInteraction(1, 2, 0, 10);
+        pairs.recordInteraction(3, 4, 0, 10);
+        st.beginStagePairBatch();
+        try {
+            st.retireStagePairs(1);
+            st.beginStagePairBatch();
+            try {
+                st.retireStagePairs(2);
+            } finally {
+                st.endStagePairBatch();
+            }
+            assertFalse(pairs.canInteract(1, 2, 11));
+        } finally {
+            st.endStagePairBatch();
+        }
+        assertTrue(pairs.canInteract(1, 2, 11));
+        assertFalse(pairs.canInteract(3, 4, 11));
+        st.retireStagePairs(4);
+        assertTrue(pairs.isEmpty());
+    }
+
+    @Test
     void stageTransitionBudgetCapsLoopsAtEightTransitionsPerTick() {
         SkillSpec loopSpec = SkillJsonReader.parseSkill("""
                 {

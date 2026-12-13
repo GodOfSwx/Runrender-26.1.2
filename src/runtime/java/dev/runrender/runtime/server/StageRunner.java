@@ -346,10 +346,11 @@ final class StageRunner {
     static void stepAll(MinecraftServer server, EngineServerState st, long now) {
         drainPendingSalvos(st, now);
         st.dueStageClones.clear();
+        st.beginStagePairBatch();
         try {
             stepActiveStages(server, st, now);
         } finally {
-            st.flushRetiredStagePairs();
+            st.endStagePairBatch();
         }
         try {
             StageInteractionRunner.resolveStepInteractions(server, st, now, LOGGER);
@@ -518,6 +519,14 @@ final class StageRunner {
         return switchToStage(st, inst, caster, target, now);
     }
 
+    // A deferred interaction or recast can hit a guard outside the motion step's exit cleanup.
+    private static void abortGuardedTransition(EngineServerState st, StageInstance inst) {
+        st.activeStages.remove(inst);
+        st.retireStagePairs(inst.activeId);
+        st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
+        VfxServerRuntime.stop(inst.vfxInstanceId);
+    }
+
     static boolean switchToStage(
             EngineServerState st, StageInstance inst, Entity caster, StageTransitions.Target target, long now
     ) {
@@ -532,14 +541,12 @@ final class StageRunner {
             if (st.tracing(inst)) st.trace.event(now, "denied transition: depth limit");
             LOGGER.warn("Blocked stage transition depth limit on skill '{}' activeId={} at stage '{}' (maxDepth={})",
                     inst.spec.id(), inst.activeId, inst.stage().id(), StageContext.DEFAULT_MAX_SPAWN_DEPTH);
-            st.activeStages.remove(inst);
-            VfxServerRuntime.stop(inst.vfxInstanceId);
+            abortGuardedTransition(st, inst);
             return false;
         }
         if (!inst.tryConsumeTransitionBudget(now, LOGGER)) {
             if (st.tracing(inst)) st.trace.event(now, "denied transition: per-tick limit");
-            st.activeStages.remove(inst);
-            VfxServerRuntime.stop(inst.vfxInstanceId);
+            abortGuardedTransition(st, inst);
             return false;
         }
         int nextIdx = inst.spec.indexOfStage(target.nextStageId());

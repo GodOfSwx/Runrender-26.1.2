@@ -86,6 +86,104 @@ final class SyncedVfxPlaybackTest {
         }
     }
 
+    private static final Vec3 TURN = new Vec3(4, 2, 7);
+    private static final Vec3 EAST = new Vec3(1, 0, 0);
+
+    private static VfxPlayback redirected(boolean late) {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","initial_phase":"flight","phases":{
+                  "flight":{"duration":3,"elements":[{"id":"marker","duration":3,
+                    "path":{"kind":"POINT","space":"LOCAL","offset":[0,0,2]},
+                    "plane":{"width":1,"height":1}}],
+                    "transitions":[{"on":"SIGNAL","signal":"land","to":"fixed"}]},
+                  "fixed":{"duration":2,"elements":[{"id":"end","duration":2,
+                    "path":{"kind":"POINT","space":"LOCAL","offset":[0,0,2]},
+                    "plane":{"width":1,"height":1}}]}}}
+                """);
+        var turn = new VfxPayloads.Control(1, VfxPayloads.ControlAction.REDIRECT, 102, "", 0, TURN, EAST);
+        var latest = VfxPayloads.Control.worldPosition(1, 104, new Vec3(10, 5, 9));
+        // A late Start retains the original entity offsets, latest position and historical turn.
+        var start = wire(VfxPayloads.Start.STREAM_CODEC, new VfxPayloads.Start(1, Identifier.parse(def.id()),
+                "", false, 100, 340, late ? VfxPayloads.ANCHOR_WORLD : VfxPayloads.ANCHOR_ENTITY_EYES,
+                late ? -1 : 12, late ? TURN.x : 0, late ? TURN.y : 0, late ? TURN.z : 0, 0, 0, Map.of(),
+                late ? List.of(turn) : List.of(), 2, false, late ? latest : null, 0.5, 1));
+        var pb = new VfxPlayback(1, start.asset(), def, null, false, start.anchorEntityId(), !late,
+                new Vec3(start.x(), start.y(), start.z()), VfxPlayback.Placement.horizontal(0), start.params());
+        pb.syncAnchor(null, start.rightOffset(), start.upOffset(), start.forwardOffset());
+        pb.beginSynced(start, late ? 104 : 101);
+        if (!late) {
+            pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, VfxPayloads.Control.worldPosition(1, 102, TURN)));
+            pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, turn));
+            pb.advanceSynced(102);
+            assertWorldMarker(pb, 1, 6, 7);
+            pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC,
+                    VfxPayloads.Control.worldPosition(1, 103, new Vec3(6, 3, 8))));
+            pb.advanceSynced(103);
+            assertWorldMarker(pb, 0, 6, 7);
+            assertWorldMarker(pb, 0.5f, 7, 7.5);
+            assertWorldMarker(pb, 1, 8, 8);
+            pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, latest));
+            pb.advanceSynced(104);
+            assertWorldMarker(pb, 0.5f, 10, 8.5);
+        }
+        assertEquals(latest.targetPoint(), pb.worldAnchorPosition());
+        assertWorldMarker(pb, 1, 12, 9);
+        return pb;
+    }
+
+    @Test
+    void entityRedirectFollowsAbsoluteWorldPositionsUntilAFixedSignal() {
+        var live = redirected(false);
+        var late = redirected(true);
+        for (var pb : List.of(live, late)) {
+            pb.syncEntityPose(new Vec3(90, 88, 80), 180, 30);
+            pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 103, Vec3.ZERO));
+            pb.advanceSynced(105);
+            assertWorldMarker(pb, 1, 12, 9);
+            var next = VfxPayloads.Control.worldPosition(1, 105, new Vec3(12, 7, 10));
+            pb.acceptSyncedInput(next);
+            pb.advanceSynced(105);
+            assertWorldMarker(pb, 0.5f, 14, 10);
+            pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC,
+                    VfxPayloads.Control.signal(1, 106, "land", new Vec3(16, 3, 2), new Vec3(0, 0, -1))));
+            pb.advanceSynced(106);
+            pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 107, new Vec3(30, 2, 2)));
+            pb.advanceSynced(107);
+            assertEquals("fixed", pb.currentPhase());
+            assertWorldMarker(pb, 1, 16, 0);
+        }
+    }
+
+    @Test
+    void previouslyStaticWorldTurnMovesSmoothlyAndAnUnpairedRedirectRemainsAnalytic() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","phases":{"flight":{"duration":2,"elements":[{
+                  "id":"marker","duration":2,"path":{"kind":"POINT","space":"LOCAL","offset":[0,0,2]},
+                  "plane":{"width":1,"height":1}}]}}}
+                """);
+        for (boolean paired : List.of(false, true)) {
+            var pb = playback(def);
+            pb.beginSynced(start(List.of()), 100);
+            if (paired) pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 102, TURN));
+            pb.acceptSyncedInput(new VfxPayloads.Control(1, VfxPayloads.ControlAction.REDIRECT, 102, "", 0, TURN, EAST));
+            pb.advanceSynced(102);
+            pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 103, new Vec3(8, 2, 9)));
+            pb.advanceSynced(103);
+            assertWorldMarker(pb, 0, 6, 7);
+            assertWorldMarker(pb, 0.5f, paired ? 8 : 6, paired ? 8 : 7);
+            assertWorldMarker(pb, 1, paired ? 10 : 6, paired ? 9 : 7);
+        }
+    }
+
+    @Test
+    void lateTrackerRestoresLatestWorldPositionAfterReplayingTheTurn() {
+        var pb = redirected(true);
+        pb.acceptSyncedInput(VfxPayloads.Control.signal(1, 101, "ignored", Vec3.ZERO));
+        pb.advanceSynced(104);
+        assertEquals(new Vec3(10, 5, 9), pb.worldAnchorPosition());
+        assertWorldMarker(pb, 1, 12, 9);
+    }
+
     @Test
     void aLateRicochetReplaysTheReflectedPathWithoutRestartingTheFlight() {
         var def = VdfJsonReader.load("""

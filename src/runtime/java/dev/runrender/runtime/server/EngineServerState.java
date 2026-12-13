@@ -125,6 +125,7 @@ final class EngineServerState {
     private final LongOpenHashSet retiredStageIds = new LongOpenHashSet();
     private final LongPredicate retiredStage = retiredStageIds::contains;
     private long lastRetiredStageId;
+    private int stagePairBatchDepth;
     final List<StageInteractionResolver.MatchedInteraction> stageMatchScratch = new ArrayList<>();
     final List<LivingEntity> nearbyCountScratch = new ArrayList<>();
     final List<PendingSalvo> pendingSalvos = new ArrayList<>();
@@ -367,15 +368,25 @@ final class EngineServerState {
         return nextActiveInstanceId++;
     }
 
+    void beginStagePairBatch() {
+        stagePairBatchDepth++;
+    }
+
     // Only permanent departures can wait: a transition reuses the ID and can interact again this tick.
     void retireStagePairs(long id) {
         if (stageInteractions.isEmpty()) return;
+        if (stagePairBatchDepth == 0) {
+            // Recasts can exit outside either sweep; no later flush is guaranteed.
+            stageInteractions.clearStage(id);
+            return;
+        }
         lastRetiredStageId = id;
         retiredStageIds.add(id);
     }
 
-    void flushRetiredStagePairs() {
-        if (retiredStageIds.isEmpty()) return;
+    void endStagePairBatch() {
+        if (stagePairBatchDepth > 0) stagePairBatchDepth--;
+        if (stagePairBatchDepth != 0 || retiredStageIds.isEmpty()) return;
         try {
             if (retiredStageIds.size() == 1) stageInteractions.clearStage(lastRetiredStageId);
             else stageInteractions.clearStages(retiredStage);
@@ -390,6 +401,7 @@ final class EngineServerState {
         activeStages.clear();
         stageInteractions.clearAll();
         retiredStageIds.clear();
+        stagePairBatchDepth = 0;
         stageMatchScratch.clear();
         pendingSalvos.clear();
         dueStageClones.clear();
