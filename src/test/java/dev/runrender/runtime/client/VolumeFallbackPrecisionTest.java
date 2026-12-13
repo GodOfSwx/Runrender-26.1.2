@@ -66,6 +66,35 @@ final class VolumeFallbackPrecisionTest {
         }
     }
 
+    @Test
+    void geometryAndVolumeCaptureDoNotChangePlaybackOutput(@TempDir Path dir) throws Exception {
+        ShaderPackCompat.setMode(ShaderPackCompat.Mode.FORCE_VANILLA);
+        VfxPerfMonitor.setEnabled(true);
+        try {
+            var reference = extract(0);
+            assertTrue(VfxPerfMonitor.startCapture(false, true));
+            var measured = extract(0);
+            measured.assertSameAs(reference);
+            VfxPerfMonitor.beginFrameBucket();
+            VfxPerfMonitor.onFramePost(null);
+            VfxPerfMonitor.beginFrameBucket();
+            VfxPerfMonitor.onFramePost(null);
+            var rows = Files.readAllLines(VfxPerfMonitor.saveCapture(dir));
+            String[] first = rows.get(1).split(",", -1);
+            String[] next = rows.get(2).split(",", -1);
+            assertEquals(55, first.length);
+            assertTrue(Long.parseLong(first[48]) >= Long.parseLong(first[28]));
+            assertTrue(Long.parseLong(first[28]) > 0, "Volume extraction still runs the nested measurement");
+            assertEquals("1", first[52], "One input volume for this playback");
+            assertTrue(Long.parseLong(first[9]) >= Long.parseLong(first[48]));
+            for (int i = 40; i < 55; i++) assertEquals("0", next[i], "Geometry must not leak to the next frame");
+        } finally {
+            VfxPerfMonitor.discardCapture();
+            VfxPerfMonitor.setEnabled(false);
+            ShaderPackCompat.resetForTest();
+        }
+    }
+
     private static Vertices extract(double shift) {
         var pb = playback(shift);
         for (int i = 0; i < 4; i++) assertTrue(pb.tick(null));

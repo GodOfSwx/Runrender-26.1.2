@@ -106,3 +106,27 @@ GALAXY, TORUS and SHOCK_SHELL. It still shades every corner that can reach an
 emitted quad, including transparent corners, and keeps the same threshold,
 quad order and budget. Dense shapes keep eager shading. This targets normal or
 overflow CPU slicing, not the AUTO raymarch shaders.
+
+## Optional geometry attribution
+
+`/vdf perf capture start geometry` opts into **both** the volume details above and
+a playback geometry breakdown. `start` (28 columns) and `start volume` (40
+columns) are unchanged; `start geometry` adds 15 columns to the volume format.
+
+- `geom_*_cpu_ns` totals name the playback CPU stage: pose application, elements,
+  ribbon/trail LOD selection, ribbons, arcs, particles, trails and volume.
+  These are inside `geom_ns`, not the cost of the submitted vertex callback or
+  any GPU draw. `geom_element_mesh_cpu_ns` is a **subset** of elements, including
+  mesh cache lookup/baking and CPU extraction/queuing, not GPU time. Particle
+  meshes remain with particles. Likewise volume extraction/slicing timings
+  are nested within the geometry volume stage.
+- `geom_ribbon_points`, `geom_trail_points`, `geom_particle_inputs` and
+  `geom_volume_inputs` describe interpolated inputs before renderer limits.
+  `geom_ribbon_quads` and `geom_trail_quads` count quads emitted by the
+  corresponding playback loops.
+- Run identical warmed Front/6-VFX captures with ordinary `start` and with
+  `start geometry` before comparing the stages. Additional timers and CSV
+  columns can affect the measurement. No new clocks run for geometry
+  breakdown when it is inactive; `start geometry` reserves about 7.5 MiB more
+  than `start volume` at the same bounded frame limit. The offline comparer
+  recognizes the extra columns; neither probe changes the draw path or shader.

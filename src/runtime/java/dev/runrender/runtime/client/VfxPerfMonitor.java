@@ -49,6 +49,7 @@ public final class VfxPerfMonitor {
     private static boolean vertexTiming;
     private static boolean trailLodEnabled; // Experimental quality mode; full detail at startup.
     private static final VfxVolumeFrameSample VOLUME_SAMPLE = new VfxVolumeFrameSample();
+    private static final VfxGeometryFrameSample GEOMETRY_SAMPLE = new VfxGeometryFrameSample();
     private static final VfxFrameCapture CAPTURE = new VfxFrameCapture(VfxFrameCapture.CAPACITY);
     private static ThreadMXBean heapMeter;
 
@@ -298,6 +299,7 @@ public final class VfxPerfMonitor {
 
     private static void clearCpuFrame() {
         if (CAPTURE.isRecordingVolume()) VOLUME_SAMPLE.clear();
+        if (CAPTURE.isRecordingGeometry()) GEOMETRY_SAMPLE.clear();
         frameExtractSubmitCpuNs = 0L;
         framePassCpuNs = 0L;
         frameSubmitCpuNs = frameVertexCpuNs = framePlainVertices = frameTexturedVertices = 0L;
@@ -367,10 +369,13 @@ public final class VfxPerfMonitor {
         if (enabled) frameRibbonLodSegments += segments;
     }
 
-    static boolean startCapture(boolean volume) {
+    static boolean startCapture(boolean volume) { return startCapture(volume, false); }
+
+    static boolean startCapture(boolean volume, boolean geometry) {
         if (!enabled || CAPTURE.isRecording() || CAPTURE.size() != 0) return false;
         VOLUME_SAMPLE.clear();
-        CAPTURE.start(volume);
+        GEOMETRY_SAMPLE.clear();
+        CAPTURE.start(volume || geometry, geometry);
         return true;
     }
 
@@ -403,6 +408,23 @@ public final class VfxPerfMonitor {
                 frameBudgetVertices, frameDroppedQuads, frameLimited, gpuState, validGpuBucket ? FRAME_PASS_MASK[slot] : 0);
         CAPTURE.recordTrailLod(currentGpuFrameSeq, resetEpoch, trailLodEnabled, frameTrailLodPoints, frameRibbonLodSegments);
         CAPTURE.recordVolume(currentGpuFrameSeq, resetEpoch, VOLUME_SAMPLE);
+        CAPTURE.recordGeometry(currentGpuFrameSeq, resetEpoch, GEOMETRY_SAMPLE);
+    }
+
+    static long beginGeometrySample(long afterInterpolation) {
+        return CAPTURE.isRecordingGeometry() ? afterInterpolation : 0L;
+    }
+
+    static long markGeometryStage(long previous, int stage) {
+        if (previous == 0L) return 0L;
+        long now = System.nanoTime();
+        GEOMETRY_SAMPLE.recordTime(stage, now - previous);
+        return now;
+    }
+
+    static void noteGeometryWork(int ribbonPoints, int trailPoints, int particles, int volumes,
+                                 int ribbonQuads, int trailQuads) {
+        GEOMETRY_SAMPLE.recordCounts(ribbonPoints, trailPoints, particles, volumes, ribbonQuads, trailQuads);
     }
 
     static long beginVolumeSample() {

@@ -105,6 +105,18 @@ class ComparisonTest(unittest.TestCase):
         self.path.write_text(HEADER + "1,1,,none,0\n")
         self.assertIn("rows=1 >=25ms=-", self.invoke(self.path, ORDINARY).stdout)
 
+    def test_geometry_detail_keeps_nested_times_and_optional_counts(self):
+        keys = ",geom_ns,geom_elements_cpu_ns,geom_element_mesh_cpu_ns,geom_ribbon_quads"
+        self.path.write_text(HEADER.strip() + keys + "\n"
+                             "1,1,,none,0,400000,240000,110000,21\n")
+        a, b = self.reports(self.path, ORDINARY)
+        section = a["sections"]["capture"]
+        self.assertEqual(.4, section["timers"]["geom_ns"]["p99_ms"])
+        self.assertEqual(.24, section["timers"]["geom_elements_cpu_ns"]["p99_ms"])
+        self.assertEqual(.11, section["timers"]["geom_element_mesh_cpu_ns"]["p99_ms"])
+        self.assertEqual(21, section["counters"]["geom_ribbon_quads"]["total"])
+        self.assertEqual(0, b["sections"]["capture"]["timers"]["geom_element_mesh_cpu_ns"]["n"])
+
     def test_malformed_input_reports_cli_error_without_traceback(self):
         for bad in ("", "frame_ns\n", HEADER.strip() + ",epoch\n", HEADER + "1,1,,none\n",
                     HEADER + "1,1,NaN,none,0\n", HEADER + "1,1,-4,none,0\n",

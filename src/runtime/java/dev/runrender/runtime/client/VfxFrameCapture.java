@@ -22,6 +22,7 @@ final class VfxFrameCapture {
     private final int capacity;
     private long[] rows;
     private long[] volumeRows;
+    private long[] geometryRows;
     private int size;
     private boolean recording;
     private long firstSeq, lastPostNs;
@@ -33,15 +34,19 @@ final class VfxFrameCapture {
 
     boolean isRecording() { return recording; }
     boolean isRecordingVolume() { return recording && volumeRows != null; }
+    boolean isRecordingGeometry() { return recording && geometryRows != null; }
     int size() { return size; }
     boolean isFull() { return size == capacity; }
 
     void start() { start(false); }
 
-    void start(boolean volume) {
+    void start(boolean volume) { start(volume, false); }
+
+    void start(boolean volume, boolean geometry) {
         if (size != 0 || recording) throw new IllegalStateException("Save or discard the previous capture first");
         if (rows == null) rows = new long[Math.multiplyExact(capacity, COLUMNS)];
         volumeRows = volume ? new long[Math.multiplyExact(capacity, VfxVolumeFrameSample.COLUMNS)] : null;
+        geometryRows = geometry ? new long[Math.multiplyExact(capacity, VfxGeometryFrameSample.COLUMNS)] : null;
         firstSeq = lastPostNs = 0L;
         recording = true;
     }
@@ -53,6 +58,7 @@ final class VfxFrameCapture {
         size = 0;
         rows = null;
         volumeRows = null;
+        geometryRows = null;
     }
 
     void recordCpu(long seq, long epoch, long postNs, boolean vertexTiming, long vertexNs, int calls,
@@ -107,6 +113,13 @@ final class VfxFrameCapture {
         sample.copyTo(volumeRows, (size - 1) * VfxVolumeFrameSample.COLUMNS);
     }
 
+    void recordGeometry(long seq, long epoch, VfxGeometryFrameSample sample) {
+        if (geometryRows == null || size == 0) return;
+        int i = (size - 1) * COLUMNS;
+        if (rows[i] != seq || rows[i + 1] != epoch) return;
+        sample.copyTo(geometryRows, (size - 1) * VfxGeometryFrameSample.COLUMNS);
+    }
+
     void recordGpu(long seq, long epoch, long meshNs, long distortionNs, long raymarchNs, long softNs) {
         int i = pendingRow(seq, epoch);
         if (i < 0) return;
@@ -156,6 +169,10 @@ final class VfxFrameCapture {
             out.write(',');
             out.write(VfxVolumeFrameSample.HEADER);
         }
+        if (geometryRows != null) {
+            out.write(',');
+            out.write(VfxGeometryFrameSample.HEADER);
+        }
         out.write('\n');
         for (int row = 0; row < size; row++) {
             int i = row * COLUMNS;
@@ -178,6 +195,13 @@ final class VfxFrameCapture {
                 for (int j = 0; j < VfxVolumeFrameSample.COLUMNS; j++) {
                     out.write(',');
                     out.write(Long.toString(volumeRows[volumeOffset + j]));
+                }
+            }
+            if (geometryRows != null) {
+                int geometryOffset = row * VfxGeometryFrameSample.COLUMNS;
+                for (int j = 0; j < VfxGeometryFrameSample.COLUMNS; j++) {
+                    out.write(',');
+                    out.write(Long.toString(geometryRows[geometryOffset + j]));
                 }
             }
             out.write('\n');

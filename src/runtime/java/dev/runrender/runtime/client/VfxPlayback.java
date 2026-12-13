@@ -782,26 +782,42 @@ public final class VfxPlayback {
             long splitStart = VfxPerfMonitor.beginSample();
             session.sampleBetween(subSnapshots[subIdx], subSnapshots[subIdx + 1], subAlpha, interp);
             long splitAfterSample = splitStart != 0L ? System.nanoTime() : 0L;
+            long geomMark = VfxPerfMonitor.beginGeometrySample(splitAfterSample);
             if (session.state() != SkillSession.State.PAUSED) {
                 space.applySubTickEntityPose(interp, alpha, fraction);
             }
-            submitElements(interp.elements(), useGpuMeshes, frame, distortionAvailable);
+            geomMark = VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.POSE);
+            submitElements(interp.elements(), useGpuMeshes, frame, distortionAvailable, geomMark != 0L);
+            geomMark = VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.ELEMENTS);
             farTrailLod = VfxPerfMonitor.isTrailLodEnabled() && state.pos != null && state.orientation != null
                     && state.projectionMatrix != null && ParticleTrailLod.distant(farTrailLod,
                             geometry.cameraSortDistanceSq(), state.projectionMatrix.m11());
             if (farTrailLod) state.orientation.transform(trailForward.set(0, 0, -1));
+            geomMark = VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.LOD);
             submitRibbons(interp.ribbons(), interp.elements().effectTime());
+            geomMark = VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.RIBBON);
             submitArcs(interp.arcs());
+            geomMark = VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.ARC);
             submitParticles(interp.particles(), useGpuMeshes, frame);
+            geomMark = VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.PARTICLE);
             submitTrails(interp.trails(), state.pos);
-            if (interp.volumes().count() > 0 && (frame == null || frame.fits(4))) submitVolumes(state, interp.volumes());
+            geomMark = VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.TRAIL);
+            if (interp.volumes().count() > 0 && (frame == null || frame.fits(4))) {
+                submitVolumes(state, interp.volumes());
+                VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.VOLUME);
+            }
+            if (geomMark != 0L) {
+                VfxPerfMonitor.noteGeometryWork(interp.ribbons().pointCount(), interp.trails().pointCount(),
+                        interp.particles().count(), interp.volumes().count(),
+                        geometry.ribbonQuads, geometry.particleTrailQuads);
+            }
             if (splitStart != 0L) VfxPerfMonitor.endPlaybackSplit(splitStart, splitAfterSample);
         }
         return geometry;
     }
 
     private void submitElements(FrameBuffer fb, boolean useGpuMeshes, VfxFrameBudget frame,
-                                BooleanSupplier distortionAvailable) {
+                                BooleanSupplier distortionAvailable, boolean timeMeshes) {
         int n = fb.count();
         // Resolve only on the first distortion element; most playbacks never use this pass.
         boolean checkedDistortion = false, drawDistortion = false;
@@ -838,37 +854,42 @@ public final class VfxPlayback {
                 continue;
             }
             if (kind == FrameBuffer.KIND_MESH) {
-                var meshId = texId(fb.meshResource(i));
-                if (meshId == null) continue;
-                Minecraft game = Minecraft.getInstance();
-                ResourceManager rm = game != null ? game.getResourceManager() : null;
-                ObjMesh objMesh = ObjMeshCache.resolve(rm, meshId, fb.axialBeam(i));
-                if (objMesh.quadCount() == 0) continue;
-                var texture = texId(fb.texture(i));
-                if (texture == null && objMesh.defaultTextureMap() != null) {
-                    texture = ObjMeshCache.resolveDefaultTexture(rm, meshId, objMesh.defaultTextureMap());
-                }
-                int argb = color(fb.a(i), fb.r(i), fb.g(i), fb.b(i));
-                double ageSec = fb.age(i);
-                float scrollU = (float) (fb.meshScrollU(i) * ageSec);
-                float scrollV = (float) (fb.meshScrollV(i) * ageSec);
-                var dissolveSpec = fb.meshDissolveSpec(i);
-                if (useGpuMeshes && objMesh.triangleCount() > 0) {
-                    geometry.gpuMesh(objMesh, texture, fb.x(i), fb.y(i), fb.z(i),
-                            fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i),
-                            fb.rawBasis(), i * 9, argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i),
-                            scrollU, scrollV, 1f, 1f, dissolve, dissolveSpec);
-                } else if (dissolveSpec != null) {
-                    geometry.meshDissolveFallback(objMesh, texture, fb.x(i), fb.y(i), fb.z(i),
-                            fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i), fb.rawBasis(), i * 9,
-                            argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i), scrollU, scrollV, dissolve);
-                } else {
-                    boolean translucent = !fb.additive(i) && net.minecraft.util.ARGB.alpha(argb) < GpuMeshCache.TRANSLUCENT_ALPHA_THRESHOLD;
-                    var batch = geometry.meshBatch(texture, fb.additive(i), translucent);
-                    geometry.mesh(batch, objMesh, fb.x(i), fb.y(i), fb.z(i),
-                            fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i),
-                            fb.rawBasis(), i * 9, argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i),
-                            scrollU, scrollV);
+                long meshStart = timeMeshes ? System.nanoTime() : 0L;
+                try {
+                    var meshId = texId(fb.meshResource(i));
+                    if (meshId == null) continue;
+                    Minecraft game = Minecraft.getInstance();
+                    ResourceManager rm = game != null ? game.getResourceManager() : null;
+                    ObjMesh objMesh = ObjMeshCache.resolve(rm, meshId, fb.axialBeam(i));
+                    if (objMesh.quadCount() == 0) continue;
+                    var texture = texId(fb.texture(i));
+                    if (texture == null && objMesh.defaultTextureMap() != null) {
+                        texture = ObjMeshCache.resolveDefaultTexture(rm, meshId, objMesh.defaultTextureMap());
+                    }
+                    int argb = color(fb.a(i), fb.r(i), fb.g(i), fb.b(i));
+                    double ageSec = fb.age(i);
+                    float scrollU = (float) (fb.meshScrollU(i) * ageSec);
+                    float scrollV = (float) (fb.meshScrollV(i) * ageSec);
+                    var dissolveSpec = fb.meshDissolveSpec(i);
+                    if (useGpuMeshes && objMesh.triangleCount() > 0) {
+                        geometry.gpuMesh(objMesh, texture, fb.x(i), fb.y(i), fb.z(i),
+                                fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i),
+                                fb.rawBasis(), i * 9, argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i),
+                                scrollU, scrollV, 1f, 1f, dissolve, dissolveSpec);
+                    } else if (dissolveSpec != null) {
+                        geometry.meshDissolveFallback(objMesh, texture, fb.x(i), fb.y(i), fb.z(i),
+                                fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i), fb.rawBasis(), i * 9,
+                                argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i), scrollU, scrollV, dissolve);
+                    } else {
+                        boolean translucent = !fb.additive(i) && net.minecraft.util.ARGB.alpha(argb) < GpuMeshCache.TRANSLUCENT_ALPHA_THRESHOLD;
+                        var batch = geometry.meshBatch(texture, fb.additive(i), translucent);
+                        geometry.mesh(batch, objMesh, fb.x(i), fb.y(i), fb.z(i),
+                                fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i),
+                                fb.rawBasis(), i * 9, argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i),
+                                scrollU, scrollV);
+                    }
+                } finally {
+                    VfxPerfMonitor.markGeometryStage(meshStart, VfxGeometryFrameSample.ELEMENT_MESH);
                 }
                 continue;
             }

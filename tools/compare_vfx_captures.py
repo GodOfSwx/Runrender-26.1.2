@@ -14,12 +14,17 @@ TIMERS = (
     "frame_ns", "quadbatch_cpu_ns", "interp_ns", "geom_ns", "submit_cpu_ns",
     "extract_and_submit_cpu_ns", "terrain_extract_cpu_ns", "custom_pass_cpu_ns",
     "volume_extract_cpu_ns", "volume_slice_cpu_ns", "raymarch_prepare_cpu_ns",
-    "raymarch_encode_cpu_ns", "raymarch_depth_copy_cpu_ns", "raymarch_composite_cpu_ns", *GPU,
+    "raymarch_encode_cpu_ns", "raymarch_depth_copy_cpu_ns", "raymarch_composite_cpu_ns",
+    "geom_pose_cpu_ns", "geom_elements_cpu_ns", "geom_element_mesh_cpu_ns", "geom_lod_cpu_ns",
+    "geom_ribbon_cpu_ns", "geom_arc_cpu_ns", "geom_particle_cpu_ns", "geom_trail_cpu_ns",
+    "geom_volume_cpu_ns", *GPU,
 )
 COUNTERS = (
     "visible_playbacks", "sampled_playbacks", "budget_limited", "dropped_quads",
     "volume_vanilla_quads", "volume_soft_quads", "volume_overflow_calls",
     "raymarch_full_boxes", "raymarch_half_boxes", "raymarch_depth_copies",
+    "geom_ribbon_points", "geom_trail_points", "geom_particle_inputs", "geom_volume_inputs",
+    "geom_ribbon_quads", "geom_trail_quads",
 )
 REQUIRED = {"frame_seq", "epoch", "frame_ns", "gpu_status", "gpu_pass_mask"}
 RIFT_MS = {"effect": (0, 6300), "preceding": (1680, 2830), "third_volume": (2830, 3980)}
