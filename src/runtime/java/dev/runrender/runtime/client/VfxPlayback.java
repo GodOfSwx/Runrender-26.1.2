@@ -110,15 +110,16 @@ public final class VfxPlayback {
 
         this.session = SkillSession.create(definition, space);
         if (initialParams != null) initialParams.forEach(session::setParam);
+        // A preview created in isolation can later be unlocked and cross an anchor handoff.
+        this.session.setAnchorHandoffListener((from, to, anchor, wx, wy, wz) -> {
+            if (this.space.anchorEntityId < 0) {
+                this.space.anchorToWorld(wx, wy, wz);
+            }
+        });
         if (isolatedPhase != null && !isolatedPhase.isBlank()) {
             this.session.startAtPhase(isolatedPhase, true);
             this.session.setLoopIsolatedPhase(loopIsolated);
         } else {
-            this.session.setAnchorHandoffListener((from, to, anchor, wx, wy, wz) -> {
-                if (this.space.anchorEntityId < 0) {
-                    this.space.anchorToWorld(wx, wy, wz);
-                }
-            });
             this.session.start();
         }
         this.interp = session.newRenderSnapshot();

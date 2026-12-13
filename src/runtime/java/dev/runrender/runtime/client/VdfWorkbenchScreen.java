@@ -122,7 +122,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 () -> ClientVfxManager.setStackMode(!ClientVfxManager.isStackMode()),
                 "Phát 1 hiệu ứng hoặc chồng nhiều hiệu ứng cùng lúc.", ClientVfxManager::isStackMode);
         lockBtn = btn("Khóa", layout.lockBtnX(), layout.row1Y(), layout.lockBtnWidth(), 18,
-                this::toggleLockPhase, "Khóa cô lập pha đang chọn.", ClientVfxManager::isLockPhaseMode);
+                VdfWorkbenchScreen::toggleLockPhase, "Khóa cô lập pha đang chọn.", ClientVfxManager::isLockPhaseMode);
         loopBtn = btn("Lặp", layout.loopBtnX(), layout.row1Y(), layout.loopBtnWidth(), 18,
                 this::toggleLoopPhase, "Tự lặp lại khi hết pha.", ClientVfxManager::isLoopPhaseMode);
 
@@ -357,12 +357,11 @@ public final class VdfWorkbenchScreen extends Screen {
 
     private void selectPhase(String pid) {
         ClientVfxManager.setSelectedPhaseFilter(pid);
-        ClientVfxManager.setLockPhaseMode(pid != null);
         playSelected();
     }
 
     private boolean isPhaseActive(String pid, VfxPlayback pb) {
-        if (pid == null) return !ClientVfxManager.isLockPhaseMode() && ClientVfxManager.getSelectedPhaseFilter() == null;
+        if (pid == null) return !ClientVfxManager.isLockPhaseMode();
         if (pb != null) return pb.isPhaseLocked() && pid.equals(pb.currentPhase());
         return pid.equals(ClientVfxManager.getSelectedPhaseFilter());
     }
@@ -372,13 +371,19 @@ public final class VdfWorkbenchScreen extends Screen {
         return e != null ? e.definition() : null;
     }
 
-    private void toggleLockPhase() {
-        boolean next = !ClientVfxManager.isLockPhaseMode();
-        ClientVfxManager.setLockPhaseMode(next);
+    static void toggleLockPhase() {
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
-        if (pb != null) {
-            pb.isolatePhase(pb.currentPhase(), next, ClientVfxManager.isLoopPhaseMode());
+        if (pb == null) {
+            ClientVfxManager.setSelectedPhaseFilter(null);
+            return;
         }
+        // Unlock from the authored start, even if the preview was created on a later phase.
+        String phase = pb.isPhaseLocked() ? null : pb.currentPhase();
+        boolean paused = pb.isPaused();
+        pb.isolatePhase(phase == null ? pb.definition().initialPhase() : phase,
+                phase != null, ClientVfxManager.isLoopPhaseMode());
+        if (paused) pb.setPaused(true);
+        ClientVfxManager.setSelectedPhaseFilter(phase);
     }
 
     private void toggleLoopPhase() {
@@ -401,7 +406,7 @@ public final class VdfWorkbenchScreen extends Screen {
         Identifier asset = ClientVfxManager.getSelectedAsset();
         if (asset == null) return;
         String ph = ClientVfxManager.getSelectedPhaseFilter();
-        ClientVfxManager.spawnFromWorkbench(asset, ph, ClientVfxManager.isLockPhaseMode() && ph != null, ClientVfxManager.isLoopPhaseMode());
+        ClientVfxManager.spawnFromWorkbench(asset, ph, ph != null, ClientVfxManager.isLoopPhaseMode());
     }
 
     static void stepSelected(int delta) {

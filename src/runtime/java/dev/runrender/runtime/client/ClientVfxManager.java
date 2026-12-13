@@ -104,7 +104,6 @@ public final class ClientVfxManager {
     private static boolean attachFromEyes = false;
     private static boolean markerEnabled = false;
     private static boolean transformOpen = false;
-    private static boolean lockPhaseMode = false;
     private static boolean loopPhaseMode = true;
     private static final Set<Identifier> PINNED = new LinkedHashSet<>();
     private static long pinnedGeneration = 0L;
@@ -329,8 +328,7 @@ public final class ClientVfxManager {
     static boolean isTransformOpen() { return transformOpen; }
     static void toggleTransformOpen() { transformOpen = !transformOpen; }
     static void setTransformOpenIfNeeded(boolean v) { transformOpen = v; }
-    static boolean isLockPhaseMode() { return lockPhaseMode; }
-    static void setLockPhaseMode(boolean v) { lockPhaseMode = v; }
+    static boolean isLockPhaseMode() { return selectedPhaseFilter != null; }
     static boolean isLoopPhaseMode() { return loopPhaseMode; }
     static void setLoopPhaseMode(boolean v) { loopPhaseMode = v; }
     static String getSearchText() { return searchText; }
@@ -338,11 +336,11 @@ public final class ClientVfxManager {
     static Identifier getSelectedAsset() { return selectedAsset; }
     static void setSelectedAsset(Identifier id) {
         if (!Objects.equals(selectedAsset, id)) {
-            selectedPhaseFilter = null;
             lastFixedMarkerAnchor = null;
             selectedAsset = id;
             var match = selectedPlayback();
             selectedLocalId = match == null ? -1 : Math.toIntExact(match.id());
+            selectedPhaseFilter = match != null && match.isPhaseLocked() ? match.currentPhase() : null;
         }
     }
     static String getSelectedPhaseFilter() { return selectedPhaseFilter; }
@@ -412,6 +410,7 @@ public final class ClientVfxManager {
         if (selectedLocalId != id) lastFixedMarkerAnchor = null;
         selectedLocalId = id;
         setSelectedAsset(preview.asset());
+        selectedPhaseFilter = preview.isPhaseLocked() ? preview.currentPhase() : null;
     }
 
     static boolean reloadPreview(VfxPlayback current, SkillDefinition edited) {
