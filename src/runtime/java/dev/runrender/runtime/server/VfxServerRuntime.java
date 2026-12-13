@@ -463,11 +463,29 @@ public final class VfxServerRuntime {
         ChunkPos pos = event.getPos();
         long now = event.getLevel().getGameTime();
         for (ActiveEntry entry : st.active.values()) {
-            if (entry.anchorMode == VfxPayloads.ANCHOR_WORLD
-                    && entry.dimension.equals(dim)
-                    && entry.chunkPos.equals(pos)
-                    && now < entry.expiresAtGameTime) {
+            if (entry.isLiveInChunk(dim, pos, now)) {
                 PacketDistributor.sendToPlayer(player, entry.toStartPayload());
+            }
+        }
+    }
+
+    @SubscribeEvent
+    public static synchronized void onChunkUnWatch(ChunkWatchEvent.UnWatch event) {
+        ServerLevel level = event.getLevel();
+        VfxServerState st = SESSIONS.peek(level.getServer());
+        if (st == null || st.active.isEmpty()) return;
+        ServerPlayer player = event.getPlayer();
+        ChunkPos pos = event.getPos();
+        // ChunkMap fires UnWatch before replacing the view and clearing pending sends.
+        // Skip known unsent chunks, dimension changes and listeners leaving play.
+        if (player.level() != level || !player.connection.isAcceptingMessages()
+                || !level.getChunkSource().chunkMap.isChunkTracked(player, pos.x(), pos.z())) return;
+        ResourceKey<Level> dim = level.dimension();
+        long now = level.getGameTime();
+        for (ActiveEntry entry : st.active.values()) {
+            if (entry.isLiveInChunk(dim, pos, now)) {
+                // Only this watcher leaves. Other viewers and re-entry still need the live entry.
+                PacketDistributor.sendToPlayer(player, VfxPayloads.Control.stop(entry.id));
             }
         }
     }
@@ -574,6 +592,11 @@ public final class VfxServerRuntime {
             this.holdAtEnd = holdAtEnd;
             this.orbit = orbit;
             this.params = params == null ? new LinkedHashMap<>() : new LinkedHashMap<>(params);
+        }
+
+        boolean isLiveInChunk(ResourceKey<Level> dim, ChunkPos pos, long now) {
+            return anchorMode == VfxPayloads.ANCHOR_WORLD && dimension.equals(dim)
+                    && chunkPos.equals(pos) && now < expiresAtGameTime;
         }
 
         VfxPayloads.Start toStartPayload() {
