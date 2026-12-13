@@ -52,6 +52,14 @@ final class TargetSelectorTest {
     }
 
     @Test
+    void almostFullConeStillRejectsTheRearUntilExplicitlyDisabled() {
+        var pool = List.of(cand(1, -2, 1, true, 0, false), cand(2, 4, 1, true, 0, false));
+        assertEquals(1, TargetSelector.pickBestIndex(0, 0.9, 0, 1, 0, 0, Math.cos(Math.toRadians(179.5)),
+                10, null, pool, null));
+        assertEquals(0, TargetSelector.pickBestIndex(0, 0.9, 0, 1, 0, 0, -1, 10, null, pool, null));
+    }
+
+    @Test
     void topKSeesTheBestBeyondScratchCapacityAndKeepsStableOrder() {
         var pool = new ArrayList<Candidate>();
         for (int i = 0; i < 257; i++) pool.add(cand(256 - i, 256 - i, 1, true, 0, false));

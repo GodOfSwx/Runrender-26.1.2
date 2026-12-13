@@ -94,7 +94,7 @@ public final class TargetSelector {
             if (!matchesCondition(c, cond)) continue;
             double distSq = c.distanceSqToPoint(originX, originY, originZ);
             if (distSq > maxDistSq) continue;
-            if (minCos > -0.9999) {
+            if (minCos > -1.0) {
                 double vx = c.centerX() - originX;
                 double vy = c.centerY() - originY;
                 double vz = c.centerZ() - originZ;

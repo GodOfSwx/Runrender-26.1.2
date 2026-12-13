@@ -159,6 +159,58 @@ final class StatusTrackerTest {
     }
 
     @Test
+    void zeroPotencyDotDoesNotBackfillDamageWhenRefreshedByAnotherCaster() {
+        var dot = new StatusSpec.Entry("runrender:burn", StatusSpec.EffectKind.DOT,
+                30, 10, 0.0, 1, StatusSpec.StackRule.REFRESH, "");
+        var pulses = new ArrayList<StatusTracker.PulseEvent>();
+        var expired = new ArrayList<StatusTracker.ExpiredEvent>();
+        UUID casterB = UUID.randomUUID();
+
+        tracker.apply(target, caster, dot, 0);
+        tracker.stepTick(20, pulses, expired);
+        assertTrue(pulses.isEmpty());
+        tracker.apply(target, casterB, dot, 3.0, 20);
+        tracker.stepTick(20, pulses, expired);
+        assertTrue(pulses.isEmpty(), "A processed silent pulse must not be replayed");
+
+        tracker.stepTick(50, pulses, expired);
+        assertEquals(3, pulses.size(), "Only ticks 30, 40 and 50 are damaging");
+        assertTrue(pulses.stream().allMatch(p -> p.damage() == 3.0 && casterB.equals(p.casterUuid())));
+        assertEquals(1, expired.size());
+    }
+
+    @Test
+    void silentDotSkipsOnlyPastSlotsWhenRefreshedBeforeADeferredTick() {
+        var dot = new StatusSpec.Entry("runrender:burn", StatusSpec.EffectKind.DOT,
+                30, 10, 0.0, 1, StatusSpec.StackRule.REFRESH, "");
+        var pulses = new ArrayList<StatusTracker.PulseEvent>();
+        var expired = new ArrayList<StatusTracker.ExpiredEvent>();
+
+        tracker.apply(target, caster, dot, 0);
+        tracker.apply(target, caster, dot, 2.0, 20);
+        tracker.stepTick(20, pulses, expired);
+        assertEquals(1, pulses.size(), "Tick 10 was silent; tick 20 is due and has not run");
+        assertEquals(2.0, pulses.getFirst().damage());
+        tracker.stepTick(20, pulses, expired);
+        assertTrue(pulses.isEmpty());
+    }
+
+    @Test
+    void offIntervalPromotionKeepsOriginalDotCadence() {
+        var dot = new StatusSpec.Entry("runrender:burn", StatusSpec.EffectKind.DOT,
+                30, 10, 0.0, 1, StatusSpec.StackRule.REFRESH, "");
+        var pulses = new ArrayList<StatusTracker.PulseEvent>();
+        var expired = new ArrayList<StatusTracker.ExpiredEvent>();
+
+        tracker.apply(target, caster, dot, 0);
+        tracker.apply(target, caster, dot, 3.0, 26);
+        tracker.stepTick(29, pulses, expired);
+        assertTrue(pulses.isEmpty(), "Skipped silent intervals are not damage");
+        tracker.stepTick(30, pulses, expired);
+        assertEquals(1, pulses.size(), "The next interval is tick 30, not tick 36");
+    }
+
+    @Test
     void extendedMarkEmitsVfxRenewalAndConsumingLastMarkClearsTarget() {
         var mark = new StatusSpec.Entry("runrender:electrified", StatusSpec.EffectKind.MARK,
                 40, 20, 0.0, 3, StatusSpec.StackRule.REFRESH, "runrender:status_electrified");

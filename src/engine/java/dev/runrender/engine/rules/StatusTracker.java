@@ -75,6 +75,13 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
             this.stackRule = spec.stackRule();
             this.statModifiers = spec.statModifiers();
         }
+
+        /** Discard silent slots without shifting the original DoT cadence. */
+        void skipSilentPulsesThrough(long tick) {
+            if (nextPulseTick > tick) return;
+            long slots = 1 + (tick - nextPulseTick) / tickIntervalTicks;
+            nextPulseTick += slots * tickIntervalTicks;
+        }
     }
 
     private final Map<UUID, Map<String, ActiveEntry>> active = new LinkedHashMap<>();
@@ -110,6 +117,10 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
         if (spec.stackRule() == StatusSpec.StackRule.HIGHEST
                 && existing.potency - resolvedPotency >= 1e-6) {
             return new ApplyResult(false, existing.stacks, -1L, false);
+        }
+        // A refresh before stepTick may enable this tick's pulse, but never an earlier silent one.
+        if (existing.kind == StatusSpec.EffectKind.DOT && existing.potency == 0.0 && resolvedPotency > 0.0) {
+            existing.skipSilentPulsesThrough(nowTick - 1L);
         }
         existing.casterUuid = casterUuid;
         existing.stackRule = spec.stackRule();
@@ -168,13 +179,15 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
             Map<String, ActiveEntry> map = targetPair.getValue();
             for (var it = map.values().iterator(); it.hasNext(); ) {
                 ActiveEntry entry = it.next();
-                if (entry.kind == StatusSpec.EffectKind.DOT
-                        && entry.potency > 0.0
-                        && entry.tickIntervalTicks > 0) {
+                if (entry.kind == StatusSpec.EffectKind.DOT && entry.tickIntervalTicks > 0) {
                     long pulseLimit = Math.min(nowTick, entry.expiresTick);
-                    while (entry.nextPulseTick <= pulseLimit) {
-                        outPulses.add(new PulseEvent(targetUuid, entry.casterUuid, entry.id, entry.potency * entry.stacks));
-                        entry.nextPulseTick += entry.tickIntervalTicks;
+                    if (entry.potency == 0.0) {
+                        entry.skipSilentPulsesThrough(pulseLimit);
+                    } else {
+                        while (entry.nextPulseTick <= pulseLimit) {
+                            outPulses.add(new PulseEvent(targetUuid, entry.casterUuid, entry.id, entry.potency * entry.stacks));
+                            entry.nextPulseTick += entry.tickIntervalTicks;
+                        }
                     }
                 }
                 if (nowTick >= entry.expiresTick) {
