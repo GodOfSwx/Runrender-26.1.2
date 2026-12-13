@@ -254,6 +254,13 @@ final class EngineServerState {
         final List<TargetSelector.Candidate> candidates = new ArrayList<>();
         final List<ChainResolver.StrikeEvent> chainStrikes = new ArrayList<>();
         final int[] indices = new int[256];
+        private int[] beamIndices = indices;
+
+        // Beam contacts are filtered before capping. Never change other detectors' scratch capacity.
+        int[] beamIndices(int count) {
+            if (beamIndices.length < count) beamIndices = new int[Math.max(count, beamIndices.length * 2)];
+            return beamIndices;
+        }
 
         void clear() {
             candidates.clear();

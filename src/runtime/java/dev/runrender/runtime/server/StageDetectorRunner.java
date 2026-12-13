@@ -423,6 +423,11 @@ final class StageDetectorRunner {
         }
     }
 
+    private static boolean beamContact(Entity target, Vec3 muzzle, Vec3 end, double hitRadius) {
+        AABB hitbox = target.getBoundingBox().inflate(hitRadius);
+        return hitbox.contains(muzzle) || hitbox.clip(muzzle, end).isPresent();
+    }
+
     private static void stepBeamDetector(EngineServerState st, StageInstance inst, Entity caster, long now) {
         if (!(inst.stage().motion() instanceof SkillMotionSpec.CasterAttached ca)) return;
         Vec3 muzzle = new Vec3(inst.posX, inst.posY, inst.posZ);
@@ -448,12 +453,26 @@ final class StageDetectorRunner {
             DamageSource src = CombatResolver.skillDamageSource(inst.level, caster,
                     fx.meleeDamageSource(), fx.bypassVanillaIframes());
 
-            for (int i = 0; i < candidates.size(); i++) {
+            // Keep uncapped default beams in encounter order. For ranked beams, use the
+            // block-clipped segment itself, not a second LOS probe to each target's center.
+            boolean ranked = det.maxTargets() > 0 || det.selector().priority() != TargetConditionSpec.Priority.NEAREST
+                    || !det.selector().prioritizeStatusId().isEmpty();
+            int count = candidates.size();
+            int[] order = ranked ? scratch.beamIndices(count) : null;
+            if (ranked) {
+                int matches = 0;
+                for (int i = 0; i < count; i++) {
+                    if (beamContact(candidates.get(i), muzzle, end, hitRadius)) order[matches++] = i;
+                }
+                count = TargetSelector.collectMatchedOrdered(muzzle.x, muzzle.y, muzzle.z, det.selector(),
+                        scratch.candidates, det.maxTargets(), order, matches);
+            }
+            for (int k = 0; k < count; k++) {
+                int i = ranked ? order[k] : k;
                 LivingEntity target = (LivingEntity) candidates.get(i);
-                TargetSelector.Candidate cand = scratch.candidates.get(i);
-                if (!TargetSelector.matchesCondition(cand, det.selector())) continue;
-                AABB hitbox = target.getBoundingBox().inflate(hitRadius);
-                if (!hitbox.contains(muzzle) && hitbox.clip(muzzle, end).isEmpty()) continue;
+                if (!ranked && (!TargetSelector.matchesCondition(scratch.candidates.get(i), det.selector())
+                        || !beamContact(target, muzzle, end, hitRadius))) continue;
+                // As for cylinder pulses, claim ICD only for selected targets; do not backfill.
                 if (!CombatResolver.tryClaimHitIcd(st, target, inst, now)) continue;
 
                 double targetDist = muzzle.distanceTo(target.getBoundingBox().getCenter());

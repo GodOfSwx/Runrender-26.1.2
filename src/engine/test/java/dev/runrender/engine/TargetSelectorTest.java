@@ -70,6 +70,30 @@ final class TargetSelectorTest {
     }
 
     @Test
+    void matchedPrefixRanksSparseOriginalIndicesInPlaceWithoutAnImplicitLimit() {
+        var pool = new ArrayList<Candidate>();
+        var matches = new ArrayList<Integer>();
+        for (int i = 0; i < 520; i++) {
+            pool.add(cand(i, i, (i + 1) / 520.0, i != 519, i == 1 ? 1 : 0, false));
+            if (i % 2 != 0) matches.add(i);
+        }
+        var condition = new TargetConditionSpec(false, "test:required", "test:marked", 1, Priority.HIGHEST_HP);
+        int[] indices = new int[pool.size()];
+        for (int seed = 0; seed < 5; seed++) {
+            Collections.shuffle(matches, new Random(seed));
+            for (int cap : new int[]{1, 2, 256, 0}) {
+                Arrays.fill(indices, 518); // High-HP non-contact outside the input prefix.
+                for (int i = 0; i < matches.size(); i++) indices[i] = matches.get(i);
+                int n = TargetSelector.collectMatchedOrdered(0, 0, 0, condition, pool, cap, indices, matches.size());
+                assertEquals(cap == 0 ? 259 : cap, n); // 519 fails the required status.
+                assertEquals(1, indices[0], "Prioritized mark precedes HP ranking");
+                for (int i = 1; i < n; i++) assertEquals(519 - 2 * i, indices[i]);
+            }
+        }
+        assertEquals(0, TargetSelector.collectMatchedOrdered(0, 0, 0, condition, pool, 1, indices, 0));
+    }
+
+    @Test
     void cylinderRejectsOutOfShapePrioritiesBeforeLosAndTopK() {
         var corner = new Candidate(1, 1.3, 0, 1.3, 1.9, 1.8, 1.9, .05, true, 0, false);
         var edge = cand(2, 2.0, .8, true, 0, false);

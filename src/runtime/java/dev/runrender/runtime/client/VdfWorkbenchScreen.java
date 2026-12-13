@@ -26,6 +26,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
     private static final FilterCategory[] FILTERS = FilterCategory.values();
     private static final String[] FILTER_LABELS = {"Tất cả", "★", "N.pha", "Khói", "Lỗi"};
+    private static final String[] COMPACT_FILTER_LABELS = {"Tất", "★", "N.pha", "Khói", "Lỗi"};
     private static final String[] AXES = {"X", "Y", "Z", "Yaw"};
     private static final int[] AXIS_COLORS = {0xE89E99, 0xA0D4AA, 0x9BBFEC, 0xE8C87A};
 
@@ -36,6 +37,8 @@ public final class VdfWorkbenchScreen extends Screen {
     private FilterCategory activeFilter = FilterCategory.ALL;
 
     private EditBox search;
+    private final WorkbenchButton[] filters = new WorkbenchButton[FILTERS.length];
+    private boolean paramsAvailable;
     private WorkbenchButton instantBtn, paramsBtn, stackBtn, lockBtn, loopBtn;
     private WorkbenchButton playBtn, stepBackBtn, stepFwdBtn, restartBtn, stopBtn, markerBtn, reloadBtn, xyzBtn;
     private WorkbenchButton resetXyzBtn, fixedBtn, followBtn, pointBtn, zeroYawBtn;
@@ -98,21 +101,18 @@ public final class VdfWorkbenchScreen extends Screen {
         paramsBtn = btn("Tham số", layout.paramsButtonX(), layout.searchY(), layout.paramsButtonWidth(), layout.searchHeight(),
                 this::openParameters, "Chỉnh tham số cho bản xem trước của VDF đang chọn.", null);
 
-        int avail = layout.vdfInnerWidth() - (FILTERS.length - 1) * 2;
+        String[] labels = layout.vdfWidth() < 176 ? COMPACT_FILTER_LABELS : FILTER_LABELS;
         int[] textWidths = new int[FILTERS.length];
         int sumText = 0;
         for (int i = 0; i < FILTERS.length; i++) {
-            textWidths[i] = this.font.width(FILTER_LABELS[i]);
+            textWidths[i] = this.font.width(labels[i]);
             sumText += textWidths[i];
         }
-        int extraTotal = Math.max(0, avail - sumText);
         int cx = layout.vdfInnerX();
         for (int i = 0; i < FILTERS.length; i++) {
-            int cw = i == FILTERS.length - 1
-                    ? (layout.vdfX() + layout.vdfWidth() - 8 - cx)
-                    : textWidths[i] + (extraTotal * (i + 1) / FILTERS.length - extraTotal * i / FILTERS.length);
+            int cw = layout.chipWidth(i, FILTERS.length, textWidths[i], sumText);
             FilterCategory cat = FILTERS[i];
-            btn(FILTER_LABELS[i], cx, layout.chipY(), cw, layout.chipHeight(),
+            filters[i] = btn(labels[i], cx, layout.chipY(), cw, layout.chipHeight(),
                     () -> { activeFilter = cat; listOffset = 0; },
                     "Lọc: " + FILTER_LABELS[i], () -> activeFilter == cat);
             cx += cw + 2;
@@ -150,14 +150,14 @@ public final class VdfWorkbenchScreen extends Screen {
         // Popover: Tọa độ & Bám
         resetXyzBtn = btn("XYZ=0", layout.resetXyzBtnX(), layout.resetXyzBtnY(), 44, 14,
                 this::resetAllTransforms, "Đưa X, Y, Z, Yaw về 0.", null);
-        fixedBtn = btn("Cố định", layout.popInnerX(), layout.followRowY(), layout.popHalfWidth(), 16,
+        fixedBtn = btn("Cố định", layout.popInnerX(), layout.followRowY(), layout.popHalfWidth(), layout.popButtonHeight(),
                 () -> applyAttachMode(false), "Đặt cố định trước điểm ngắm.", () -> !ClientVfxManager.isAttachToMe());
-        followBtn = btn("Theo người", layout.popRightColX(), layout.followRowY(), layout.popRightColWidth(), 16,
+        followBtn = btn("Theo người", layout.popRightColX(), layout.followRowY(), layout.popRightColWidth(), layout.popButtonHeight(),
                 () -> applyAttachMode(true), "Bám theo nhân vật.", ClientVfxManager::isAttachToMe);
-        pointBtn = btn("Điểm:Thân", layout.popInnerX(), layout.pointRowY(), layout.popHalfWidth(), 16,
+        pointBtn = btn("Điểm:Thân", layout.popInnerX(), layout.pointRowY(), layout.popHalfWidth(), layout.popButtonHeight(),
                 () -> { ClientVfxManager.toggleAttachPoint(); respawnOrSyncSelected(); },
                 "Chuyển điểm neo: Thân / Mắt.", null);
-        zeroYawBtn = btn("Xoay=0°", layout.popRightColX(), layout.pointRowY(), layout.popRightColWidth(), 16,
+        zeroYawBtn = btn("Xoay=0°", layout.popRightColX(), layout.pointRowY(), layout.popRightColWidth(), layout.popButtonHeight(),
                 () -> {
                     setAxis(3, 0.0);
                     syncSlidersFromState();
@@ -166,9 +166,9 @@ public final class VdfWorkbenchScreen extends Screen {
         for (int a = 0; a < 4; a++) {
             double initVal = readAxis(a);
             sliders[a] = addRenderableWidget(new TransformSlider(
-                    layout.popInnerX() + 24,
+                    layout.sliderX(),
                     layout.popAxisTop() + a * layout.popAxisStride(),
-                    layout.popInnerWidth() - 56,
+                    layout.sliderWidth(),
                     layout.popAxisHeight(),
                     a, initVal));
         }
@@ -270,18 +270,25 @@ public final class VdfWorkbenchScreen extends Screen {
 
         instantBtn.setMessage(Component.literal(ClientVfxManager.isSingleClickPlay() ? "Chạm phát" : "Nhấp đúp"));
         stackBtn.setMessage(Component.literal(ClientVfxManager.isStackMode() ? "Chồng" : "1 VFX"));
-        playBtn.setMessage(Component.literal(pb != null && !pb.isPaused() ? "⏸ Dừng" : "▶ Chạy"));
+        boolean playing = pb != null && !pb.isPaused();
+        playBtn.setMessage(Component.literal(layout.compactTransport()
+                ? (playing ? "⏸" : "▶") : (playing ? "⏸ Dừng" : "▶ Chạy")));
         playBtn.active = sel != null;
         stepBackBtn.active = stepFwdBtn.active = restartBtn.active = (sel != null);
         stopBtn.active = ClientVfxManager.hasActiveLocal();
         reloadBtn.active = !reloadInFlight;
-        xyzBtn.setMessage(Component.literal(ClientVfxManager.isTransformOpen() ? "XYZ ▾" : "XYZ ▸"));
-
         boolean pop = ClientVfxManager.isTransformOpen();
+        xyzBtn.setMessage(Component.literal(layout.compactTransport() ? "XYZ" : (pop ? "XYZ ▾" : "XYZ ▸")));
+
+        boolean drawer = layout.drawerVisible(pop);
+        instantBtn.visible = search.visible = drawer;
+        paramsBtn.visible = drawer && paramsAvailable;
+        for (WorkbenchButton filter : filters) filter.visible = drawer;
         resetXyzBtn.visible = fixedBtn.visible = followBtn.visible = pointBtn.visible = zeroYawBtn.visible = pop;
         for (TransformSlider s : sliders) {
             if (s != null) s.visible = pop;
         }
+        if (getFocused() instanceof AbstractWidget focused && !focused.visible) setFocused(null);
         if (pop) {
             pointBtn.active = ClientVfxManager.isAttachToMe();
             pointBtn.setMessage(Component.literal(ClientVfxManager.isAttachFromEyes() ? "Điểm:Mắt" : "Điểm:Thân"));
@@ -298,8 +305,8 @@ public final class VdfWorkbenchScreen extends Screen {
         builtForPlayback = pb;
 
         SkillDefinition def = pb != null ? pb.definition() : findDefinition(asset);
-        paramsBtn.visible = def != null && !def.params().isEmpty();
-        search.setWidth(layout.searchWidth() - (paramsBtn.visible ? layout.paramsButtonWidth() + 3 : 0));
+        paramsAvailable = def != null && !def.params().isEmpty();
+        search.setWidth(layout.searchWidth() - (paramsAvailable ? layout.paramsButtonWidth() + 3 : 0));
         if (def == null) return;
 
         int x = layout.phasesX();
@@ -473,10 +480,7 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private int rowIndexAt(double mx, double my, List<VdfAssetCatalog.Entry> entries) {
-        if (mx < layout.vdfInnerX() || mx >= layout.vdfInnerX() + layout.vdfInnerWidth() - 6 || my < layout.listTop()) return -1;
-        int r = (int) ((my - layout.listTop()) / VdfWorkbenchLayout.ROW_HEIGHT);
-        int idx = r + listOffset;
-        return r >= 0 && r < layout.rows() && idx >= 0 && idx < entries.size() ? idx : -1;
+        return layout.rowIndexAt(mx, my, ClientVfxManager.isTransformOpen(), listOffset, entries.size());
     }
 
     @Override
@@ -495,8 +499,8 @@ public final class VdfWorkbenchScreen extends Screen {
             VfxPerfMonitor.drawHudCentered(g, this.font, this.width, layout.statusPillY(),
                     layout.vdfX() - 6, layout.statusPillY() + 24);
         }
-        drawTopRightVdfDrawer(g, entries);
-        drawBottomDock(g);
+        if (layout.drawerVisible(ClientVfxManager.isTransformOpen())) drawTopRightVdfDrawer(g, entries);
+        drawBottomDock(g, mx, my);
         if (ClientVfxManager.isTransformOpen()) {
             drawTransformPopover(g);
         }
@@ -530,10 +534,13 @@ public final class VdfWorkbenchScreen extends Screen {
         }
 
         int px = layout.statusPillX(), py = layout.statusPillY();
-        int pw = Math.min(layout.statusPillMaxWidth(), this.font.width(text) + 14);
-        g.fill(px, py, px + pw, py + 20, err ? 0xEE35161B : 0xCC111B29);
+        int ph = layout.statusPillHeight();
+        int maxWidth = layout.drawerVisible(ClientVfxManager.isTransformOpen())
+                ? layout.statusPillMaxWidth() : width - 2 * px;
+        int pw = Math.min(maxWidth, this.font.width(text) + 14);
+        g.fill(px, py, px + pw, py + ph, err ? 0xEE35161B : 0xCC111B29);
         g.fill(px, py, px + pw, py + 1, err ? 0xFFB85A64 : 0x804F6481);
-        g.text(this.font, this.font.plainSubstrByWidth(text, pw - 12), px + 6, py + 6, err ? 0xFFFFB4B4 : 0xFFE6F1FF);
+        g.text(this.font, this.font.plainSubstrByWidth(text, pw - 12), px + 6, py + (ph - 8) / 2, err ? 0xFFFFB4B4 : 0xFFE6F1FF);
     }
 
     private VdfAssetCatalog.Entry findEntry(Identifier id) {
@@ -550,7 +557,10 @@ public final class VdfWorkbenchScreen extends Screen {
         g.fill(vx, vy, vr, vb, 0xEC111B29);
         g.fill(vx, vy, vr, vy + 19, 0xEE1F2E44);
         g.outline(vx, vy, layout.vdfWidth(), layout.vdfHeight(), 0x804F6481);
-        g.text(this.font, "Bảng VFX · " + entries.size(), layout.vdfInnerX(), vy + 6, 0xFFECF4FF);
+        String title = "Bảng VFX · " + entries.size();
+        int titleWidth = layout.instantBtnX() - layout.vdfInnerX() - 3;
+        if (font.width(title) > titleWidth) title = "VFX · " + entries.size();
+        g.text(this.font, font.plainSubstrByWidth(title, titleWidth), layout.vdfInnerX(), vy + 6, 0xFFECF4FF);
 
         Identifier sel = ClientVfxManager.getSelectedAsset();
         int safeOffset = clampListOffset(listOffset, entries.size(), rowsVis);
@@ -600,13 +610,14 @@ public final class VdfWorkbenchScreen extends Screen {
         }
     }
 
-    private void drawBottomDock(GuiGraphicsExtractor g) {
+    private void drawBottomDock(GuiGraphicsExtractor g, int mx, int my) {
         int dx = layout.dockX(), dy = layout.dockY(), dr = dx + layout.dockWidth(), db = dy + layout.dockHeight();
         g.fill(dx, dy, dr, db, 0xEC111B29);
         g.fill(dx, dy, dr, dy + 1, 0x80587091);
 
         if (phaseButtons.isEmpty()) {
-            g.text(this.font, "Pha: Chọn một VDF ở Bảng VFX", layout.phasesX() + 2, layout.row1Y() + 5, 0xFF8BA0BA);
+            g.text(this.font, font.plainSubstrByWidth("Pha: Chọn một VDF ở Bảng VFX", layout.phasesMaxWidth() - 2),
+                    layout.phasesX() + 2, layout.row1Y() + 5, 0xFF8BA0BA);
         }
 
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
@@ -617,7 +628,12 @@ public final class VdfWorkbenchScreen extends Screen {
         g.fill(tx, ty - 2, tx + tw, ty + 2, 0xFF233246);
         if (fw > 0) g.fill(tx, ty - 2, tx + fw, ty + 2, 0xFF66B2FF);
         g.fill(tx + fw - 2, ty - 5, tx + fw + 3, ty + 5, 0xFFEAF4FF);
-        g.text(this.font, String.format(Locale.ROOT, "%.2fs/%.2fs", curT, totT), tx + tw + 6, layout.row2Y() + 6, 0xFFCCDDF0);
+        String time = String.format(Locale.ROOT, "%.2fs/%.2fs", curT, totT);
+        if (layout.timeFits(font.width(time))) {
+            g.text(this.font, time, tx + tw + 6, layout.row2Y() + 6, 0xFFCCDDF0);
+        } else if (layout.scrubberAt(mx, my)) {
+            g.setTooltipForNextFrame(font, Component.literal(time), mx, my);
+        }
     }
 
     private void drawTransformPopover(GuiGraphicsExtractor g) {
@@ -625,7 +641,8 @@ public final class VdfWorkbenchScreen extends Screen {
         g.fill(px, py, pr, pb, 0xF2121D2C);
         g.fill(px, py, pr, py + 18, 0xF0203047);
         g.outline(px, py, layout.popWidth(), layout.popHeight(), 0x806284AD);
-        g.text(this.font, "Tọa độ & Bám", layout.popInnerX(), py + 5, 0xFFECF4FF);
+        g.text(this.font, font.plainSubstrByWidth("Tọa độ & Bám", layout.resetXyzBtnX() - layout.popInnerX() - 3),
+                layout.popInnerX(), py + 5, 0xFFECF4FF);
 
         for (int a = 0; a < 4; a++) {
             int ry = layout.popAxisTop() + a * layout.popAxisStride();
@@ -652,8 +669,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
         if (e.button() == 0) {
             double mx = e.x(), my = e.y();
-            int tx = layout.scrubberX(), tw = layout.scrubberTrackWidth(), ty = layout.row2Y();
-            if (mx >= tx && mx <= tx + tw && my >= ty && my <= ty + layout.controlHeight()) {
+            if (layout.scrubberAt(mx, my)) {
                 setFocused(null);
                 if (search != null) search.setFocused(false);
                 finishScrub();
@@ -724,8 +740,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
     @Override
     public boolean mouseScrolled(double mx, double my, double h, double v) {
-        if (mx >= layout.vdfX() && mx <= layout.vdfX() + layout.vdfWidth()
-                && my >= layout.listTop() && my <= layout.vdfY() + layout.vdfHeight()) {
+        if (layout.scrollsListAt(mx, my, ClientVfxManager.isTransformOpen())) {
             var entries = filteredEntries();
             listOffset = clampListOffset(listOffset - (int) Math.signum(v) * 2, entries.size(), layout.rows());
             return true;
@@ -741,7 +756,7 @@ public final class VdfWorkbenchScreen extends Screen {
         }
         int key = e.key();
         if (search == null || !search.isFocused()) {
-            if (key == GLFW.GLFW_KEY_SLASH && search != null) {
+            if (key == GLFW.GLFW_KEY_SLASH && search != null && search.visible) {
                 setFocused(search);
                 search.setFocused(true);
                 return true;
@@ -756,7 +771,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 syncDynamicState();
                 return true;
             }
-            if (key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN) {
+            if ((key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN) && layout.drawerVisible(ClientVfxManager.isTransformOpen())) {
                 stepEffect(key == GLFW.GLFW_KEY_UP ? -1 : 1);
                 return true;
             }
