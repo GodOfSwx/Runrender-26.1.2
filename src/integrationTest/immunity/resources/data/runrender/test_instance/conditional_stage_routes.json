@@ -4,5 +4,5 @@
   "function": "runrender:conditional_stage_routes",
   "max_ticks": 120,
   "required": true,
-  "structure": "minecraft:empty"
+  "structure": "runrender:arena"
 }

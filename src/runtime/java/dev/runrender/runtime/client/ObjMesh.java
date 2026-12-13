@@ -30,6 +30,7 @@ public final class ObjMesh {
     private final int[] triIndices;
 
     private final String defaultTextureMap;
+    private final double boundingRadius;
     private final float minY;
     private final float inverseHeight;
 
@@ -55,15 +56,20 @@ public final class ObjMesh {
         // Only baked face vertices count; unused OBJ vertex declarations must not move the pivot.
         float low = Float.POSITIVE_INFINITY;
         float high = Float.NEGATIVE_INFINITY;
+        double maxSquared = 0;
         for (int i = 1; i < positions.length; i += 3) {
+            double x = positions[i - 1], y = positions[i], z = positions[i + 1];
+            maxSquared = Math.max(maxSquared, x * x + y * y + z * z);
             low = Math.min(low, positions[i]);
             high = Math.max(high, positions[i]);
         }
+        this.boundingRadius = Math.sqrt(maxSquared);
         this.minY = Float.isFinite(low) ? low : 0.0f;
         double span = (double) high - low;
         this.inverseHeight = Double.isFinite(span) && span > 1e-6 ? (float) (1.0 / span) : 0.0f;
     }
 
+    double boundingRadius() { return boundingRadius; }
     public int quadCount() { return quadCount; }
     public float[] positions() { return positions; }
     public float[] normals() { return normals; }

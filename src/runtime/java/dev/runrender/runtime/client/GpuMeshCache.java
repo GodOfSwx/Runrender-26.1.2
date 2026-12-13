@@ -80,7 +80,7 @@ final class GpuMeshCache {
             .putVec4()
             .get();
 
-    private static final Identifier WHITE_TEXTURE_ID = Identifier.fromNamespaceAndPath(RunRenderMod.ID, "dynamic/gpu_mesh_white");
+    static final Identifier WHITE_TEXTURE_ID = Identifier.fromNamespaceAndPath(RunRenderMod.ID, "dynamic/gpu_mesh_white");
 
     private static final Map<ObjMesh, GpuMesh> MESH_CACHE = new IdentityHashMap<>();
     private static DynamicUniformStorage<MeshParamsUniform> meshParamsStorage;
@@ -159,6 +159,15 @@ final class GpuMeshCache {
         }
     }
 
+    static void ensureWhiteTexture(Minecraft client) {
+        if (!whiteTextureRegistered && client != null) {
+            NativeImage white = new NativeImage(1, 1, false);
+            white.setPixel(0, 0, 0xFFFFFFFF);
+            client.getTextureManager().register(WHITE_TEXTURE_ID, new DynamicTexture(() -> "runrender_gpu_mesh_white", white));
+            whiteTextureRegistered = true;
+        }
+    }
+
     static void renderAll(List<VfxGeometry> geometries, Matrix4fc cameraModelView) {
         if (!ShaderPackCompat.useCustomGpuPipelines() || geometries == null || geometries.isEmpty()) return;
         GpuDevice device = RenderSystem.tryGetDevice();
@@ -178,12 +187,7 @@ final class GpuMeshCache {
         }
 
         var texMgr = mc.getTextureManager();
-        if (!whiteTextureRegistered) {
-            NativeImage white = new NativeImage(1, 1, false);
-            white.setPixel(0, 0, 0xFFFFFFFF);
-            texMgr.register(WHITE_TEXTURE_ID, new DynamicTexture(() -> "runrender_gpu_mesh_white", white));
-            whiteTextureRegistered = true;
-        }
+        ensureWhiteTexture(mc);
 
         var dynamicUniforms = RenderSystem.getDynamicUniforms();
         int idx = 0;

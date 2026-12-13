@@ -75,6 +75,7 @@ public final class ClientVfxManager {
     // An admitted effect is never evicted to make room for an unrelated start.
     private static final int MAX_SYNCED = 64;
     private static final SyncedVfxBudget SYNCED_BUDGET = new SyncedVfxBudget(MAX_SYNCED, 8, 8, 2);
+    private static final PlaybackFrustum FRUSTUM = new PlaybackFrustum();
     private static final VfxPlayback[] NEAREST_FIRST = new VfxPlayback[MAX_SYNCED + MAX_LOCAL];
     private static final double PRIORITY_DISTANCE_SQ = 16.0 * 16.0;
 
@@ -960,6 +961,7 @@ public final class ClientVfxManager {
     /** Spend the budget near-to-far, then draw far-to-near. Both sorts preserve equal-distance ties. */
     static int extractPlaybacks(Map<?, VfxPlayback> synced, Map<?, VfxPlayback> local,
                                 CameraRenderState camera, float fraction, List<VfxGeometry> out, VfxFrameBudget frame) {
+        FRUSTUM.prepare(camera);
         int visible = collectVisible(synced, camera, 0);
         visible = collectVisible(local, camera, visible);
         try {
@@ -986,7 +988,7 @@ public final class ClientVfxManager {
         for (int i = 0; i < count; i++) {
             VfxPlayback pb = activeScratch[i];
             activeScratch[i] = null;
-            if (!pb.isRenderable()) continue;
+            if (!pb.isRenderable() || !pb.inView(FRUSTUM)) continue;
             double distance = pb.cameraDistanceSq(camera);
             pb.geometry().setCameraSortDistanceSq(distance);
             int j = visible;

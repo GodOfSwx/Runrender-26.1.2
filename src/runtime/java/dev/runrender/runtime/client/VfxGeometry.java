@@ -19,6 +19,7 @@ import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import dev.runrender.presentation.RibbonSpline;
 import dev.runrender.runtime.RunRenderMod;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
@@ -63,6 +64,7 @@ public final class VfxGeometry {
             .withDepthStencilState(new DepthStencilState(CompareOp.LESS_THAN_OR_EQUAL, false))
             .build();
 
+    private static final RenderType VANILLA_COLOR = RenderTypes.entityTranslucentEmissive(GpuMeshCache.WHITE_TEXTURE_ID);
     private static final RenderType ADDITIVE_COLOR = RenderType.create(
             "runrender_additive_color",
             RenderSetup.builder(ADDITIVE_COLOR_PIPELINE).createRenderSetup());
@@ -250,7 +252,8 @@ public final class VfxGeometry {
                 .useOverlay()
                 .sortOnUpload()
                 .createRenderSetup();
-        QuadBatch batch = new QuadBatch(this, RenderType.create("runrender_ribbon_repeat", setup), true);
+        RenderType repeat = RenderType.create("runrender_ribbon_repeat", setup);
+        QuadBatch batch = new QuadBatch(this, repeat, repeat);
         repeatingRibbonBatches.put(texture, batch);
         return batch;
     }
@@ -304,7 +307,7 @@ public final class VfxGeometry {
                     .createRenderSetup();
             return RenderType.create("runrender_mesh_textured_solid", setup);
         });
-        return new QuadBatch(this, renderType, true);
+        return new QuadBatch(this, renderType, RenderTypes.entityTranslucentEmissive(texture));
     }
 
     private QuadBatch createTexturedAdditiveBatch(Identifier texture) {
@@ -315,7 +318,7 @@ public final class VfxGeometry {
                     .createRenderSetup();
             return RenderType.create("runrender_mesh_textured_additive", setup);
         });
-        return new QuadBatch(this, renderType, true);
+        return new QuadBatch(this, renderType, RenderTypes.entityTranslucentEmissive(texture));
     }
 
     private QuadBatch[] drawBatches() {
@@ -1758,6 +1761,10 @@ public final class VfxGeometry {
 
         void submit(SubmitCustomGeometryEvent event) {
             sharedType = null;
+            if (!ShaderPackCompat.useCustomGpuPipelines()) {
+                for (int i = 0; i < size(); i++) get(i).submit(event);
+                return;
+            }
             for (int i = 0; i < size(); i++) {
                 for (QuadBatch batch : get(i).drawBatches()) {
                     if (batch.vertexCount == 0) continue;
@@ -1791,12 +1798,20 @@ public final class VfxGeometry {
     }
 
     void submit(SubmitCustomGeometryEvent event) {
-        for (QuadBatch batch : drawBatches()) submitBatch(event, batch);
-    }
-
-    private static void submitBatch(SubmitCustomGeometryEvent event, QuadBatch batch) {
-        if (batch.vertexCount > 0) {
-            event.getSubmitNodeCollector().submitCustomGeometry(event.getPoseStack(), batch.renderType, batch);
+        boolean vanilla = !ShaderPackCompat.useCustomGpuPipelines();
+        for (QuadBatch batch : drawBatches()) {
+            if (batch.vertexCount == 0) continue;
+            if (vanilla) {
+                // Iris recognizes the entity pipeline but not debug_quads or our color-only pipelines.
+                RenderType type = batch.vanillaType;
+                if (type == null) {
+                    GpuMeshCache.ensureWhiteTexture(Minecraft.getInstance());
+                    type = VANILLA_COLOR;
+                }
+                event.getSubmitNodeCollector().submitCustomGeometry(event.getPoseStack(), type, batch.vanillaRenderer);
+            } else {
+                event.getSubmitNodeCollector().submitCustomGeometry(event.getPoseStack(), batch.renderType, batch);
+            }
         }
     }
 
@@ -1837,6 +1852,10 @@ public final class VfxGeometry {
             return renderType;
         }
         private final boolean textured;
+        private final RenderType vanillaType;
+        // Capture the vertex layout on submission. A shader toggle can happen before deferred drawing.
+        private final SubmitNodeCollector.CustomGeometryRenderer vanillaRenderer =
+                (pose, vertices) -> writeVertices(pose, vertices, true);
         private final Vector3f position = new Vector3f(), normal = new Vector3f();
         private float[] data = new float[64 * 5];
         private int[] colors = new int[64];
@@ -1847,15 +1866,17 @@ public final class VfxGeometry {
             this.owner = owner;
             this.textured = texture != null;
             this.renderType = textured ? RenderTypes.entityTranslucentEmissive(texture) : RenderTypes.debugQuads();
+            this.vanillaType = textured ? renderType : null;
         }
 
         private QuadBatch(VfxGeometry owner, RenderType customType) {
-            this(owner, customType, false);
+            this(owner, customType, null);
         }
 
-        private QuadBatch(VfxGeometry owner, RenderType customType, boolean textured) {
+        private QuadBatch(VfxGeometry owner, RenderType customType, RenderType vanillaType) {
             this.owner = owner;
-            this.textured = textured;
+            this.textured = vanillaType != null;
+            this.vanillaType = vanillaType;
             this.renderType = customType;
         }
 
@@ -1886,6 +1907,10 @@ public final class VfxGeometry {
 
         @Override
         public void render(PoseStack.Pose pose, VertexConsumer vertices) {
+            writeVertices(pose, vertices, textured);
+        }
+
+        private void writeVertices(PoseStack.Pose pose, VertexConsumer vertices, boolean textured) {
             long heapStart = VfxPerfMonitor.beginHeapSample();
             long vertexStart = VfxPerfMonitor.beginVertexWrite();
             if (textured) pose.transformNormal(0, 1, 0, normal);

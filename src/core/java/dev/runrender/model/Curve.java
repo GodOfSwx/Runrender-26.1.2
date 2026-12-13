@@ -90,6 +90,13 @@ public final class Curve {
     public boolean isConstant() { return times.length == 1; }
     public int pointCount() { return times.length; }
 
+    /** Upper bound including peaks between adjacent simulation samples. */
+    public double maximum() {
+        double max = values[0];
+        for (int i = 1; i < values.length; i++) max = Math.max(max, values[i]);
+        return max;
+    }
+
     /** Checks every authored keyframe, even one narrower than a baked LUT interval. */
     boolean valuesInRange(double min, double max) {
         for (double value : values) {

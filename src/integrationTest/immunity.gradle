@@ -3,5 +3,14 @@ gradle.projectsEvaluated {
     def p = gradle.rootProject
     p.sourceSets.main.java.srcDir(p.file('src/integrationTest/immunity/java'))
     p.sourceSets.main.resources.srcDir(p.file('src/integrationTest/immunity/resources'))
+    // -PgameTestRepeats=20 runs each RunRender case once per round on the same server.
+    // Large fixtures use runrender:arena (42 x 1 x 42, one air block) so the grid leaves
+    // space for actors, projectiles and terrain outside minecraft:empty's 1 x 1 footprint.
+    def repeats = p.providers.gradleProperty('gameTestRepeats')
+    if (repeats.isPresent()) {
+        def count = repeats.get().toInteger()
+        if (count < 1) throw new GradleException('gameTestRepeats must be positive')
+        p.neoForge.runs.gameTestServer.programArguments.addAll '--tests', 'runrender:*', '--repeatCount', count.toString()
+    }
     p.neoForge.runs.gameTestServer.gameDirectory = p.file('build/immunity-gametest')
 }

@@ -4,5 +4,5 @@
   "function": "runrender:caster_echo_support",
   "max_ticks": 60,
   "required": true,
-  "structure": "minecraft:empty"
+  "structure": "runrender:arena"
 }
