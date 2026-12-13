@@ -175,7 +175,6 @@ public final class ObjMesh {
             } else if (c0 == 'f' && a + 1 < b && isWs(objSource.charAt(a + 1))) {
                 int vCount = rawPos.size / 3;
                 int vtCount = rawUv.size / 2;
-                int vnCount = rawNorm.size / 3;
                 int m = 0;
                 int cur = skipWs(objSource, a + 2, b);
                 while (cur < b) {
@@ -183,7 +182,7 @@ public final class ObjMesh {
                     if ((m + 1) * 3 > faceVerts.length) {
                         faceVerts = Arrays.copyOf(faceVerts, faceVerts.length * 2);
                     }
-                    parseFaceVertex(objSource, cur, tokEnd, vCount, vtCount, vnCount, lineNum, faceVerts, m * 3);
+                    parseFaceVertex(objSource, cur, tokEnd, vCount, vtCount, rawNorm, lineNum, faceVerts, m * 3);
                     m++;
                     cur = skipWs(objSource, tokEnd, b);
                 }
@@ -282,7 +281,7 @@ public final class ObjMesh {
 
     private static void parseFaceVertex(
             String s, int start, int end,
-            int vCount, int vtCount, int vnCount, int lineNumber,
+            int vCount, int vtCount, FloatList rawNorm, int lineNumber,
             int[] out, int outOff
     ) {
         int s1 = indexOfChar(s, '/', start, end);
@@ -298,7 +297,12 @@ public final class ObjMesh {
         out[outOff + 1] = (s1 + 1 < vtEnd)
                 ? resolveIndex(parseInt(s, s1 + 1, vtEnd), vtCount, "texcoord", lineNumber) : -1;
         if (s2 >= 0 && s2 + 1 < end) {
-            out[outOff + 2] = resolveIndex(parseInt(s, s2 + 1, end), vnCount, "normal", lineNumber);
+            int vn = resolveIndex(parseInt(s, s2 + 1, end), rawNorm.size / 3, "normal", lineNumber);
+            // A fallback normal belongs to this face, not to the shared OBJ normal index.
+            // Mark it missing before both bakes so indexed vertices also use the face-local key.
+            int n = vn * 3;
+            float nx = rawNorm.data[n], ny = rawNorm.data[n + 1], nz = rawNorm.data[n + 2];
+            out[outOff + 2] = nx * nx + ny * ny + nz * nz > 1e-12f ? vn : -1;
         } else {
             out[outOff + 2] = -1;
         }
@@ -370,12 +374,9 @@ public final class ObjMesh {
             float nx = rawNorm.data[ni];
             float ny = rawNorm.data[ni + 1];
             float nz = rawNorm.data[ni + 2];
-            float lenSq = nx * nx + ny * ny + nz * nz;
-            if (lenSq > 1e-12f) {
-                float inv = (float) (1.0 / Math.sqrt(lenSq));
-                outNorm.add3(nx * inv, ny * inv, nz * inv);
-                return;
-            }
+            float inv = (float) (1.0 / Math.sqrt(nx * nx + ny * ny + nz * nz));
+            outNorm.add3(nx * inv, ny * inv, nz * inv);
+            return;
         }
         outNorm.add3(fallbackNormal[0], fallbackNormal[1], fallbackNormal[2]);
     }

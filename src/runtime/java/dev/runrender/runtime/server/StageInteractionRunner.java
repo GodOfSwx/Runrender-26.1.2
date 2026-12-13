@@ -446,6 +446,16 @@ final class StageInteractionRunner {
         double c = vx * vx + vy * vy + vz * vz;
         double d = ux * wx + uy * wy + uz * wz;
         double e = vx * wx + vy * wy + vz * wz;
+        // A stationary stage is a point, not a parallel sweep. Project it onto
+        // the other segment instead of fixing both parameters at the start.
+        if (a == 0.0 || c == 0.0) {
+            double sc = a == 0.0 ? 0.0 : Math.clamp(-d / a, 0.0, 1.0);
+            double tc = c == 0.0 ? 0.0 : Math.clamp(e / c, 0.0, 1.0);
+            double rx = wx + sc * ux - tc * vx;
+            double ry = wy + sc * uy - tc * vy;
+            double rz = wz + sc * uz - tc * vz;
+            return rx * rx + ry * ry + rz * rz;
+        }
         double denom = a * c - b * b;
 
         double sN, sD = denom;

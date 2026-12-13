@@ -117,4 +117,69 @@ final class ObjMeshCacheTest {
         assertEquals(direct, ObjMeshCache.resolveDefaultTexture(resources, OBJ, direct.toString()));
         assertTrue(requests.isEmpty(), requests::toString);
     }
+
+    @Test
+    void zeroAndSubthresholdNormalsUseTheFaceNormalInBothBakes() {
+        for (boolean flipV : new boolean[]{false, true}) {
+            ObjMesh omitted = foldedFaces(null, flipV);
+            checkFold(omitted, false, flipV);
+            for (String normal : List.of("0 0 0", "0 0 5e-7", "0 0 1e-6")) {
+                ObjMesh fallback = foldedFaces(normal, flipV);
+                checkFold(fallback, false, flipV);
+                assertArrayEquals(omitted.triIndices(), fallback.triIndices());
+                assertArrayEquals(omitted.triNormals(), fallback.triNormals());
+                assertArrayEquals(omitted.normals(), fallback.normals());
+            }
+        }
+    }
+
+    @Test
+    void usableSharedNormalsRemainSmoothAndIndexedAcrossTheFold() {
+        for (boolean flipV : new boolean[]{false, true}) {
+            checkFold(foldedFaces("0 2e-6 0", flipV), true, flipV);
+            checkFold(foldedFaces("0 7 0", flipV), true, flipV);
+        }
+    }
+
+    private ObjMesh foldedFaces(String normal, boolean flipV) {
+        // Adjacent triangles share the same two positions, material, UVs and optional vn.
+        files.put(OBJ, """
+                mtllib paint.mtl
+                v 0 0 0
+                v 1 0 0
+                v 0 1 0
+                v 0 0 1
+                vt 0.25 0.125
+                %1$s
+                usemtl blue
+                f 1/1%2$s 2/1%2$s 3/1%2$s
+                f 1/1%3$s 4/1%3$s 2/1%3$s
+                """.formatted(normal == null ? "" : "vn " + normal,
+                normal == null ? "" : "/1", normal == null ? "" : "/-1"));
+        ObjMeshCache.clear();
+        ObjMesh mesh = ObjMeshCache.resolve(resources, SHORT, flipV);
+        assertSame(mesh, ObjMeshCache.resolve(resources, OBJ, flipV));
+        return mesh;
+    }
+
+    private static void checkFold(ObjMesh mesh, boolean smooth, boolean flipV) {
+        assertEquals(2, mesh.triangleCount());
+        assertEquals(2, mesh.quadCount());
+        assertEquals("Paint.png", mesh.defaultTextureMap());
+        for (int corner = 0; corner < 6; corner++) {
+            int quad = corner / 3 * 4 + corner % 3;
+            int indexed = mesh.triIndices()[corner];
+            int axis = smooth || corner >= 3 ? 1 : 2; // +Z then +Y unless explicitly smoothed
+            for (int d = 0; d < 3; d++) {
+                assertEquals(d == axis ? 1f : 0f, mesh.normals()[3 * quad + d], 1e-6f);
+                assertEquals(mesh.normals()[3 * quad + d], mesh.triNormals()[3 * indexed + d],
+                        "normal at triangle corner " + corner + ", axis " + d);
+                assertEquals(mesh.positions()[3 * quad + d], mesh.triPositions()[3 * indexed + d]);
+                assertEquals(mesh.colors()[3 * quad + d], mesh.triColors()[3 * indexed + d]);
+            }
+            assertEquals(0.25f, mesh.triUvs()[2 * indexed]);
+            assertEquals(flipV ? 0.875f : 0.125f, mesh.triUvs()[2 * indexed + 1]);
+        }
+        assertEquals(smooth ? 4 : 6, mesh.gpuVertexCount());
+    }
 }

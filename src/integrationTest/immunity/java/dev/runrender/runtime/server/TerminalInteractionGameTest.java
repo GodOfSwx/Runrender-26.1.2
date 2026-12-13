@@ -29,6 +29,12 @@ public final class TerminalInteractionGameTest {
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::cleanup);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:terminal_transition_cleanup"),
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::transitionCleanup);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_point_distance"),
+                () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::pointDistance);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_swept_field"),
+                () -> (Consumer<GameTestHelper>) test -> crossField(test, false));
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_beam_field"),
+                () -> (Consumer<GameTestHelper>) test -> crossField(test, true));
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_pair_retirement"),
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::retirement);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_depth_guard"),
@@ -198,6 +204,82 @@ public final class TerminalInteractionGameTest {
                         VfxServerRuntime.stop(mover.vfxInstanceId);
                         VfxServerRuntime.stop(field.vfxInstanceId);
                     }
+                }
+            }
+        }
+        test.succeed();
+    }
+
+    private static void pointDistance(GameTestHelper test) {
+        var a = new Vec3(29_000_000, 64, -29_000_000);
+        var b = a.add(4, 0, 0);
+        var midpoint = a.add(2, 0, 0);
+        var above = midpoint.add(0, 3, 4);
+        distanceBothWays(test, a, a, above, above, 29);
+        distanceBothWays(test, a, b, midpoint, midpoint, 0);
+        distanceBothWays(test, a, b, above, above, 25);
+        distanceBothWays(test, b, a, b, b, 0);
+        distanceBothWays(test, a, b, a.add(-2, 0, 0), a.add(-2, 0, 0), 4);
+        distanceBothWays(test, a, b, b.add(2, 0, 0), b.add(2, 0, 0), 4);
+        distanceBothWays(test, a, a.add(2, 4, 6), a.add(1, 2, 3), a.add(1, 2, 3), 0);
+        distanceBothWays(test, a, b, midpoint.add(0, -1, 0), midpoint.add(0, 1, 0), 0);
+        distanceBothWays(test, a, b, a.add(0, 0, 2), b.add(0, 0, 2), 4);
+        test.succeed();
+    }
+
+    private static void distanceBothWays(GameTestHelper test, Vec3 a, Vec3 b, Vec3 c, Vec3 d, double expected) {
+        test.assertValueEqual(expected, StageInteractionRunner.segmentToSegmentDistSq(
+                a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z), "AB to CD squared");
+        test.assertValueEqual(expected, StageInteractionRunner.segmentToSegmentDistSq(
+                c.x, c.y, c.z, d.x, d.y, d.z, a.x, a.y, a.z, b.x, b.y, b.z), "CD to AB squared");
+    }
+
+    private static void crossField(GameTestHelper test, boolean beam) {
+        var player = caster(test);
+        var server = test.getLevel().getServer();
+        long now = player.level().getGameTime();
+        var origin = player.getEyePosition();
+        var forward = new Vec3(0, 0, 1);
+        String motion = beam ? """
+                "motion":{"mode":"CASTER_ATTACHED","range":4,"hit_radius":0.3},
+                "detector":{"shape":"RAY_CAPSULE"},
+                "cadence":{"mode":"PERIODIC","duration_ticks":10,"interval_ticks":5}
+                """ : """
+                "motion":{"mode":"STRAIGHT","speed_per_tick":4,"max_range":12,"launch_forward_offset":0,"hit_radius":0.3}
+                """;
+        var path = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"stage":{"stage_tags":["path"],%s},"vfx":{"asset":"runrender:solaris_beam"}}
+                """.formatted(motion), "test:path");
+        var sensor = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"stage":{
+                 "motion":{"mode":"STATIONARY","cast_range":0,"ground":{"anchor_to_surface":false}},
+                 "detector":{"shape":"POINT_SPHERE","radius":0.5},
+                 "cadence":{"mode":"PERIODIC","duration_ticks":10,"interval_ticks":5},
+                 "interactions":[{"relation":"SELF","target_tags":["path"],"action":"AMPLIFY","damage_multiplier":2}]},
+                 "vfx":{"asset":"runrender:void_orb_drop"}}
+                """, "test:sensor");
+        for (boolean reverse : new boolean[]{true, false}) {
+            for (double offset : new double[]{0.81, 0, 0.8}) {
+                var st = new EngineServerState();
+                String label = "beam=" + beam + " reverse=" + reverse + " offset=" + offset;
+                try {
+                    test.assertTrue(StageRunner.launch(st, player, path, 1, -1, now, origin, forward, null, null)
+                                    && StageRunner.launch(st, player, sensor, 1, -1, now,
+                                            origin.add(offset, 0, 2), forward, null, null), "Launch " + label);
+                    var moving = st.activeStages.getFirst();
+                    var field = st.activeStages.getLast();
+                    if (reverse) Collections.reverse(st.activeStages);
+                    StageRunner.stepAll(server, st, now + 1);
+                    test.assertTrue(st.activeStages.size() == 2
+                                    && Math.abs((beam ? moving.travelled : moving.posZ - moving.prevPosZ) - 4) < 1e-6
+                                    && field.posZ == field.prevPosZ, "Four-block path past a fixed field " + label);
+                    double expected = offset <= 0.8 ? 2 : 1;
+                    test.assertValueEqual(expected, moving.context.damageMultiplier(), "Midpoint contact " + label);
+                    test.assertValueEqual(1.0, field.context.damageMultiplier(), "Only the path is amplified");
+                    StageRunner.stepAll(server, st, now + 2);
+                    test.assertValueEqual(expected, moving.context.damageMultiplier(), "No duplicate trigger " + label);
+                } finally {
+                    for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
                 }
             }
         }
