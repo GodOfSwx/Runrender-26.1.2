@@ -15,7 +15,6 @@ import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 
 import java.lang.ref.WeakReference;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -31,21 +30,16 @@ final class StageInteractionRunner {
     static boolean checkIncomingTerminalInteraction(EngineServerState st, StageInstance moving, long now) {
         int count = st.activeStages.size();
         if (count < 2 || moving.pendingCancel) return false;
-        List<StageInteractionSpec> rulesMoving = moving.stage().effectiveInteractions();
+        boolean movingHasRules = moving.stage().hasEffectiveInteractions();
         for (int i = 0; i < count; i++) {
             StageInstance other = st.activeStages.get(i);
             if (other == moving || other.pendingCancel || other.level != moving.level) continue;
             if (other.envelope != null && !other.envelope.isGameplayActive(now - other.stageStartTick)) continue;
-            List<StageInteractionSpec> rulesOther = other.stage().effectiveInteractions();
-            if (rulesMoving.isEmpty() && rulesOther.isEmpty()) continue;
+            if (!movingHasRules && !other.stage().hasEffectiveInteractions()) continue;
             if (!st.stageInteractions.canInteract(moving.activeId, other.activeId, now)) continue;
             if (!intersectsStages(moving, other, st.vecScratch)) continue;
 
-            boolean allied = areCastersAllied(moving, other);
-            StageInteractionResolver.resolvePairWinners(
-                    moving.activeId, moving.casterUuid, moving.stage().effectiveTags(), rulesMoving,
-                    other.activeId, other.casterUuid, other.stage().effectiveTags(), rulesOther,
-                    allied, st.stageMatchScratch);
+            resolveWinners(st, moving, other);
             if (st.stageMatchScratch.isEmpty()) continue;
 
             int maxRetrigger = 0;
@@ -82,21 +76,15 @@ final class StageInteractionRunner {
             StageInstance a = st.activeStages.get(i);
             if (a.pendingCancel) continue;
             if (a.envelope != null && !a.envelope.isGameplayActive(now - a.stageStartTick)) continue;
-            List<StageInteractionSpec> rulesA = a.stage().effectiveInteractions();
-            boolean anyPartner = !rulesA.isEmpty();
+            boolean anyPartner = a.stage().hasEffectiveInteractions();
             for (int j = pairs.next(i, anyPartner); j >= 0; j = pairs.next(j, anyPartner)) {
                 StageInstance b = st.activeStages.get(j);
                 if (b.pendingCancel) continue;
                 if (b.envelope != null && !b.envelope.isGameplayActive(now - b.stageStartTick)) continue;
-                List<StageInteractionSpec> rulesB = b.stage().effectiveInteractions();
                 if (!st.stageInteractions.canInteract(a.activeId, b.activeId, now)) continue;
                 if (!intersectsStages(a, b, st.vecScratch)) continue;
 
-                boolean allied = areCastersAllied(a, b);
-                StageInteractionResolver.resolvePairWinners(
-                        a.activeId, a.casterUuid, a.stage().effectiveTags(), rulesA,
-                        b.activeId, b.casterUuid, b.stage().effectiveTags(), rulesB,
-                        allied, st.stageMatchScratch);
+                resolveWinners(st, a, b);
                 if (st.stageMatchScratch.isEmpty()) continue;
 
                 int maxRetrigger = 0;
@@ -116,6 +104,14 @@ final class StageInteractionRunner {
         } finally {
             st.endStagePairBatch();
         }
+    }
+
+    private static void resolveWinners(EngineServerState st, StageInstance a, StageInstance b) {
+        boolean allied = areCastersAllied(a, b);
+        StageInteractionResolver.resolvePairWinners(
+                a.activeId, a.casterUuid, a.interactionTags(), a.interactionRules(),
+                b.activeId, b.casterUuid, b.interactionTags(), b.interactionRules(),
+                allied, st.stageMatchScratch);
     }
 
     private static void applyDeferredInteractions(EngineServerState st, long now) {

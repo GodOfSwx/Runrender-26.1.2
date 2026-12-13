@@ -35,6 +35,8 @@ public final class TerminalInteractionGameTest {
                 () -> (Consumer<GameTestHelper>) test -> crossField(test, false));
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_beam_field"),
                 () -> (Consumer<GameTestHelper>) test -> crossField(test, true));
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_interaction_views"),
+                () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::interactionViews);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_pair_retirement"),
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::retirement);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_depth_guard"),
@@ -282,6 +284,56 @@ public final class TerminalInteractionGameTest {
                     for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
                 }
             }
+        }
+        test.succeed();
+    }
+
+    private static void interactionViews(GameTestHelper test) {
+        var player = caster(test);
+        var server = test.getLevel().getServer();
+        long now = test.getLevel().getGameTime();
+        var skill = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:stage_views","stages":[
+                  {"id":"bright","motion":{"mode":"STRAIGHT","launch_forward_offset":0},
+                   "stage_tags":["Spark"],"effects":{"block_projectiles":true},
+                   "interactions":[
+                     {"relation":"SELF","target_tags":["spark","projectile"],"action":"AMPLIFY","damage_multiplier":10},
+                     {"relation":"SELF","target_tags":["projectile"],"action":"AMPLIFY","damage_multiplier":0.5}],
+                   "transitions":{"on_expire":"quiet"}},
+                  {"id":"quiet","motion":{"mode":"STRAIGHT"},"stage_tags":["spark"],
+                   "include_default_tags":false,"transitions":{"on_expire":"changed"}},
+                  {"id":"changed","motion":{"mode":"STRAIGHT"},"stage_tags":["spark"],"include_default_tags":false,
+                   "interactions":[{"relation":"SELF","target_tags":["spark","projectile"],"action":"AMPLIFY",
+                                    "damage_multiplier":0.25}]}],
+                 "vfx":{"asset":"runrender:void_orb_drop"}}
+                """);
+        var st = new EngineServerState();
+        try {
+            test.assertTrue(StageRunner.launch(st, player, skill, 1, -1, now)
+                    && StageRunner.launch(st, player, skill, 1, -1, now), "Launch overlapping same-owner stages");
+            var a = st.activeStages.getFirst();
+            var b = st.activeStages.getLast();
+            StageRunner.stepAll(server, st, ++now);
+            // Clamp(10) then halve gives 4; reversing equal-priority rules gives 5.
+            test.assertValueEqual(4.0, a.context.damageMultiplier(), "Implicit projectile tag and authored order A");
+            test.assertValueEqual(4.0, b.context.damageMultiplier(), "Implicit hostile block skipped for same owner B");
+            var clone = new StageInstance(a, 999, player);
+            test.assertTrue(StageRunner.switchToStage(st, a, player, a.stage().transitions().onExpire(), ++now),
+                    "Same active ID switched into a stage with no rules or default tags");
+            StageInteractionRunner.checkIncomingTerminalInteraction(st, a, now);
+            test.assertTrue(st.stageInteractions.isEmpty(), "Neither the old tags nor old rules survived");
+            test.assertTrue(StageRunner.switchToStage(st, a, player, a.stage().transitions().onExpire(), ++now),
+                    "Changed rule set on same ID");
+            StageInteractionRunner.checkIncomingTerminalInteraction(st, a, now);
+            StageInteractionRunner.resolveStepInteractions(server, st, now, StageRunner.LOGGER);
+            test.assertValueEqual(1.0, b.context.damageMultiplier(), "Only replacement rule ran, once");
+            test.assertValueEqual(4.0, a.context.damageMultiplier(), "Default tags stayed disabled");
+            VfxServerRuntime.stop(a.vfxInstanceId);
+            st.activeStages.set(0, clone);
+            StageInteractionRunner.resolveStepInteractions(server, st, ++now, StageRunner.LOGGER);
+            test.assertValueEqual(4.0, b.context.damageMultiplier(), "Clone still uses original stage rules");
+        } finally {
+            for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
         }
         test.succeed();
     }
