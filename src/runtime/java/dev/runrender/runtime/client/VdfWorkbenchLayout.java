@@ -101,7 +101,7 @@ record VdfWorkbenchLayout(
     record PhaseRow(int first, int end, int buttonWidth, int next) {}
 
     PhaseRow phaseRow(int count, int selected) {
-        int slots = Math.min(count, (phasesMaxWidth() + 2) / 24); // 22px button + 2px gap
+        int slots = Math.min(count, (phasesMaxWidth() + 2) / 20); // 18px square + 2px gap
         int perPage = count > slots ? slots - 1 : slots;
         int first = selected / perPage * perPage;
         int end = Math.min(first + perPage, count);

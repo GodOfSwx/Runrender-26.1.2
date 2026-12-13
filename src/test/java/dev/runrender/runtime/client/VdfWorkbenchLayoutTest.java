@@ -14,6 +14,14 @@ final class VdfWorkbenchLayoutTest {
         assertEquals(-1, row.next());
         assertTrue(row.buttonWidth() >= 22);
         assertTrue(4 * row.buttonWidth() + 6 <= layout.phasesMaxWidth());
+
+        // Entering loom adds the unspool signal. Bloom must still be one click away.
+        var loom = layout.phaseRow(5, 2);
+        assertEquals(0, loom.first());
+        assertEquals(5, loom.end());
+        assertEquals(-1, loom.next());
+        assertTrue(loom.buttonWidth() >= 18);
+        assertTrue(5 * loom.buttonWidth() + 8 <= layout.phasesMaxWidth());
     }
 
     @Test
