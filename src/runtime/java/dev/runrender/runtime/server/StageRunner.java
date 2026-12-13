@@ -532,7 +532,16 @@ final class StageRunner {
         VfxServerRuntime.stop(inst.vfxInstanceId);
     }
 
+    private enum TransitionResult { REJECTED, COMPLETED, ACTIVE }
+
+    // Motion callers need liveness; recast settlement needs to know whether the action ran.
     static boolean switchToStage(
+            EngineServerState st, StageInstance inst, Entity caster, StageTransitions.Target target, long now
+    ) {
+        return transition(st, inst, caster, target, now) == TransitionResult.ACTIVE;
+    }
+
+    private static TransitionResult transition(
             EngineServerState st, StageInstance inst, Entity caster, StageTransitions.Target target, long now
     ) {
         StageContext nextContext = inst.context.advance(inst.stepTriggerTargetUuid, target.excludeTriggerTarget());
@@ -547,15 +556,15 @@ final class StageRunner {
             LOGGER.warn("Blocked stage transition depth limit on skill '{}' activeId={} at stage '{}' (maxDepth={})",
                     inst.spec.id(), inst.activeId, inst.stage().id(), StageContext.DEFAULT_MAX_SPAWN_DEPTH);
             abortGuardedTransition(st, inst);
-            return false;
+            return TransitionResult.REJECTED;
         }
         if (!inst.tryConsumeTransitionBudget(now, LOGGER)) {
             if (st.tracing(inst)) st.trace.event(now, "denied transition: per-tick limit");
             abortGuardedTransition(st, inst);
-            return false;
+            return TransitionResult.REJECTED;
         }
         int nextIdx = inst.spec.indexOfStage(target.nextStageId());
-        if (nextIdx < 0) return false;
+        if (nextIdx < 0) return TransitionResult.REJECTED;
         st.stageInteractions.clearStage(inst.activeId);
         inst.context = nextContext;
         inst.stageIndex = nextIdx;
@@ -584,7 +593,7 @@ final class StageRunner {
             if (!hasStageCapacity(st, inst.casterUuid, inst.spec, nextStage, additional)) {
                 if (st.tracing(inst)) st.trace.event(now, "denied transition capacity: requested=" + additional);
                 abortAfterPairCleanup(st, inst);
-                return false;
+                return TransitionResult.REJECTED;
             }
         }
         if (count > 1) {
@@ -622,7 +631,7 @@ final class StageRunner {
         if (!StageInitializer.initStage(st, inst, sp, false, p, new Vec3(inst.dirX, inst.dirY, inst.dirZ),
                 new Vec3(inst.dirX, 0.0, inst.dirZ), null, now)) {
             abortAfterPairCleanup(st, inst);
-            return false;
+            return TransitionResult.REJECTED;
         }
         if (patternSlots.size() > 1) {
             for (int s = 1; s < patternSlots.size(); s++) {
@@ -640,7 +649,10 @@ final class StageRunner {
                 }
             }
         }
-        return st.activeStages.contains(inst);
+        if (st.activeStages.contains(inst)) return TransitionResult.ACTIVE;
+        // An instant sweep can finish during successful initialization. Keep its VFX tail.
+        st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
+        return TransitionResult.COMPLETED;
     }
 
     static void stopSustainedStages(EngineServerState st, UUID casterUuid, long sessionId) {
@@ -717,11 +729,11 @@ final class StageRunner {
                 recastTarget = stage.transitions().onKill();
             }
             if (recastTarget.isPresent()) {
-                boolean switched = switchToStage(st, inst, player, recastTarget, now);
-                if (!switched) st.recasts.disarmIfId(inst.casterUuid, spec.id(), activeId);
+                var result = transition(st, inst, player, recastTarget, now);
+                if (result == TransitionResult.REJECTED) st.recasts.disarmIfId(inst.casterUuid, spec.id(), activeId);
                 // A dispatched burst/displacement is already a cast even if the follow-up
                 // transition stops. Do not refund an action whose world effects ran.
-                return switched || hasRecastBurst || hasRecastDisplacement;
+                return result != TransitionResult.REJECTED || hasRecastBurst || hasRecastDisplacement;
             }
             if (rSpec.endOnRecast()) {
                 removeSameElement(st.activeStages, i, inst);

@@ -12,6 +12,7 @@ import java.util.Arrays;
  */
 public final class VolumeSlicer {
     private static final int MAX_GRID = 17;
+    private static final double MIN_SHAPE_WEIGHT = 1e-4;
 
     /** Reusable quad output holding quadCount * 4 vertices laid out in quad corner order (0, 1, 2, 3). */
     public static final class QuadOutput {
@@ -228,27 +229,49 @@ public final class VolumeSlicer {
         double t = volumes.time(i);
         double densityGain = (spec.density() * lifeDensity) / Math.max(1.0, slices * 0.34);
 
+        int subSlices = crossBlend > 0.01 ? Math.max(4, (slices * 2) / 3) : slices;
+        boolean sampleRing = grid <= 4 && spec.shape() == VisualSpec.VolumeSmoke.Shape.TORUS
+                && missesTorus(rad, halfH, axis1, subSlices, grid)
+                && (crossBlend <= 0.01 || missesTorus(rad, halfH, axis2, subSlices, grid));
         if (crossBlend > 0.01) {
-            int subSlices = Math.max(4, (slices * 2) / 3);
             emitAxisStack(spec, rad, halfH, localHalfY, cx, cy, cz, sx, sy, sz,
                     b00, b01, b02, b10, b11, b12, b20, b21, b22,
-                    axis2, sign2, subSlices, grid, t, densityGain * crossBlend * (slices / (double) subSlices), out, maxQuads);
+                    axis2, sign2, subSlices, grid, sampleRing, t, densityGain * crossBlend * (slices / (double) subSlices), out, maxQuads);
             if (out.quadCount() == maxQuads) return;
             emitAxisStack(spec, rad, halfH, localHalfY, cx, cy, cz, sx, sy, sz,
                     b00, b01, b02, b10, b11, b12, b20, b21, b22,
-                    axis1, sign1, subSlices, grid, t, densityGain * (1.0 - crossBlend) * (slices / (double) subSlices), out, maxQuads);
+                    axis1, sign1, subSlices, grid, sampleRing, t, densityGain * (1.0 - crossBlend) * (slices / (double) subSlices), out, maxQuads);
         } else {
             emitAxisStack(spec, rad, halfH, localHalfY, cx, cy, cz, sx, sy, sz,
                     b00, b01, b02, b10, b11, b12, b20, b21, b22,
-                    axis1, sign1, slices, grid, t, densityGain, out, maxQuads);
+                    axis1, sign1, slices, grid, sampleRing, t, densityGain, out, maxQuads);
         }
+    }
+
+    // Geometry only: a fade, low density or noise must never switch sampling modes.
+    // Coarse grids have just two absolute coordinates per axis: the outer edge and 0 or 1/3.
+    private static boolean missesTorus(double rad, double halfH, int axis, int slices, int grid) {
+        double inner = grid == 3 ? 0 : rad / 3;
+        if (axis == 1) {
+            // Closest to the .64r centerline: (0,r) for grid3, (r/3,r/3) for grid4.
+            double y = (slices & 1) != 0 ? 0 : .94 * halfH / (slices - 1);
+            return shapeField(VisualSpec.VolumeSmoke.Shape.TORUS, rad, halfH, inner, y, grid == 3 ? rad : inner)
+                    <= MIN_SHAPE_WEIGHT;
+        }
+        double y = grid == 3 ? 0 : halfH / 3;
+        for (int sl = 0; sl < (slices + 1) / 2; sl++) {
+            double w = (1 - 2.0 * sl / (slices - 1)) * .94 * rad;
+            if (shapeField(VisualSpec.VolumeSmoke.Shape.TORUS, rad, halfH, inner, y, w) > MIN_SHAPE_WEIGHT
+                    || shapeField(VisualSpec.VolumeSmoke.Shape.TORUS, rad, halfH, rad, y, w) > MIN_SHAPE_WEIGHT) return false;
+        }
+        return true;
     }
 
     private void emitAxisStack(
             VisualSpec.VolumeSmoke spec, double rad, double halfH, double localHalfY,
             double cx, double cy, double cz, double sx, double sy, double sz,
             double b00, double b01, double b02, double b10, double b11, double b12, double b20, double b21, double b22,
-            int sliceAxis, double axisSign, int slices, int grid, double t, double densityGain, QuadOutput out, int maxQuads
+            int sliceAxis, double axisSign, int slices, int grid, boolean sampleRing, double t, double densityGain, QuadOutput out, int maxQuads
     ) {
         Vec3 drift = spec.drift();
         Vec3 coreColor = spec.coreColor();
@@ -264,6 +287,15 @@ public final class VolumeSlicer {
         boolean sphericalSpan = spec.shape() == VisualSpec.VolumeSmoke.Shape.SPHERE
                 || spec.shape() == VisualSpec.VolumeSmoke.Shape.SHOCK_SHELL;
 
+        double ringHalfWidth = 0;
+        if (sampleRing) {
+            // Reuse one 3x3 patch per slice at most, in opposite pairs from far to near.
+            // Columns sample both tube edges and its center, never bridging the hole.
+            grid = 3;
+            slices &= ~1;
+            double tube = Math.min(rad * .36, Math.max(.1, halfH));
+            ringHalfWidth = sliceAxis == 1 ? tube : Math.min(halfH, tube);
+        }
         for (int sl = 0; sl < slices; sl++) {
             double sliceFrac = slices == 1 ? 0.0 : (sl / (double) (slices - 1)) * 2.0 - 1.0;
             // Farthest (+axisSign * wExtent) -> closest (-axisSign * wExtent) in fixed local space
@@ -276,12 +308,24 @@ public final class VolumeSlicer {
 
             for (int gy = 0; gy < grid; gy++) {
                 double vCoord = ((gy / (double) (grid - 1)) * 2.0 - 1.0) * sliceV;
+                double ringU = 0, ringW = 0;
+                if (sampleRing) {
+                    double angle = ((sl & ~1) + gy) * Math.PI / slices;
+                    ringU = (sl % 2 == 0 ? 1 : -1) * Math.sin(angle);
+                    ringW = axisSign * Math.cos(angle);
+                }
                 for (int gx = 0; gx < grid; gx++) {
                     double uCoord = ((gx / (double) (grid - 1)) * 2.0 - 1.0) * sliceU;
                     int idx = gy * grid + gx;
 
                     double lx, ly, lz;
-                    if (sliceAxis == 1) {
+                    if (sampleRing) {
+                        double offset = (gx - 1) * ringHalfWidth;
+                        double radius = rad * .64 + (sliceAxis == 1 ? offset : 0);
+                        lx = (sliceAxis == 0 ? ringW : ringU) * radius;
+                        ly = sliceAxis == 1 ? 0 : offset;
+                        lz = (sliceAxis == 0 ? ringU : ringW) * radius;
+                    } else if (sliceAxis == 1) {
                         lx = uCoord;
                         ly = wCoord;
                         lz = vCoord;
@@ -374,7 +418,7 @@ public final class VolumeSlicer {
             double lx, double ly, double lz
     ) {
         double shapeWeight = shapeField(shape, rad, halfH, lx, ly, lz);
-        if (shapeWeight <= 1e-4) return 0.0;
+        if (shapeWeight <= MIN_SHAPE_WEIGHT) return 0.0;
 
         double sx = lx, sy = ly, sz = lz;
         if (shape == VisualSpec.VolumeSmoke.Shape.TORUS) {

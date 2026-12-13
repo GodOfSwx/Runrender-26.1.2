@@ -43,6 +43,8 @@ public final class TerminalInteractionGameTest {
                 () -> (Consumer<GameTestHelper>) test -> fixedCapacity(test, "FAN", 2));
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_fixed_staggered_salvo"),
                 () -> (Consumer<GameTestHelper>) test -> fixedCapacity(test, "STAGGERED_SALVO", 2));
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_instant_exit"),
+                () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::instantExit);
     }
 
     private static FakePlayer caster(GameTestHelper test) {
@@ -274,6 +276,40 @@ public final class TerminalInteractionGameTest {
                   {"id":"next","cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":5},%s}],
                  "vfx":{"asset":"runrender:void_orb_drop"}}
                 """.formatted(destination));
+    }
+
+    private static void instantExit(GameTestHelper test) {
+        var player = caster(test);
+        long now = test.getLevel().getGameTime();
+        var spec = transitionSpec("""
+                "motion":{"mode":"CASTER_ATTACHED","range":2.6,"horizontal_only":true},
+                "detector":{"shape":"CONE_SWEEP","half_angle_deg":35,"vertical_tolerance":2}
+                """);
+        for (boolean newerCast : new boolean[]{true, false}) {
+            var st = new EngineServerState();
+            try {
+                test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now)
+                        && StageRunner.launch(st, player, field(80, false), 1, -1, now), "Stage and field launched");
+                var old = st.activeStages.getFirst();
+                test.assertValueEqual(old.activeId, st.recasts.peek(player.getUUID(), spec.id(), now).activeId(),
+                        "Original stage owns a recast");
+                if (newerCast) {
+                    test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now,
+                            player.getEyePosition().add(8, 0, 0), new Vec3(0, 0, 1), null, null),
+                            "A newer cast outside the interaction owns the window");
+                }
+                long expected = newerCast ? st.activeStages.getLast().activeId : 0;
+                StageRunner.stepAll(test.getLevel().getServer(), st, now + 1);
+                test.assertTrue(old.stageIndex == 1 && !st.activeStages.contains(old) && st.stageInteractions.isEmpty(),
+                        "Deferred sweep completed immediately");
+                test.assertTrue(VfxServerRuntime.stop(old.vfxInstanceId), "Completion preserved the visual tail");
+                test.assertValueEqual(expected, st.recasts.peek(player.getUUID(), spec.id(), now + 1).activeId(),
+                        "A completed transition must not own a stale recast or disarm its successor");
+            } finally {
+                for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+            }
+        }
+        test.succeed();
     }
 
     private static void fixedCapacity(GameTestHelper test, String mode, int count) {

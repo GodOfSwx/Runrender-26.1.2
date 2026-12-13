@@ -219,6 +219,67 @@ final class VolumeSmokeSlicerTest {
         assertEquals(outA.vz(0), outB.vz(0), 1e-6f);
     }
 
+    @Test
+    void coarseTorusSamplesTheTubeInsteadOfOnlyTheHoleAndExterior() {
+        verifyThinTorus(false, .2);
+        verifyThinTorus(false, .08);
+    }
+
+    @Test
+    void raymarchOverflowKeepsTheThinTorusWithoutExceedingTheCoarseBudget() {
+        verifyThinTorus(true, .2);
+        verifyThinTorus(true, .08);
+    }
+
+    private static void verifyThinTorus(boolean overflow, double height) {
+        // Major radius 1.28, tube field radius 0.1. On the Y stack the nearest grid3/grid4
+        // vertices miss the tube center by .72/.337 blocks, regardless of slice count.
+        var session = SkillSession.create(VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:thin_ring","phases":{"show":{"duration":2,"elements":[
+                  {"id":"ring","duration":2,"volume":{"shape":"TORUS","radius":2,"height":%s,
+                    "density":1,"slices":5,"grid":%d}}
+                ]}}}
+                """.formatted(height, overflow ? 9 : 3)));
+        session.start();
+        session.tick(.5);
+        var vb = session.currentSnapshot().volumes();
+        var slicer = new VolumeSlicer();
+        var out = new VolumeSlicer.QuadOutput(128);
+        for (double[] cam : new double[][]{{0,8,0}, {0,0,-8}, {8,0,0}, {-8,-8,0}, {0,8,8}}) {
+            if (overflow) slicer.sliceOverflow(vb, 0, cam[0], cam[1], cam[2], out, 128);
+            else slicer.sliceInto(vb, cam[0], cam[1], cam[2], out);
+            assertTrue(out.quadCount() > 0, "Visible tube missed at " + java.util.Arrays.toString(cam));
+            int stacks = cam[1] != 0 && (cam[0] != 0 || cam[2] != 0) ? 2 : 1;
+            assertTrue(out.quadCount() <= (stacks == 1 ? 5 : 8) * (overflow ? 9 : 4));
+            int sides = 0;
+            for (int q = 0; q < out.quadCount(); q++) {
+                int first = q * 4;
+                for (int v = first; v < first + 4; v++) {
+                    double x = out.vx(v), y = out.vy(v), z = out.vz(v);
+                    assertTrue(Math.abs(y) <= height * .5 + 1e-6);
+                    assertTrue(Math.hypot(Math.hypot(x, z) - 1.28, y) <= .100001);
+                    // No quad may bridge the hole, even with transparent corners.
+                    assertTrue(x * out.vx(first) + z * out.vz(first) >= -1e-6);
+                    if (out.va(v) < .002f) continue;
+                    if (x > 1) sides |= 1;
+                    if (x < -1) sides |= 2;
+                    if (z > 1) sides |= 4;
+                    if (z < -1) sides |= 8;
+                }
+            }
+            assertEquals(15, sides, "All four sides of the ring contribute");
+        }
+        if (overflow) slicer.sliceOverflow(vb, 0, 0, 8, 0, out, 3);
+        else slicer.sliceInto(vb, 0, 8, 0, out, 3);
+        assertEquals(3, out.quadCount());
+        session.seekTo(0, .05);
+        vb = session.currentSnapshot().volumes();
+        assertEquals(1, vb.count());
+        if (overflow) slicer.sliceOverflow(vb, 0, 0, 8, 0, out, 3);
+        else slicer.sliceInto(vb, 0, 8, 0, out);
+        assertEquals(0, out.quadCount(), "Do not override the authored density envelope");
+    }
+
     private static double quadCenterDistSq(VolumeSlicer.QuadOutput out, int quadIdx, double cx, double cy, double cz) {
         int v = quadIdx * 4;
         double mx = (out.vx(v) + out.vx(v + 2)) * 0.5 - cx;
