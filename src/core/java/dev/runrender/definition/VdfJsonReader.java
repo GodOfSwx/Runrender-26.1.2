@@ -51,10 +51,10 @@ public final class VdfJsonReader {
     private static final Set<String> DISTORTION_KEYS = Set.of(
             "minRadius", "maxRadius", "thicknessRatio", "strength", "facets", "facing");
     private static final Set<String> RIBBON_KEYS = Set.of(
-            "maxPoints", "spacing", "lifetime", "widthOverLife", "colorOverLife",
+            "maxPoints", "spacing", "sampling", "lifetime", "widthOverLife", "colorOverLife",
             "facing", "tileLength", "uvTileLength", "tubeSides", "sides", "style", "subdivisions", "edgeSoftness", "uvScroll", "twistRate");
     private static final Set<String> BEAM_BILLBOARD_KEYS = Set.of("width", "length", "height", "spin", "beam");
-    private static final Set<String> EMIT_KEYS = Set.of("burst", "rate", "motion", "particle");
+    private static final Set<String> EMIT_KEYS = Set.of("burst", "rate", "ratePlacement", "motion", "particle");
     private static final Set<String> MOTION_KEYS = Set.of(
             "shape", "spread", "vel", "velJitter", "accel", "drag", "radialSpeed", "spinSpeed",
             "turbulence", "terrainTint", "sizeJitter", "seed", "vortex", "bounce");
@@ -688,6 +688,12 @@ public final class VdfJsonReader {
                 onlyKeys(ro, RIBBON_KEYS, rp);
                 int maxPts = (int) exactInteger(ro, "maxPoints", 64, 2, VdfLimits.MAX_RIBBON_POINTS,
                         rp, "DEF_RIBBON");
+                String mode = ro.has("sampling") ? str(ro, "sampling", rp + ".sampling") : "THRESHOLD";
+                VisualSpec.Ribbon.Sampling sampling = switch (mode) {
+                    case "THRESHOLD" -> VisualSpec.Ribbon.Sampling.THRESHOLD;
+                    case "DISTANCE" -> VisualSpec.Ribbon.Sampling.DISTANCE;
+                    default -> throw new VdfException("DEF_RIBBON", rp + ".sampling", "Expected THRESHOLD or DISTANCE");
+                };
                 double spacing = optNum(ro, "spacing", 0.025, rp + ".spacing");
                 double life = optNum(ro, "lifetime", 1.0, rp + ".lifetime");
                 Curve wOverLife = VdfExprParser.parseCurve(ro.get("widthOverLife"), rp + ".widthOverLife");
@@ -716,7 +722,7 @@ public final class VdfJsonReader {
                 yield new VisualSpec.Ribbon(maxPts, spacing, life, wOverLife, cOverLife, facing, tileLength, tubeSides,
                         style, subdivisions, softness,
                         optNum(ro, "uvScroll", 0.0, rp + ".uvScroll"),
-                        optNum(ro, "twistRate", 0.0, rp + ".twistRate"));
+                        optNum(ro, "twistRate", 0.0, rp + ".twistRate"), sampling);
             }
             case "BEAM", "BILLBOARD", "PARTICLE" -> {
                 JsonObject bo = o.has("beam") ? obj(o, "beam", path + ".beam")
@@ -765,6 +771,12 @@ public final class VdfJsonReader {
         onlyKeys(o, EMIT_KEYS, path);
         int burst = emitterInt(o, "burst", 0, 0, VdfLimits.MAX_BURST_PER_PHASE, path);
         ScalarExpr rate = o.has("rate") ? VdfExprParser.parseScalar(o.get("rate"), path + ".rate") : ScalarExpr.constant(0.0);
+        String placement = o.has("ratePlacement") ? str(o, "ratePlacement", path + ".ratePlacement") : "ENDPOINT";
+        EmitterSpec.RatePlacement ratePlacement = switch (placement) {
+            case "ENDPOINT" -> EmitterSpec.RatePlacement.ENDPOINT;
+            case "BIRTH_TIME" -> EmitterSpec.RatePlacement.BIRTH_TIME;
+            default -> throw new VdfException("DEF_EMIT", path + ".ratePlacement", "Expected ENDPOINT or BIRTH_TIME");
+        };
         JsonObject mo = optObj(o, "motion", path + ".motion");
         if (mo != null) onlyKeys(mo, MOTION_KEYS, path + ".motion");
         String mp = path + ".motion";
@@ -900,7 +912,7 @@ public final class VdfJsonReader {
         }
         return new EmitterSpec.Spec(burst, rate, spShape, spread, vel, jitter, accel, drag, seed, cap, pLife,
                 simSpace, sz, al, col, trail, vortex, radialSpeed, spinSpeed, turbulence, bounce, pMesh,
-                terrainTint, tiles, sizeJitter);
+                terrainTint, tiles, sizeJitter, ratePlacement);
     }
 
     private static String parseMeshResourceId(JsonObject mo, String mp, String errorCode) {

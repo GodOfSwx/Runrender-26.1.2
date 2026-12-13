@@ -8,6 +8,8 @@ import dev.runrender.presentation.RibbonSpline;
 
 /** Zero-allocation phase-isolated ribbon trail state machine supporting clean cross-phase fadeout. */
 public final class RibbonSimulator {
+    private static final int MAX_CROSSINGS = 16;
+
     private static final class RibbonSlot {
         boolean active;
         int elementSlot;
@@ -24,6 +26,9 @@ public final class RibbonSimulator {
         int nextRunSeq;
         int nextSampleSeq;
         boolean pendingBreak;
+        // DISTANCE integrates observations, not chords from the last emitted sample.
+        double rawX, rawY, rawZ, rawAge, remainder, arc;
+        float rawNx, rawNy, rawNz;
 
         RibbonSlot(int maxPoints) {
             this.x = new double[maxPoints];
@@ -41,6 +46,8 @@ public final class RibbonSimulator {
 
     private final RibbonSlot[] slots;
     private final int maxPoints;
+    // Independent of slot reuse: an expired strip must never match a new run in the prior snapshot.
+    private int nextDistanceRun;
     private final float[] rgbaTmp = new float[4];
 
     public RibbonSimulator(int maxStrips, int maxPointsPerStrip) {
@@ -53,6 +60,7 @@ public final class RibbonSimulator {
     }
 
     public void resetAll() {
+        nextDistanceRun = 0;
         for (RibbonSlot s : slots) {
             s.active = false;
             s.count = 0;
@@ -64,10 +72,17 @@ public final class RibbonSimulator {
     }
 
     public void advanceAges(double dt) {
+        advanceAges(dt, -1);
+    }
+
+    void advanceAges(double dt, int samplingVisit) {
         if (dt <= 0.0) return;
         float fdt = (float) dt;
         for (RibbonSlot s : slots) {
-            if (!s.active || s.count == 0) continue;
+            if (!s.active) continue;
+            boolean distance = s.spec.sampling() == VisualSpec.Ribbon.Sampling.DISTANCE;
+            boolean continuous = distance && s.phaseVisit == samplingVisit && !s.pendingBreak && s.rawAge == 0.0;
+            if (distance) s.rawAge += dt;
             float maxAge = (float) s.spec.lifetime();
             for (int k = 0; k < s.count; k++) {
                 int idx = (s.head + k) % maxPoints;
@@ -78,7 +93,10 @@ public final class RibbonSimulator {
                 s.count--;
             }
             if (s.count == 0) {
-                s.active = false;
+                // Even a lifetime shorter than dt can contain several new crossings. Only
+                // the current visit may carry its last observation into this step.
+                s.active = continuous;
+                if (continuous) s.nextRunSeq = nextDistanceRun++;
                 s.pendingBreak = false;
             }
         }
@@ -93,7 +111,7 @@ public final class RibbonSimulator {
 
     public void markBreak(int elementSlot, int phaseVisit) {
         for (RibbonSlot s : slots) {
-            if (s.active && s.elementSlot == elementSlot && s.phaseVisit == phaseVisit && s.count > 0) {
+            if (s.active && s.elementSlot == elementSlot && s.phaseVisit == phaseVisit) {
                 s.pendingBreak = true;
                 return;
             }
@@ -112,6 +130,19 @@ public final class RibbonSimulator {
             double px, double py, double pz, float r, float g, float b, float a,
             float normalX, float normalY, float normalZ
     ) {
+        pushSample(elementSlot, phaseVisit, spec, material, px, py, pz, r, g, b, a, normalX, normalY, normalZ, 0.0);
+    }
+
+    void pushSample(
+            int elementSlot, int phaseVisit, VisualSpec.Ribbon spec, VisualSpec.MaterialSpec material,
+            double px, double py, double pz, float r, float g, float b, float a,
+            float normalX, float normalY, float normalZ, double observationAge
+    ) {
+        boolean byDistance = spec.sampling() == VisualSpec.Ribbon.Sampling.DISTANCE;
+        if (byDistance && (!Double.isFinite(px) || !Double.isFinite(py) || !Double.isFinite(pz))) {
+            markBreak(elementSlot, phaseVisit);
+            return;
+        }
         RibbonSlot slot = findOrAcquire(elementSlot, phaseVisit);
         if (!slot.active) {
             slot.active = true;
@@ -121,7 +152,7 @@ public final class RibbonSimulator {
             slot.count = 0;
             slot.nextRunSeq = 0;
             slot.nextSampleSeq = 0;
-            slot.pendingBreak = false;
+            slot.pendingBreak = byDistance;
         }
         slot.spec = spec;
         slot.material = material;
@@ -129,6 +160,11 @@ public final class RibbonSimulator {
         slot.baseG = g;
         slot.baseB = b;
         slot.baseA = a;
+
+        if (byDistance) {
+            sampleDistance(slot, px, py, pz, normalX, normalY, normalZ, Math.max(0.0, observationAge));
+            return;
+        }
 
         double prevDist = 0.0;
         double segDist = 0.0;
@@ -150,7 +186,67 @@ public final class RibbonSimulator {
             segDist = Math.sqrt(distSq);
         }
 
-        int cap = Math.min(maxPoints, spec.maxPoints());
+        append(slot, px, py, pz, normalX, normalY, normalZ, prevDist + segDist, 0f);
+    }
+
+    private void sampleDistance(RibbonSlot slot, double px, double py, double pz,
+                                float nx, float ny, float nz, double age) {
+        double dx = px - slot.rawX, dy = py - slot.rawY, dz = pz - slot.rawZ;
+        double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        double spacing = slot.spec.pointSpacing();
+        double total = length + slot.remainder;
+        // Subtraction near a world border loses more precision than the local spacing.
+        // Bound the correction to 0.001% of an interval, including for very small spacing.
+        double ulp = Math.max(positionUlp(px, slot.rawX),
+                Math.max(positionUlp(py, slot.rawY), positionUlp(pz, slot.rawZ)));
+        double epsilon = Math.clamp(4.0 * ulp / spacing, 1e-12, 1e-5);
+        int crossings = (int) (total / spacing + epsilon);
+        if (slot.pendingBreak || crossings > MAX_CROSSINGS
+                || !Double.isFinite(length) || slot.arc + total > Float.MAX_VALUE) {
+            // No unbounded catch-up, long connector or leftover distance across a discontinuity.
+            slot.pendingBreak = false;
+            slot.remainder = 0.0;
+            slot.arc = 0.0;
+            slot.nextRunSeq = nextDistanceRun++;
+            append(slot, px, py, pz, nx, ny, nz, 0.0, (float) age);
+        } else if (length > 0.0) {
+            for (int i = 1; i <= crossings; i++) {
+                double t = Math.clamp((i * spacing - slot.remainder) / length, 0.0, 1.0);
+                double x = slot.rawNx + t * (nx - slot.rawNx);
+                double y = slot.rawNy + t * (ny - slot.rawNy);
+                double z = slot.rawNz + t * (nz - slot.rawNz);
+                double norm = Math.sqrt(x * x + y * y + z * z);
+                if (!(norm > 1e-6)) {
+                    x = 0.0; y = 1.0; z = 0.0; norm = 1.0;
+                }
+                double sampleAge = age + Math.max(0.0, slot.rawAge - age) * (1.0 - t);
+                append(slot, slot.rawX + t * dx, slot.rawY + t * dy, slot.rawZ + t * dz,
+                        (float) (x / norm), (float) (y / norm), (float) (z / norm),
+                        slot.arc + i * spacing, (float) sampleAge);
+            }
+            slot.arc += crossings * spacing;
+            double rest = total - crossings * spacing;
+            slot.remainder = crossings > 0 && rest <= epsilon * spacing ? 0.0 : rest;
+        }
+        slot.rawX = px;
+        slot.rawY = py;
+        slot.rawZ = pz;
+        slot.rawNx = nx;
+        slot.rawNy = ny;
+        slot.rawNz = nz;
+        slot.rawAge = age;
+    }
+
+    private static double positionUlp(double a, double b) {
+        return a == b ? 0.0 : Math.ulp(Math.max(Math.abs(a), Math.abs(b)));
+    }
+
+    private void append(RibbonSlot slot, double px, double py, double pz,
+                        float normalX, float normalY, float normalZ, double arc, float age) {
+        // Expired subsamples still contribute path distance and identity, not visible points.
+        int seq = slot.nextSampleSeq++;
+        if (age > (float) slot.spec.lifetime()) return;
+        int cap = Math.min(maxPoints, slot.spec.maxPoints());
         int writeIdx = (slot.head + slot.count) % maxPoints;
         if (slot.count == cap) {
             slot.head = (slot.head + 1) % maxPoints;
@@ -160,13 +256,13 @@ public final class RibbonSimulator {
         slot.x[writeIdx] = px;
         slot.y[writeIdx] = py;
         slot.z[writeIdx] = pz;
-        slot.arcDist[writeIdx] = prevDist + segDist;
+        slot.arcDist[writeIdx] = arc;
         slot.nx[writeIdx] = normalX;
         slot.ny[writeIdx] = normalY;
         slot.nz[writeIdx] = normalZ;
-        slot.age[writeIdx] = 0.0f;
+        slot.age[writeIdx] = age;
         slot.runSeq[writeIdx] = slot.nextRunSeq;
-        slot.sampleSeq[writeIdx] = slot.nextSampleSeq++;
+        slot.sampleSeq[writeIdx] = seq;
     }
 
     private RibbonSlot findOrAcquire(int elementSlot, int phaseVisit) {
@@ -221,6 +317,7 @@ public final class RibbonSimulator {
                     activeSeq = seq;
                     strip = out.beginStrip(s.elementSlot, s.phaseVisit, seq, additive, s.material.texture(),
                             facingMode, tubeSides, (float) s.spec.tileLength());
+                    if (s.spec.sampling() == VisualSpec.Ribbon.Sampling.DISTANCE) out.markDistanceSampled(strip);
                     if (enhanced) {
                         out.configureStyle(strip, s.spec.style(), subdivisions, styled ? (float) s.spec.edgeSoftness() : 0f,
                                 (float) s.spec.uvScroll(), (float) s.spec.twistRate());

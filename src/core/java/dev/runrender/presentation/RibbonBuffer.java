@@ -18,7 +18,7 @@ public final class RibbonBuffer {
     private int[] stripSeq;
     private byte[] facingMode;
     private int[] tubeSides;
-    private boolean[] additive;
+    private boolean[] additive, distanceSampled;
     private float[] tileLength;
     // Zero subdivisions means the untouched legacy branch.
     private byte[] subdivisions;
@@ -48,6 +48,7 @@ public final class RibbonBuffer {
         this.facingMode = new byte[stripCap];
         this.tubeSides = new int[stripCap];
         this.additive = new boolean[stripCap];
+        this.distanceSampled = new boolean[stripCap];
         this.tileLength = new float[stripCap];
         this.subdivisions = new byte[stripCap];
         this.style = new Style[stripCap];
@@ -133,6 +134,7 @@ public final class RibbonBuffer {
         facingMode = Arrays.copyOf(facingMode, n);
         tubeSides = Arrays.copyOf(tubeSides, n);
         additive = Arrays.copyOf(additive, n);
+        distanceSampled = Arrays.copyOf(distanceSampled, n);
         tileLength = Arrays.copyOf(tileLength, n);
         subdivisions = Arrays.copyOf(subdivisions, n);
         style = Arrays.copyOf(style, n);
@@ -193,6 +195,7 @@ public final class RibbonBuffer {
         facingMode[s] = mode;
         tubeSides[s] = sides;
         additive[s] = isAdditive;
+        distanceSampled[s] = false;
         tileLength[s] = stripTileLength;
         subdivisions[s] = 0;
         style[s] = Style.AUTO;
@@ -253,6 +256,9 @@ public final class RibbonBuffer {
         stripLength[stripIndex]++;
     }
 
+    public void markDistanceSampled(int strip) { distanceSampled[strip] = true; }
+    boolean distanceSampled(int strip) { return distanceSampled[strip]; }
+
     public void configureSlash(int strip, int subdivisions, float softness) {
         configureStyle(strip, Style.SLASH, subdivisions, softness, 0, 0);
     }
@@ -295,6 +301,7 @@ public final class RibbonBuffer {
         System.arraycopy(src.facingMode, 0, facingMode, 0, stripCount);
         System.arraycopy(src.tubeSides, 0, tubeSides, 0, stripCount);
         System.arraycopy(src.additive, 0, additive, 0, stripCount);
+        System.arraycopy(src.distanceSampled, 0, distanceSampled, 0, stripCount);
         System.arraycopy(src.tileLength, 0, tileLength, 0, stripCount);
         System.arraycopy(src.subdivisions, 0, subdivisions, 0, stripCount);
         System.arraycopy(src.style, 0, style, 0, stripCount);

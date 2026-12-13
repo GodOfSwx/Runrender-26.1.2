@@ -4,6 +4,7 @@ package dev.runrender.model;
 public final class EmitterSpec {
     private EmitterSpec() {}
 
+    public enum RatePlacement { ENDPOINT, BIRTH_TIME }
     public enum SpawnShape { POINT, SPHERE, BOX, RING, RING_STRATIFIED }
     public enum MeshOrientation { EULER, VELOCITY }
     public enum MeshForwardAxis { POS_Z, POS_Y, POS_X }
@@ -134,8 +135,23 @@ public final class EmitterSpec {
             ParticleMesh mesh,
             double terrainTint,
             int tiles,
-            double sizeJitter
+            double sizeJitter,
+            RatePlacement ratePlacement
     ) {
+        public Spec(
+                int burst, ScalarExpr rate, SpawnShape spawnShape, Vec3 spawnSpread,
+                Vec3 velocity, Vec3 velocityJitter, Vec3 acceleration, double drag,
+                long seed, int capacity, double particleLifetime, CoordSpace simulationSpace,
+                Curve sizeOverLife, Curve alphaOverLife, Curve.ColorCurve colorOverLife,
+                ParticleTrail trail, Vortex vortex, double radialSpeed, double spinSpeed, double turbulence,
+                Bounce bounce, ParticleMesh mesh, double terrainTint, int tiles, double sizeJitter
+        ) {
+            this(burst, rate, spawnShape, spawnSpread, velocity, velocityJitter, acceleration, drag,
+                    seed, capacity, particleLifetime, simulationSpace, sizeOverLife, alphaOverLife, colorOverLife,
+                    trail, vortex, radialSpeed, spinSpeed, turbulence, bounce, mesh, terrainTint, tiles, sizeJitter,
+                    RatePlacement.ENDPOINT);
+        }
+
         public Spec(
                 int burst, ScalarExpr rate, SpawnShape spawnShape, Vec3 spawnSpread,
                 Vec3 velocity, Vec3 velocityJitter, Vec3 acceleration, double drag,
@@ -202,6 +218,7 @@ public final class EmitterSpec {
                     || !Double.isFinite(sizeJitter) || sizeJitter < 0.0 || sizeJitter > 0.95) {
                 throw new VdfException("MODEL_EMIT", "emit", "Invalid particle emitter capacity/lifetime/drag");
             }
+            if (ratePlacement == null) ratePlacement = RatePlacement.ENDPOINT;
             if (vortex == null) vortex = Vortex.NONE;
             if (bounce == null) bounce = Bounce.NONE;
         }

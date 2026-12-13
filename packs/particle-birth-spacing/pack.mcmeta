@@ -1,0 +1,7 @@
+{
+  "pack": {
+    "description": "RunRender Core Trial | Particle birth placement",
+    "min_format": [84, 0],
+    "max_format": [101, 1]
+  }
+}

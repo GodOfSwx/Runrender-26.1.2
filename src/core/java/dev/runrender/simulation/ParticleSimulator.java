@@ -336,11 +336,27 @@ public final class ParticleSimulator {
         angVz[i] *= fric;
     }
 
+    @FunctionalInterface
+    interface BirthSampler {
+        void sample(double lag, double[] out);
+    }
+
+    /** A caller providing only a resolved origin cannot reconstruct an authored path. */
     public void emitForElement(
             int emitterSlot, int phaseVisit, EmitterSpec.Spec spec, VisualSpec.MaterialSpec material,
             double originX, double originY, double originZ,
             double sizeScale, float matR, float matG, float matB, float matA,
             double evalRate, double dt, SpaceTransform space
+    ) {
+        emitForElement(emitterSlot, phaseVisit, spec, material, originX, originY, originZ,
+                sizeScale, matR, matG, matB, matA, evalRate, dt, space, null);
+    }
+
+    void emitForElement(
+            int emitterSlot, int phaseVisit, EmitterSpec.Spec spec, VisualSpec.MaterialSpec material,
+            double originX, double originY, double originZ,
+            double sizeScale, float matR, float matG, float matB, float matA,
+            double evalRate, double dt, SpaceTransform space, BirthSampler sampler
     ) {
         if (emitterSlot < 0 || emitterSlot >= MAX_EMITTERS) return;
 
@@ -349,7 +365,7 @@ public final class ParticleSimulator {
             long mixed = spec.seed() ^ ((long) emitterSlot * 0x9E3779B97F4A7C15L) ^ ((long) phaseVisit * 0xBF58476D1CE4E5B9L);
             rngState[emitterSlot] = mixed == 0 ? 0x123456789ABCDEFL : mixed;
             spawnCount(emitterSlot, phaseVisit, spec.burst(), true, spec, material,
-                    originX, originY, originZ, sizeScale, matR, matG, matB, matA, space);
+                    originX, originY, originZ, sizeScale, matR, matG, matB, matA, space, null, 0.0, 0.0);
         }
 
         if (evalRate > 0.0 && dt > 0.0) {
@@ -362,15 +378,17 @@ public final class ParticleSimulator {
             int toSpawn = (int) Math.min(whole, spec.capacity());
             if (toSpawn > 0) {
                 spawnCount(emitterSlot, phaseVisit, toSpawn, false, spec, material,
-                        originX, originY, originZ, sizeScale, matR, matG, matB, matA, space);
+                        originX, originY, originZ, sizeScale, matR, matG, matB, matA, space,
+                        Double.isFinite(accum) ? sampler : null, evalRate, dt);
             }
         }
     }
 
     private void spawnCount(
             int emitterSlot, int phaseVisit, int count, boolean burst, EmitterSpec.Spec spec, VisualSpec.MaterialSpec material,
-            double ox, double oy, double oz, double sizeScale,
-            float matR, float matG, float matB, float matA, SpaceTransform space
+            double endpointX, double endpointY, double endpointZ, double sizeScale,
+            float matR, float matG, float matB, float matA, SpaceTransform space,
+            BirthSampler sampler, double rate, double dt
     ) {
         if (count == 0) return;
         var shape = spec.spawnShape();
@@ -384,6 +402,16 @@ public final class ParticleSimulator {
         // A separate seed hash rotates the whole ring without consuming the particle RNG sequence.
         double phase = stratify ? toUnitPositive(ArcFractal.hash(spec.seed(), emitterSlot, phaseVisit, 367)) : 0.0;
         for (int n = 0; n < count; n++) {
+            double ox = endpointX, oy = endpointY, oz = endpointZ;
+            if (sampler != null) {
+                // Count backwards from the signed remainder: under saturation only the
+                // latest 'count' crossings are retained, still emitted in chronological order.
+                double lag = Math.clamp((count - 1 - n + emitAccum[emitterSlot]) / rate, 0.0, dt);
+                sampler.sample(lag, spawnTmp);
+                ox = spawnTmp[0];
+                oy = spawnTmp[1];
+                oz = spawnTmp[2];
+            }
             int slot = n < reserved ? burstSlots[n] : findFreeSlot();
 
             long r = nextRng(emitterSlot);

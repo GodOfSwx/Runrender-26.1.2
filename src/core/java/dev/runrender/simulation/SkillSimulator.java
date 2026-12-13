@@ -47,6 +47,7 @@ public final class SkillSimulator {
     private final ArcGenerator arcs = new ArcGenerator();
     private final ReusableEvalContext evalCtx = new ReusableEvalContext();
     private final ReusableEvalContext subCtx = new ReusableEvalContext();
+    private final RateOrigins rateOrigins = new RateOrigins();
 
     private final double[] tmpPos = new double[3];
     private final double[] tmpOffset = new double[3];
@@ -126,7 +127,7 @@ public final class SkillSimulator {
             RenderSnapshot out, double ratePhaseTime
     ) {
         particles.beginTick(phaseVisit, dt, space);
-        ribbons.advanceAges(dt);
+        ribbons.advanceAges(dt, phaseVisit);
 
         FrameBuffer fb = out.elements();
         VolumeBuffer vb = out.volumes();
@@ -226,9 +227,11 @@ public final class SkillSimulator {
                         bb = (float) Math.clamp(bb + (terrainTmp.b - bb) * tint, 0.0, 1.0);
                     }
                 } else if (ground.whenMissing() == GroundFollowSpec.MissingBehavior.HIDE) {
-                    if (isActive && el.visual() instanceof VisualSpec.Ribbon) {
-                        // First push any earlier subsamples inside the valid side, then mark gap break.
-                        pushRibbonSubsamples(i, phaseVisit, el, (VisualSpec.Ribbon) el.visual(), mat, clampedAge, dt, rr, gg, bb, aa, false);
+                    if (isActive && el.visual() instanceof VisualSpec.Ribbon ribbon) {
+                        // DISTANCE still needs valid observations on the near side of the gap.
+                        if (ribbon.sampling() == VisualSpec.Ribbon.Sampling.DISTANCE) {
+                            pushRibbonSubsamples(i, phaseVisit, el, ribbon, mat, clampedAge, dt, rr, gg, bb, aa);
+                        }
                         ribbons.markBreak(i, phaseVisit);
                     }
                     anchorValid[i] = false;
@@ -249,8 +252,17 @@ public final class SkillSimulator {
                 EmitterSpec.Spec em = el.emitter();
                 double rate = em.rate().eval(evalCtx, errorTag);
                 double uniScale = (Math.abs(tmpScale[0]) + Math.abs(tmpScale[1]) + Math.abs(tmpScale[2])) / 3.0;
+                // Ground-follow needs a resolved surface (or a gap), not an interpolated
+                // height. Terrain-texture hits also decide whether to consume UV RNG draws.
+                RateOrigins sampler = null;
+                if (em.ratePlacement() == EmitterSpec.RatePlacement.BIRTH_TIME && !ground.enabled()
+                        && (em.mesh() == null || !em.mesh().terrainTexture())) {
+                    sampler = rateOrigins;
+                    sampler.element = el;
+                    sampler.endAge = Math.min(ratePhaseTime - el.startDelay(), el.duration());
+                }
                 particles.emitForElement(emitterSlot, phaseVisit, em, mat,
-                        tmpPos[0], tmpPos[1], tmpPos[2], uniScale, rr, gg, bb, aa, rate, emitDt, space);
+                        tmpPos[0], tmpPos[1], tmpPos[2], uniScale, rr, gg, bb, aa, rate, emitDt, space, sampler);
             }
             if (!isActive) {
                 // Spawned particles can outlive the element. Its visual and anchor cannot.
@@ -259,6 +271,13 @@ public final class SkillSimulator {
                 continue;
             }
 
+            // Refreshes/redirects can move the pose with no elapsed simulation time.
+            // An unchanged refresh, including the initial pose, must not disturb the carry.
+            if (dt == 0.0 && anchorValid[i] && el.visual() instanceof VisualSpec.Ribbon ribbon
+                    && ribbon.sampling() == VisualSpec.Ribbon.Sampling.DISTANCE
+                    && (anchorX[i] != tmpPos[0] || anchorY[i] != tmpPos[1] || anchorZ[i] != tmpPos[2])) {
+                ribbons.markBreak(i, phaseVisit);
+            }
             anchorX[i] = tmpPos[0];
             anchorY[i] = tmpPos[1];
             anchorZ[i] = tmpPos[2];
@@ -291,7 +310,7 @@ public final class SkillSimulator {
                 gh = (float) radial.innerDiameter();
             } else if (el.visual() instanceof VisualSpec.Ribbon r) {
                 kind = FrameBuffer.KIND_RIBBON;
-                pushRibbonSubsamples(i, phaseVisit, el, r, mat, clampedAge, dt, rr, gg, bb, aa, true);
+                pushRibbonSubsamples(i, phaseVisit, el, r, mat, clampedAge, dt, rr, gg, bb, aa);
                 ribbons.pushSample(i, phaseVisit, r, mat, tmpPos[0], tmpPos[1], tmpPos[2], rr, gg, bb, aa, surfNx, surfNy, surfNz);
             } else if (el.visual() instanceof VisualSpec.VolumeSmoke vs) {
                 kind = FrameBuffer.KIND_VOLUME_SMOKE;
@@ -345,12 +364,30 @@ public final class SkillSimulator {
         ribbons.exportTo(out.ribbons());
     }
 
+    /** Synchronous scratch sampler: use the current transform, never bridge two anchor poses. */
+    private final class RateOrigins implements ParticleSimulator.BirthSampler {
+        private SkillDefinition.ElementSpec element;
+        private double endAge;
+
+        @Override
+        public void sample(double lag, double[] out) {
+            double age = Math.max(0.0, endAge - lag);
+            double progress = age / element.duration();
+            element.path().sampleInto(progress, out, subBasis);
+            // The rate window may close at an exact transition slightly beyond the head clock.
+            double delta = age - evalCtx.elementAge;
+            subCtx.set(evalCtx.effectTime + delta, evalCtx.phaseTime + delta, age, progress,
+                    evalCtx.paramNames, evalCtx.paramValues, evalCtx.paramCount);
+            resolveWorldPointWithOffset(element, out, subOffset, subCtx, element.id());
+        }
+    }
+
     private void pushRibbonSubsamples(
             int elementSlot, int phaseVisit, SkillDefinition.ElementSpec el,
             VisualSpec.Ribbon spec, VisualSpec.MaterialSpec mat,
-            double clampedAge, double dt, float r, float g, float b, float a, boolean allowSubsteps
+            double clampedAge, double dt, float r, float g, float b, float a
     ) {
-        if (!allowSubsteps || dt <= 0.0 || clampedAge <= 1e-6 || el.path() instanceof PathSpec.Point) {
+        if (dt <= 0.0 || clampedAge <= 1e-6 || el.path() instanceof PathSpec.Point) {
             return;
         }
         double startAge = Math.max(0.0, clampedAge - dt);
@@ -392,7 +429,7 @@ public final class SkillSimulator {
                 }
             }
             ribbons.pushSample(elementSlot, phaseVisit, spec, mat,
-                    subPos[0], subPos[1], subPos[2], sr, sg, sb, a, nx, ny, nz);
+                    subPos[0], subPos[1], subPos[2], sr, sg, sb, a, nx, ny, nz, lag);
         }
     }
 

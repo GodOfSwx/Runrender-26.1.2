@@ -7,11 +7,14 @@ import dev.runrender.model.ScalarExpr.*;
 import dev.runrender.model.VectorExpr;
 
 import java.util.Locale;
+import java.util.Set;
 
 import static dev.runrender.definition.VdfValidator.*;
 
 /** Parses compact scalar/vector expressions and keyframe curves from VDF JSON. */
 final class VdfExprParser {
+    private static final Set<String> CUBIC_FIELDS = Set.of("interpolation", "keys");
+
     private VdfExprParser() {}
 
     static ScalarExpr parseScalar(JsonElement el, String path) {
@@ -125,8 +128,20 @@ final class VdfExprParser {
         if (el.isJsonPrimitive() && el.getAsJsonPrimitive().isNumber()) {
             return Curve.constant(num(el, path));
         }
-        require(el.isJsonArray() && !el.getAsJsonArray().isEmpty(), path, "Expected [[t, v], ...] curve array");
-        JsonArray a = el.getAsJsonArray();
+        boolean cubic = el.isJsonObject();
+        JsonArray a;
+        if (cubic) {
+            JsonObject curve = el.getAsJsonObject();
+            onlyKeys(curve, CUBIC_FIELDS, path);
+            require("MONOTONE_CUBIC".equals(str(curve, "interpolation", path + ".interpolation")),
+                    path + ".interpolation", "Expected MONOTONE_CUBIC");
+            path += ".keys";
+            a = arr(curve, "keys", path);
+            require(a.size() >= 2, path, "MONOTONE_CUBIC requires at least two keys");
+        } else {
+            require(el.isJsonArray() && !el.getAsJsonArray().isEmpty(), path, "Expected [[t, v], ...] curve array");
+            a = el.getAsJsonArray();
+        }
         double[] t = new double[a.size()], v = new double[a.size()];
         for (int i = 0; i < a.size(); i++) {
             JsonElement row = a.get(i);
@@ -134,8 +149,12 @@ final class VdfExprParser {
             JsonArray pair = row.getAsJsonArray();
             t[i] = num(pair.get(0), path + "[" + i + "][0]");
             v[i] = num(pair.get(1), path + "[" + i + "][1]");
+            if (cubic) {
+                require(t[i] >= 0 && t[i] <= 1 && (i == 0 || t[i] > t[i - 1]), path + "[" + i + "][0]",
+                        "MONOTONE_CUBIC times must be strictly increasing in [0, 1]");
+            }
         }
-        return new Curve(t, v);
+        return cubic ? Curve.monotoneCubic(t, v) : new Curve(t, v);
     }
 
     static Curve.ColorCurve parseColorCurve(JsonElement el, String path) {

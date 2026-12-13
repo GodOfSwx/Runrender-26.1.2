@@ -43,7 +43,9 @@ public final class VisualSpec {
     public record Ribbon(int maxPoints, double pointSpacing, double lifetime,
                          Curve widthOverLife, Curve.ColorCurve colorOverLife,
                          Facing facing, double tileLength, int tubeSides,
-                         Style style, int subdivisions, double edgeSoftness, double uvScroll, double twistRate) implements ElementVisual {
+                         Style style, int subdivisions, double edgeSoftness, double uvScroll, double twistRate,
+                         Sampling sampling) implements ElementVisual {
+        public enum Sampling { THRESHOLD, DISTANCE }
         public enum Facing { CAMERA, SURFACE, TUBE, CROSS }
         public enum Style { AUTO, SLASH, FLOW, WIND, BEAM }
         public static final int MAX_STYLED_SOURCE_POINTS = 128;
@@ -77,11 +79,21 @@ public final class VisualSpec {
                     style, subdivisions, edgeSoftness, 0.0, 0.0);
         }
 
+        public Ribbon(int maxPoints, double pointSpacing, double lifetime, Curve widthOverLife,
+                      Curve.ColorCurve colorOverLife, Facing facing, double tileLength, int tubeSides,
+                      Style style, int subdivisions, double edgeSoftness, double uvScroll, double twistRate) {
+            this(maxPoints, pointSpacing, lifetime, widthOverLife, colorOverLife, facing, tileLength, tubeSides,
+                    style, subdivisions, edgeSoftness, uvScroll, twistRate, Sampling.THRESHOLD);
+        }
+
         public boolean usesEnhancedRender() {
             return style != Style.AUTO || facing == Facing.CROSS || uvScroll != 0.0 || twistRate != 0.0;
         }
 
         public Ribbon {
+            if (sampling == null) {
+                throw new VdfException("MODEL_RIBBON", "ribbon.sampling", "Expected THRESHOLD or DISTANCE");
+            }
             if (maxPoints < 2 || maxPoints > VdfLimits.MAX_RIBBON_POINTS) {
                 throw new VdfException("MODEL_RIBBON", "ribbon.maxPoints",
                         "Expected maxPoints in 2.." + VdfLimits.MAX_RIBBON_POINTS);
