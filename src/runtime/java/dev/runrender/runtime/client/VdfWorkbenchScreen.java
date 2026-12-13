@@ -15,13 +15,7 @@ import org.lwjgl.glfw.GLFW;
 import java.util.*;
 import java.util.function.BooleanSupplier;
 
-/**
- * Compact VFX Workbench HUD matching the approved layout:
- * - Top-right half-height VDF drawer with search, filter chips, star pinning, status dots & badges
- * - Top-left status pill showing active effect/phase/time and dynamic keybind label
- * - Slim 58px bottom dock for phase isolation, signals, playback/step/scrubber, markers & XYZ toggle
- * - Floating "Tọa độ & Bám" popover for Fixed/Follow placement and X / Y / Z / Yaw sliders
- */
+/** Balanced timeline with a single, bottom-right tool panel. */
 public final class VdfWorkbenchScreen extends Screen {
     private enum FilterCategory { ALL, PINNED, MULTI_PHASE, VOLUME, INVALID }
 
@@ -32,7 +26,12 @@ public final class VdfWorkbenchScreen extends Screen {
     private static final int[] AXIS_COLORS = {0xE89E99, 0xA0D4AA, 0x9BBFEC, 0xE8C87A};
 
     private VdfWorkbenchLayout layout;
-    private int listOffset, hoveredRow = -1;
+    private int scale;
+    private boolean collapsed;
+    private WorkbenchButton collapseBtn, closeXyzBtn;
+    private VdfParameterScreen parameters;
+    private int listOffset;
+    private final Map<AbstractWidget, Tooltip> scaledTips = new IdentityHashMap<>();
     private VfxPlayback scrubPlayback;
     private boolean resumeAfterScrub;
     private FilterCategory activeFilter = FilterCategory.ALL;
@@ -75,7 +74,12 @@ public final class VdfWorkbenchScreen extends Screen {
 
     @Override
     protected void init() {
-        layout = VdfWorkbenchLayout.compute(this.width, this.height);
+        finishScrub();
+        scale = VdfWorkbenchLayout.uiScale(width, height);
+        scaledTips.clear();
+        // Keep the search box stationary when a filter changes the visible row count.
+        layout = VdfWorkbenchLayout.compute(width / scale, height / scale,
+                VdfAssetCatalog.list(minecraft.getResourceManager()).size());
         phaseButtons.clear();
         phaseIds.clear();
         builtForAsset = null;
@@ -88,17 +92,17 @@ public final class VdfWorkbenchScreen extends Screen {
         instantBtn = btn("Chạm phát", layout.instantBtnX(), layout.instantBtnY(), layout.instantBtnWidth(), 15,
                 ClientVfxManager::toggleSingleClickPlay, "Chạm 1 lần phát ngay hoặc nhấp đúp.", ClientVfxManager::isSingleClickPlay);
 
+        collapseBtn = btn("−", layout.collapseX(), layout.instantBtnY(), 15, 15,
+                () -> collapsed = !collapsed, "Thu gọn / mở bảng VFX.", null);
         search = new EditBox(this.font, layout.searchX(), layout.searchY(), layout.searchWidth(),
                 layout.searchHeight(), Component.literal("Tìm VDF"));
-        search.setHint(Component.literal("Tìm VDF… (/)"));
+        search.setHint(Component.literal("Tìm VFX… (/)"));
         search.setValue(ClientVfxManager.getSearchText());
         search.setResponder(v -> {
             ClientVfxManager.setSearchText(v);
             listOffset = 0;
         });
         addRenderableWidget(search);
-        paramsBtn = btn("Tham số", layout.paramsButtonX(), layout.searchY(), layout.paramsButtonWidth(), layout.searchHeight(),
-                this::openParameters, "Chỉnh tham số cho bản xem trước của VDF đang chọn.", null);
 
         String[] labels = layout.vdfWidth() < 176 ? COMPACT_FILTER_LABELS : FILTER_LABELS;
         int[] textWidths = new int[FILTERS.length];
@@ -117,34 +121,39 @@ public final class VdfWorkbenchScreen extends Screen {
             cx += cw + 2;
         }
 
-        // Row 1 right toggles
-        stackBtn = btn("1 VFX", layout.stackBtnX(), layout.row1Y(), layout.stackBtnWidth(), 18,
-                () -> ClientVfxManager.setStackMode(!ClientVfxManager.isStackMode()),
-                "Phát 1 hiệu ứng hoặc chồng nhiều hiệu ứng cùng lúc.", ClientVfxManager::isStackMode);
+        int right = layout.rightX(), wing = layout.wingWidth(), h = layout.buttonHeight();
+        xyzBtn = btn("XYZ", right, layout.buttonY(0), wing, h, ClientVfxManager::toggleTransformOpen,
+                "Tọa độ và điểm bám.", ClientVfxManager::isTransformOpen);
+        stackBtn = btn("1 VFX", right, layout.buttonY(1), wing, h, () -> {
+            showLibrary();
+            ClientVfxManager.setStackMode(!ClientVfxManager.isStackMode());
+        }, "Phát một hoặc nhiều hiệu ứng cùng lúc.", ClientVfxManager::isStackMode);
+        paramsBtn = btn("Thông số", right, layout.buttonY(2), wing, h, this::toggleParameters,
+                "Chỉnh thông số và so sánh bộ A/B.", () -> parameters != null);
         lockBtn = btn("Khóa", layout.lockBtnX(), layout.row1Y(), layout.lockBtnWidth(), 18,
-                VdfWorkbenchScreen::toggleLockPhase, "Khóa cô lập pha đang chọn.", ClientVfxManager::isLockPhaseMode);
-        loopBtn = btn("Lặp", layout.loopBtnX(), layout.row1Y(), layout.loopBtnWidth(), 18,
-                this::toggleLoopPhase, "Tự lặp lại khi hết pha.", ClientVfxManager::isLoopPhaseMode);
+                VdfWorkbenchScreen::toggleLockPhase, "Khóa pha hiện tại hoặc trở về toàn bộ.", ClientVfxManager::isLockPhaseMode);
 
-        // Row 2 transport + markers + XYZ toggle
-        int r2y = layout.row2Y(), ch = layout.controlHeight();
-        playBtn = btn("▶ Chạy", layout.playBtnX(), r2y, layout.playBtnWidth(), ch,
-                this::playOrPauseSelected, "Phát / Tạm dừng (Space).", this::isSelectedRunningUnpaused);
-        stepBackBtn = btn("-1t", layout.stepBackBtnX(), r2y, layout.stepBtnWidth(), ch,
-                () -> stepSelected(-1), "Lùi 1 tick (←).", null);
-        stepFwdBtn = btn("+1t", layout.stepFwdBtnX(), r2y, layout.stepBtnWidth(), ch,
-                () -> stepSelected(1), "Tiến 1 tick (→).", null);
-        restartBtn = btn("|◀", layout.restartBtnX(), r2y, layout.iconBtnWidth(), ch,
-                this::playSelected, "Phát lại (Enter).", null);
-        stopBtn = btn("■", layout.stopBtnX(), r2y, layout.iconBtnWidth(), ch,
-                () -> ClientVfxManager.stopAllLocal(), "Dừng hết hiệu ứng thử.", null);
-        markerBtn = btn("Mốc", layout.markerBtnX(), r2y, layout.markerBtnWidth(), ch,
-                () -> ClientVfxManager.setMarkerEnabled(!ClientVfxManager.isMarkerEnabled()),
-                "Hiện/ẩn mốc trục 3D (X:Phải, Y:Lên, Z:Tới theo hướng hiệu ứng).", ClientVfxManager::isMarkerEnabled);
-        reloadBtn = btn("Tải", layout.reloadBtnX(), r2y, layout.reloadBtnWidth(), ch,
+        int first = layout.buttonY(1), second = layout.buttonY(2);
+        stepBackBtn = btn("Lùi", layout.leftX(), first, layout.stepWidth(), h,
+                () -> stepSelected(-1), "Lùi 1 tick (←).", null).icon(Icon.BACK);
+        playBtn = btn("Chạy", layout.middleX(), first, layout.middleWidth(), h,
+                this::playOrPauseSelected, "Phát / Tạm dừng (Space).", this::isSelectedRunningUnpaused).icon(Icon.PLAY);
+        stepFwdBtn = btn("Tiến", layout.lastX(), first, layout.stepWidth(), h,
+                () -> stepSelected(1), "Tiến 1 tick (→).", null).icon(Icon.NEXT);
+        stopBtn = btn("Dừng", layout.leftX(), second, layout.stepWidth(), h,
+                ClientVfxManager::stopAllLocal, "Dừng hết hiệu ứng thử.", null).icon(Icon.STOP);
+        restartBtn = btn("Phát lại", layout.middleX(), second, layout.middleWidth(), h,
+                this::playSelected, "Phát lại (Enter).", null).icon(Icon.RESTART);
+        loopBtn = btn("Lặp", layout.lastX(), second, layout.stepWidth(), h,
+                this::toggleLoopPhase, "Tự lặp lại khi hết pha.", ClientVfxManager::isLoopPhaseMode).icon(Icon.LOOP);
+
+        reloadBtn = btn("Tải", layout.reloadBtnX(), layout.searchY(), 25, layout.searchHeight(),
                 this::reloadCatalog, "Tải lại tất cả file .vdf.json.", null);
-        xyzBtn = btn("XYZ ▸", layout.transformBtnX(), r2y, layout.transformBtnWidth(), ch,
-                ClientVfxManager::toggleTransformOpen, "Mở bảng Tọa độ & Bám.", ClientVfxManager::isTransformOpen);
+        markerBtn = btn("Mốc", layout.markerBtnX(), layout.resetXyzBtnY(), 28, 14,
+                () -> ClientVfxManager.setMarkerEnabled(!ClientVfxManager.isMarkerEnabled()),
+                "Hiện/ẩn mốc trục 3D (X phải, Y lên, Z tới).", ClientVfxManager::isMarkerEnabled);
+        closeXyzBtn = btn("×", layout.collapseX(), layout.resetXyzBtnY(), 15, 14,
+                this::showLibrary, "Đóng tọa độ.", null);
 
         // Popover: Tọa độ & Bám
         resetXyzBtn = btn("XYZ=0", layout.resetXyzBtnX(), layout.resetXyzBtnY(), 44, 14,
@@ -176,19 +185,34 @@ public final class VdfWorkbenchScreen extends Screen {
             var list = filteredEntries();
             if (!list.isEmpty()) ClientVfxManager.setSelectedAsset(list.getFirst().id());
         }
+        if (parameters != null) attachParameters();
         syncDynamicState();
         setFocused(null);
+    }
+
+    void setTip(AbstractWidget widget, String text) {
+        Tooltip tip = Tooltip.create(Component.literal(text));
+        if (scale == 1) widget.setTooltip(tip);
+        else scaledTips.put(widget, tip);
+    }
+
+    @Override
+    protected void removeWidget(net.minecraft.client.gui.components.events.GuiEventListener widget) {
+        scaledTips.remove(widget);
+        super.removeWidget(widget);
     }
 
     private WorkbenchButton btn(String text, int x, int y, int w, int h, Runnable action, String tip, BooleanSupplier activeFn) {
         var b = new WorkbenchButton(x, y, w, h, Component.literal(text), ignored -> {
             setFocused(null);
             if (search != null) search.setFocused(false);
+            // Release the editor's pause before dispatching a transport or phase action.
+            if (parameters != null && ignored != paramsBtn) closeParameters();
             action.run();
             syncDynamicState();
         }, activeFn);
         if (tip != null && !tip.isEmpty()) {
-            b.setTooltip(Tooltip.create(Component.literal(tip)));
+            setTip(b, tip);
         }
         return addRenderableWidget(b);
     }
@@ -246,13 +270,43 @@ public final class VdfWorkbenchScreen extends Screen {
         return pb != null && pb.state() == SkillSession.State.RUNNING;
     }
 
-    private void openParameters() {
+    private boolean listVisible() {
+        return parameters == null && !ClientVfxManager.isTransformOpen() && !collapsed;
+    }
+
+    private void showLibrary() {
+        closeParameters();
+        ClientVfxManager.setTransformOpenIfNeeded(false);
+        collapsed = false;
+    }
+
+    private void toggleParameters() {
+        if (parameters != null) {
+            closeParameters();
+            return;
+        }
         var pb = ClientVfxManager.selectedPlayback();
         var asset = pb != null ? pb.asset() : ClientVfxManager.getSelectedAsset();
         var definition = findDefinition(asset);
         if (definition == null || definition.params().isEmpty()) return;
         finishScrub();
-        minecraft.setScreen(new VdfParameterScreen(this, asset, definition, pb));
+        showLibrary();
+        parameters = new VdfParameterScreen(this, asset, definition, pb);
+        attachParameters();
+    }
+
+    private void attachParameters() {
+        parameters.init(layout, font);
+        for (var widget : parameters.widgets) addRenderableWidget(widget);
+    }
+
+    void closeParameters() {
+        if (parameters == null) return;
+        setFocused(null);
+        for (var widget : parameters.widgets) removeWidget(widget);
+        parameters.close();
+        parameters = null;
+        syncDynamicState();
     }
 
     private void syncDynamicState() {
@@ -268,21 +322,23 @@ public final class VdfWorkbenchScreen extends Screen {
         }
 
         instantBtn.setMessage(Component.literal(ClientVfxManager.isSingleClickPlay() ? "Chạm phát" : "Nhấp đúp"));
-        stackBtn.setMessage(Component.literal(ClientVfxManager.isStackMode() ? "Chồng" : "1 VFX"));
+        stackBtn.setMessage(Component.literal(ClientVfxManager.isStackMode()
+                ? (font.width("Nhiều VFX") <= layout.wingWidth() - 4 ? "Nhiều VFX" : "Nhiều") : "1 VFX"));
         boolean playing = pb != null && pb.state() == SkillSession.State.RUNNING;
-        playBtn.setMessage(Component.literal(layout.compactTransport()
-                ? (playing ? "⏸" : "▶") : (playing ? "⏸ Dừng" : "▶ Chạy")));
+        playBtn.setMessage(Component.literal(playing ? "Tạm dừng" : "Chạy"));
         playBtn.active = sel != null;
         stepBackBtn.active = stepFwdBtn.active = restartBtn.active = (sel != null);
         stopBtn.active = ClientVfxManager.hasActiveLocal();
         reloadBtn.active = !reloadInFlight;
         boolean pop = ClientVfxManager.isTransformOpen();
-        xyzBtn.setMessage(Component.literal(layout.compactTransport() ? "XYZ" : (pop ? "XYZ ▾" : "XYZ ▸")));
-
-        boolean drawer = layout.drawerVisible(pop);
-        instantBtn.visible = search.visible = drawer;
-        paramsBtn.visible = drawer && paramsAvailable;
+        boolean drawer = listVisible();
+        instantBtn.visible = search.visible = reloadBtn.visible = drawer;
+        collapseBtn.visible = !pop && parameters == null;
+        collapseBtn.setY(collapsed ? layout.vdfY() + layout.vdfHeight() - 18 : layout.instantBtnY());
+        collapseBtn.setMessage(Component.literal(collapsed ? "+" : "−"));
+        paramsBtn.active = paramsAvailable || parameters != null;
         for (WorkbenchButton filter : filters) filter.visible = drawer;
+        markerBtn.visible = closeXyzBtn.visible = pop;
         resetXyzBtn.visible = fixedBtn.visible = followBtn.visible = pointBtn.visible = zeroYawBtn.visible = pop;
         for (TransformSlider s : sliders) {
             if (s != null) s.visible = pop;
@@ -303,7 +359,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
         SkillDefinition def = pb != null ? pb.definition() : findDefinition(asset);
         paramsAvailable = def != null && !def.params().isEmpty();
-        search.setWidth(layout.searchWidth() - (paramsAvailable ? layout.paramsButtonWidth() + 3 : 0));
+        lockBtn.setX(layout.lockBtnX());
         if (def == null) return;
 
         // Shortcut indices belong to the definition, even for phases on other pages.
@@ -319,7 +375,7 @@ public final class VdfWorkbenchScreen extends Screen {
         for (int i = row.first(); i < row.end(); i++) {
             if (i < phaseIds.size()) {
                 String pid = phaseIds.get(i);
-                String label = pid == null ? "Toàn bộ" : i + ":" + pid;
+                String label = pid == null ? "Toàn bộ" : pid;
                 int w = Math.min(row.buttonWidth(), Math.clamp(font.width(label) + 12, 38, 86));
                 if (font.width(label) > w - 6) label = Integer.toString(i);
                 String tip = pid == null ? "Chạy trọn toàn bộ các pha" : "Khóa & chạy pha " + pid;
@@ -340,6 +396,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 x += w + 2;
             }
         }
+        lockBtn.setX(row.next() >= 0 ? layout.lockBtnX() : Math.min(layout.lockBtnX(), x + 2));
         if (row.next() >= 0) {
             int right = layout.phasesX() + layout.phasesMaxWidth();
             phaseButtons.add(btn(row.next() == 0 ? "«" : "»", right - row.buttonWidth(), layout.row1Y(),
@@ -448,7 +505,7 @@ public final class VdfWorkbenchScreen extends Screen {
             builtForAsset = null;
             builtForPlayback = null;
             if (minecraft.screen == this) {
-                syncDynamicState();
+                rebuildWidgets();
             }
         }, minecraft);
     }
@@ -493,7 +550,7 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private int rowIndexAt(double mx, double my, List<VdfAssetCatalog.Entry> entries) {
-        return layout.rowIndexAt(mx, my, ClientVfxManager.isTransformOpen(), listOffset, entries.size());
+        return layout.rowIndexAt(mx, my, listVisible(), listOffset, entries.size());
     }
 
     @Override
@@ -504,56 +561,77 @@ public final class VdfWorkbenchScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float pt) {
-        List<VdfAssetCatalog.Entry> entries = filteredEntries();
-        hoveredRow = rowIndexAt(mx, my, entries);
-
-        drawTopLeftStatusPill(g);
         if (VfxPerfMonitor.isEnabled()) {
-            VfxPerfMonitor.drawHudCentered(g, this.font, this.width, layout.statusPillY(),
-                    layout.vdfX() - 6, layout.statusPillY() + 24);
+            VfxPerfMonitor.drawHudCentered(g, font, width, 8, width, 8);
         }
-        if (layout.drawerVisible(ClientVfxManager.isTransformOpen())) drawTopRightVdfDrawer(g, entries);
-        drawBottomDock(g, mx, my);
-        if (ClientVfxManager.isTransformOpen()) {
-            drawTransformPopover(g);
-        }
-
-        super.extractRenderState(g, mx, my, pt);
-
-        if (hoveredRow >= 0 && hoveredRow < rowTooltips.length) {
-            g.setTooltipForNextFrame(this.font, rowTooltips[hoveredRow], mx, my);
+        g.pose().pushMatrix();
+        try {
+            g.pose().scale(scale);
+            drawWorkbench(g, mx / scale, my / scale, pt);
+        } finally {
+            g.pose().popMatrix();
         }
     }
 
-    private void drawTopLeftStatusPill(GuiGraphicsExtractor g) {
-        VfxPlayback pb = ClientVfxManager.selectedPlayback();
-        String keyTag = "[" + ClientVfxManager.workbenchKeyName() + "]";
-        String text;
-        boolean err = false;
-
-        Identifier sel = ClientVfxManager.getSelectedAsset();
-        VdfAssetCatalog.Entry selEntry = findEntry(sel);
-        if (selEntry != null && !selEntry.isValid()) {
-            err = true;
-            text = sel.getPath() + " · Lỗi: " + selEntry.error() + " · " + keyTag;
-        } else if (pb != null) {
-            VfxGeometry geom = pb.geometry();
-            text = String.format(Locale.ROOT, "%s · Pha %s (%.2fs/%.2fs) · P%d V%d · %s",
-                    pb.asset().getPath().replace("demo/", ""),
-                    pb.currentPhase(), pb.phaseTime(), pb.phaseDuration(),
-                    geom.particles, geom.volumeQuads, keyTag);
+    private void drawWorkbench(GuiGraphicsExtractor g, int mx, int my, float pt) {
+        if (parameters != null) {
+            parameters.draw(g, font, mx, my);
+        } else if (ClientVfxManager.isTransformOpen()) {
+            drawTransformPopover(g);
         } else {
-            text = "RunRender Workbench · Chọn VDF bên phải · " + keyTag;
+            drawLibrary(g, mx, my);
         }
+        drawBottomDock(g, mx, my);
+        super.extractRenderState(g, mx, my, pt);
+        if (!scaledTips.isEmpty()) {
+            var target = getChildAt(mx, my).orElse(minecraft.getLastInputType().isKeyboard() ? getFocused() : null);
+            var tip = scaledTips.get(target);
+            if (tip != null) g.setTooltipForNextFrame(font, tip.toCharSequence(minecraft), mx * scale, my * scale);
+        }
+    }
 
-        int px = layout.statusPillX(), py = layout.statusPillY();
-        int ph = layout.statusPillHeight();
-        int maxWidth = layout.drawerVisible(ClientVfxManager.isTransformOpen())
-                ? layout.statusPillMaxWidth() : width - 2 * px;
-        int pw = Math.min(maxWidth, this.font.width(text) + 14);
-        g.fill(px, py, px + pw, py + ph, err ? 0xEE35161B : 0xCC111B29);
-        g.fill(px, py, px + pw, py + 1, err ? 0xFFB85A64 : 0x804F6481);
-        g.text(this.font, this.font.plainSubstrByWidth(text, pw - 12), px + 6, py + (ph - 8) / 2, err ? 0xFFFFB4B4 : 0xFFE6F1FF);
+    // Deferred tooltips are rendered after the Workbench transform is popped.
+    void tooltip(GuiGraphicsExtractor g, Component text, int mx, int my) {
+        g.setTooltipForNextFrame(font, Tooltip.splitTooltip(minecraft, text), mx * scale, my * scale);
+    }
+
+    static void drawPanel(GuiGraphicsExtractor g, int x, int y, int w, int h) {
+        g.fill(x, y, x + w, y + h, 0xFB0C1724);
+        g.outline(x, y, w, h, 0xFF465B71);
+    }
+
+    private String status(VfxPlayback pb) {
+        if (pb == null) {
+            var entry = findEntry(ClientVfxManager.getSelectedAsset());
+            return entry == null ? "Chưa chọn" : entry.isValid() ? "Sẵn sàng" : "Lỗi VDF";
+        }
+        return switch (pb.state()) {
+            case RUNNING -> "Đang chạy";
+            case PAUSED -> "Tạm dừng";
+            case COMPLETED -> "Đã xong";
+            default -> "Đã dừng";
+        };
+    }
+
+    private void drawSelection(GuiGraphicsExtractor g, VfxPlayback pb, int mx, int my) {
+        var id = ClientVfxManager.getSelectedAsset();
+        var entry = findEntry(id);
+        boolean error = entry != null && !entry.isValid();
+        int x = layout.leftX(), y = layout.buttonY(0), w = layout.wingWidth(), h = layout.buttonHeight();
+        int mid = y + h / 2;
+        g.fill(x + 1, mid - 2, x + 5, mid + 2, error ? 0xFFFF8080 : pb == null ? 0xFF7188A3 : 0xFFFFAC62);
+        String name = id == null ? "VFX" : id.getPath();
+        name = name.substring(name.lastIndexOf('/') + 1);
+        g.text(font, font.plainSubstrByWidth(name, w - 9), x + 8, mid - 4, error ? 0xFFFFAAAA : 0xFFE6F1FF);
+        if (mx < x || mx >= x + w || my < y || my >= y + h) return;
+        String details = (id == null ? "Chọn VFX" : id.toString()) + " · " + status(pb)
+                + " [" + ClientVfxManager.workbenchKeyName() + "]";
+        if (error) details += "\n" + entry.error();
+        if (pb != null) {
+            details += String.format(Locale.ROOT, "\nPha %s · %.2f/%.2fs\n%d hạt · %d quad thể tích",
+                    pb.currentPhase(), pb.phaseTime(), pb.phaseDuration(), pb.geometry().particles, pb.geometry().volumeQuads);
+        }
+        tooltip(g, Component.literal(details), mx, my);
     }
 
     private VdfAssetCatalog.Entry findEntry(Identifier id) {
@@ -564,16 +642,19 @@ public final class VdfWorkbenchScreen extends Screen {
         return VdfAssetCatalog.entry(id);
     }
 
-    private void drawTopRightVdfDrawer(GuiGraphicsExtractor g, List<VdfAssetCatalog.Entry> entries) {
-        int vx = layout.vdfX(), vy = layout.vdfY(), vr = vx + layout.vdfWidth(), vb = vy + layout.vdfHeight();
-        int rowsVis = layout.rows();
-        g.fill(vx, vy, vr, vb, 0xEC111B29);
-        g.fill(vx, vy, vr, vy + 19, 0xEE1F2E44);
-        g.outline(vx, vy, layout.vdfWidth(), layout.vdfHeight(), 0x804F6481);
+    private void drawLibrary(GuiGraphicsExtractor g, int mx, int my) {
+        var entries = filteredEntries();
+        int vx = layout.vdfX(), vy = layout.vdfY(), vr = vx + layout.vdfWidth();
+        if (collapsed) vy += layout.vdfHeight() - 21;
+        drawPanel(g, vx, vy, layout.vdfWidth(), collapsed ? 21 : layout.vdfHeight());
         String title = "Bảng VFX · " + entries.size();
-        int titleWidth = layout.instantBtnX() - layout.vdfInnerX() - 3;
+        int titleWidth = (collapsed ? layout.collapseX() : layout.instantBtnX()) - layout.vdfInnerX() - 3;
         if (font.width(title) > titleWidth) title = "VFX · " + entries.size();
         g.text(this.font, font.plainSubstrByWidth(title, titleWidth), layout.vdfInnerX(), vy + 6, 0xFFECF4FF);
+        if (collapsed) return;
+        int rowsVis = layout.rows();
+        int hoveredRow = rowIndexAt(mx, my, entries);
+        if (hoveredRow >= 0) tooltip(g, rowTooltips[hoveredRow], mx, my);
 
         Identifier sel = ClientVfxManager.getSelectedAsset();
         int safeOffset = clampListOffset(listOffset, entries.size(), rowsVis);
@@ -624,37 +705,61 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private void drawBottomDock(GuiGraphicsExtractor g, int mx, int my) {
-        int dx = layout.dockX(), dy = layout.dockY(), dr = dx + layout.dockWidth(), db = dy + layout.dockHeight();
-        g.fill(dx, dy, dr, db, 0xEC111B29);
-        g.fill(dx, dy, dr, dy + 1, 0x80587091);
-
+        int dy = layout.dockY();
+        drawPanel(g, layout.dockX(), dy, layout.dockWidth(), layout.dockHeight());
+        int x = layout.scrubberX(), w = layout.scrubberTrackWidth();
+        int gap = (x - layout.leftX() - layout.wingWidth()) / 2;
+        int top = dy + 6, bottom = dy + layout.dockHeight() - 6;
+        g.fill(x - gap, top, x - gap + 1, bottom, 0xFF344558);
+        g.fill(x + w + gap, top, x + w + gap + 1, bottom, 0xFF344558);
         if (phaseButtons.isEmpty()) {
-            g.text(this.font, font.plainSubstrByWidth("Pha: Chọn một VDF ở Bảng VFX", layout.phasesMaxWidth() - 2),
+            g.text(font, font.plainSubstrByWidth("Chọn VFX bên phải", layout.phasesMaxWidth() - 2),
                     layout.phasesX() + 2, layout.row1Y() + 5, 0xFF8BA0BA);
         }
 
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
-        int tx = layout.scrubberX(), tw = layout.scrubberTrackWidth(), ty = layout.row2Y() + layout.controlHeight() / 2;
-        double curT = pb != null ? pb.timelineTime() : 0.0;
-        double totT = pb != null ? pb.timelineDuration() : 1.0;
-        int fw = totT > 0.0 ? (int) Math.round(tw * Math.clamp(curT / totT, 0.0, 1.0)) : 0;
-        g.fill(tx, ty - 2, tx + tw, ty + 2, 0xFF233246);
-        if (fw > 0) g.fill(tx, ty - 2, tx + fw, ty + 2, 0xFF66B2FF);
-        g.fill(tx + fw - 2, ty - 5, tx + fw + 3, ty + 5, 0xFFEAF4FF);
-        String time = String.format(Locale.ROOT, "%.2fs/%.2fs", curT, totT);
-        if (layout.timeFits(font.width(time))) {
-            g.text(this.font, time, tx + tw + 6, layout.row2Y() + 6, 0xFFCCDDF0);
+        drawSelection(g, pb, mx, my);
+        int y = layout.row2Y() + layout.controlHeight() / 2;
+        double cur = pb != null ? pb.timelineTime() : 0.0;
+        double total = pb != null ? pb.timelineDuration() : 0.0;
+        int head = x + (total > 0.0 ? (int) Math.round(w * Math.clamp(cur / total, 0.0, 1.0)) : 0);
+        int marks = w >= 240 ? 20 : 10;
+        for (int i = 0; i <= marks; i++) {
+            int tick = x + i * w / marks;
+            g.fill(tick, y - 8, tick + 1, y - (i % 5 == 0 ? 4 : 6), 0xFF8097AC);
+        }
+        g.fill(x, y - 1, x + w, y + 2, 0xFF374B61);
+        if (head > x) g.fill(x, y - 1, head, y + 2, 0xFF81D9FF);
+        if (pb != null && !pb.isPhaseLocked() && total > 0.0) {
+            double start = pb.effectTime() - pb.phaseTime();
+            drawBoundary(g, x, y, w, start, total);
+            // A signal or timer can end a phase early. Only mark a known completion.
+            var transitions = pb.definition().phase(pb.currentPhase()).transitions();
+            if (transitions.size() == 1 && transitions.getFirst().trigger() == SkillDefinition.TransitionTrigger.COMPLETE) {
+                drawBoundary(g, x, y, w, start + pb.phaseDuration(), total);
+            }
+        }
+        g.fill(head - 2, y - 5, head + 2, y + 6, 0xFFEAF4FF);
+        String time = pb == null ? "– / –" : String.format(Locale.ROOT, "%.2f / %.2fs", cur, total);
+        int room = layout.readoutWidth() - 4;
+        if (room >= font.width(time)) {
+            String label = status(pb) + "   " + time;
+            if (font.width(label) > room) label = time;
+            g.text(font, label, x + w - font.width(label), layout.row1Y() + 5, 0xFFD8E6F4);
         } else if (layout.scrubberAt(mx, my)) {
-            g.setTooltipForNextFrame(font, Component.literal(time), mx, my);
+            tooltip(g, Component.literal(status(pb) + " · " + time), mx, my);
         }
     }
 
+    private static void drawBoundary(GuiGraphicsExtractor g, int x, int y, int width, double at, double duration) {
+        int offset = (int) Math.round(width * at / duration);
+        if (offset > 0 && offset < width) g.fill(x + offset, y - 5, x + offset + 1, y + 6, 0xFFF8C97A);
+    }
+
     private void drawTransformPopover(GuiGraphicsExtractor g) {
-        int px = layout.popX(), py = layout.popY(), pr = px + layout.popWidth(), pb = py + layout.popHeight();
-        g.fill(px, py, pr, pb, 0xF2121D2C);
-        g.fill(px, py, pr, py + 18, 0xF0203047);
-        g.outline(px, py, layout.popWidth(), layout.popHeight(), 0x806284AD);
-        g.text(this.font, font.plainSubstrByWidth("Tọa độ & Bám", layout.resetXyzBtnX() - layout.popInnerX() - 3),
+        int px = layout.popX(), py = layout.popY(), pr = px + layout.popWidth();
+        drawPanel(g, px, py, layout.popWidth(), layout.popHeight());
+        g.text(font, font.width("Tọa độ & bám") <= layout.markerBtnX() - layout.popInnerX() - 3 ? "Tọa độ & bám" : "Tọa độ",
                 layout.popInnerX(), py + 5, 0xFFECF4FF);
 
         for (int a = 0; a < 4; a++) {
@@ -672,17 +777,26 @@ public final class VdfWorkbenchScreen extends Screen {
         return entry.isValid() && (ClientVfxManager.isSingleClickPlay() || doubled);
     }
 
+    private MouseButtonEvent logical(MouseButtonEvent e) {
+        return scale == 1 ? e : new MouseButtonEvent(e.x() / scale, e.y() / scale, e.buttonInfo());
+    }
+
     @Override
     public boolean mouseClicked(MouseButtonEvent e, boolean doubled) {
         if (ClientVfxManager.WORKBENCH_KEY.matchesMouse(e)) {
             onClose();
             return true;
         }
-        if (super.mouseClicked(e, doubled)) return true;
+        e = logical(e);
+        if (super.mouseClicked(e, doubled)) {
+            if (getFocused() instanceof AbstractWidget w && (!w.visible || !children().contains(w))) setFocused(null);
+            return true;
+        }
 
         if (e.button() == 0) {
             double mx = e.x(), my = e.y();
             if (layout.scrubberAt(mx, my)) {
+                closeParameters();
                 setFocused(null);
                 if (search != null) search.setFocused(false);
                 finishScrub();
@@ -718,12 +832,13 @@ public final class VdfWorkbenchScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent e, double dx, double dy) {
+        e = logical(e);
         if (scrubPlayback != null && e.button() == 0) {
             scrubAt(e.x());
             syncDynamicState();
             return true;
         }
-        return super.mouseDragged(e, dx, dy);
+        return super.mouseDragged(e, dx / scale, dy / scale);
     }
 
     @Override
@@ -732,7 +847,7 @@ public final class VdfWorkbenchScreen extends Screen {
             finishScrub();
             return true;
         }
-        return super.mouseReleased(e);
+        return super.mouseReleased(logical(e));
     }
 
     private void scrubAt(double mouseX) {
@@ -748,12 +863,18 @@ public final class VdfWorkbenchScreen extends Screen {
     @Override
     public void removed() {
         finishScrub();
+        if (parameters != null) {
+            parameters.close();
+            parameters = null;
+        }
         super.removed();
     }
 
     @Override
     public boolean mouseScrolled(double mx, double my, double h, double v) {
-        if (layout.scrollsListAt(mx, my, ClientVfxManager.isTransformOpen())) {
+        mx /= scale;
+        my /= scale;
+        if (layout.scrollsListAt(mx, my, listVisible())) {
             var entries = filteredEntries();
             listOffset = clampListOffset(listOffset - (int) Math.signum(v) * 2, entries.size(), layout.rows());
             return true;
@@ -763,34 +884,47 @@ public final class VdfWorkbenchScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent e) {
+        if (e.isEscape() && (parameters != null || ClientVfxManager.isTransformOpen())) {
+            showLibrary();
+            syncDynamicState();
+            return true;
+        }
+        if (parameters != null && parameters.editing() && !ClientVfxManager.WORKBENCH_KEY.matches(e)) {
+            return parameters.keyPressed(e) || super.keyPressed(e);
+        }
         if (ClientVfxManager.WORKBENCH_KEY.matches(e) && (search == null || !search.isFocused())) {
             onClose();
             return true;
         }
         int key = e.key();
         if (search == null || !search.isFocused()) {
-            if (key == GLFW.GLFW_KEY_SLASH && search != null && search.visible) {
+            if (key == GLFW.GLFW_KEY_SLASH && search != null) {
+                showLibrary();
+                syncDynamicState();
                 setFocused(search);
                 search.setFocused(true);
                 return true;
             }
             if (key == GLFW.GLFW_KEY_SPACE) {
+                closeParameters();
                 playOrPauseSelected();
                 syncDynamicState();
                 return true;
             }
             if (key == GLFW.GLFW_KEY_LEFT || key == GLFW.GLFW_KEY_RIGHT) {
+                closeParameters();
                 stepSelected(key == GLFW.GLFW_KEY_LEFT ? -1 : 1);
                 syncDynamicState();
                 return true;
             }
-            if ((key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN) && layout.drawerVisible(ClientVfxManager.isTransformOpen())) {
+            if ((key == GLFW.GLFW_KEY_UP || key == GLFW.GLFW_KEY_DOWN) && listVisible()) {
                 stepEffect(key == GLFW.GLFW_KEY_UP ? -1 : 1);
                 return true;
             }
             if (key >= GLFW.GLFW_KEY_0 && key <= GLFW.GLFW_KEY_9) {
                 int idx = key - GLFW.GLFW_KEY_0;
                 if (idx < phaseIds.size()) {
+                    closeParameters();
                     selectPhase(phaseIds.get(idx));
                     syncDynamicState();
                     return true;
@@ -798,6 +932,7 @@ public final class VdfWorkbenchScreen extends Screen {
             }
         }
         if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
+            closeParameters();
             playSelected();
             syncDynamicState();
             return true;
@@ -832,26 +967,77 @@ public final class VdfWorkbenchScreen extends Screen {
         super.onClose();
     }
 
-    private static final class WorkbenchButton extends Button {
+    private enum Icon { BACK, PLAY, NEXT, STOP, RESTART, LOOP }
+
+    static final class WorkbenchButton extends Button {
         private final BooleanSupplier accent;
+        private Icon icon;
 
         WorkbenchButton(int x, int y, int w, int h, Component label, OnPress onPress, BooleanSupplier accent) {
             super(x, y, w, h, label, onPress, DEFAULT_NARRATION);
             this.accent = accent;
         }
 
+        WorkbenchButton icon(Icon icon) {
+            this.icon = icon;
+            return this;
+        }
+
         @Override
         protected void extractContents(GuiGraphicsExtractor g, int mx, int my, float pt) {
-            int bg = !this.active ? 0xAA141A24 : (this.isHoveredOrFocused() ? 0xE62E415B : 0xCC1B283A);
-            g.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), bg);
-            g.outline(getX(), getY(), getWidth(), getHeight(), this.isHoveredOrFocused() ? 0xFF70BFFF : 0xFF344966);
-            if (accent != null && accent.getAsBoolean()) {
-                g.fill(getX(), getY() + getHeight() - 2, getX() + getWidth(), getY() + getHeight(), 0xFF70BFFF);
+            boolean selected = accent != null && accent.getAsBoolean();
+            boolean play = icon == Icon.PLAY && active;
+            int bg = !active ? 0xFF142130 : play ? 0xFF81D9FF : isHoveredOrFocused() ? 0xFF304B64
+                    : selected ? 0xFF1C3B50 : 0xFF192C40;
+            int x = getX(), y = getY(), w = getWidth(), h = getHeight();
+            g.fill(x, y, x + w, y + h, bg);
+            if (isHoveredOrFocused()) g.outline(x, y, w, h, 0xFFACECFF);
+            if (selected && !play) g.fill(x, y + h - 2, x + w, y + h, 0xFF81D9FF);
+            int fg = !active ? 0xFF788CA1 : play ? 0xFF0B1C29 : selected ? 0xFF81D9FF : 0xFFE0ECF9;
+            if (icon != null) {
+                drawIcon(g, x + w / 2, y + h / 2, fg, selected);
+                return;
             }
-            int fg = !this.active ? 0xFF6B7B90 : 0xFFE8F2FF;
             var font = Minecraft.getInstance().font;
-            String lbl = font.plainSubstrByWidth(getMessage().getString(), Math.max(8, getWidth() - 6));
-            g.centeredText(font, lbl, getX() + getWidth() / 2, getY() + (getHeight() - 8) / 2, fg);
+            String lbl = font.plainSubstrByWidth(getMessage().getString(), w - 4);
+            g.centeredText(font, lbl, x + w / 2, y + (h - 8) / 2, fg);
+        }
+
+        // Pixel glyphs keep transport symbols legible with both default and Unicode fonts.
+        private void drawIcon(GuiGraphicsExtractor g, int x, int y, int color, boolean selected) {
+            switch (icon) {
+                case PLAY -> {
+                    if (selected) {
+                        g.fill(x - 3, y - 3, x - 1, y + 4, color);
+                        g.fill(x + 1, y - 3, x + 3, y + 4, color);
+                    } else triangle(g, x, y, 1, color);
+                }
+                case STOP -> g.fill(x - 3, y - 3, x + 3, y + 3, color);
+                case NEXT, BACK, RESTART -> {
+                    int dir = icon == Icon.BACK ? -1 : 1;
+                    int bar = icon == Icon.NEXT ? 3 : -4;
+                    triangle(g, x - (bar > 0 ? 1 : -1), y, dir, color);
+                    g.fill(x + bar, y - 3, x + bar + 1, y + 4, color);
+                }
+                case LOOP -> {
+                    g.fill(x - 4, y - 3, x + 3, y - 2, color);
+                    g.fill(x - 4, y - 2, x - 3, y + 1, color);
+                    g.fill(x - 2, y + 2, x + 5, y + 3, color);
+                    g.fill(x + 4, y, x + 5, y + 2, color);
+                    for (int i = 0; i < 3; i++) {
+                        g.fill(x + 2 + i, y - 5 + i, x + 3 + i, y - i, color);
+                        g.fill(x - 2 - i, y + i, x - 1 - i, y + 5 - i, color);
+                    }
+                }
+            }
+        }
+
+        private static void triangle(GuiGraphicsExtractor g, int x, int y, int dir, int color) {
+            for (int i = 0; i < 6; i++) {
+                int dx = (i - 2) * dir;
+                int r = (6 - i) / 2;
+                g.fill(x + dx, y - r, x + dx + 1, y + r + 1, color);
+            }
         }
     }
 
@@ -864,12 +1050,12 @@ public final class VdfWorkbenchScreen extends Screen {
             this.axis = axis;
             this.min = axis == 3 ? -180.0 : -10.0;
             this.max = axis == 3 ? 180.0 : 10.0;
-            setTooltip(Tooltip.create(Component.literal(switch (axis) {
+            setTip(this, switch (axis) {
                 case 0 -> "Dịch Trái / Phải theo hướng nhìn ngang (±10 block)";
                 case 1 -> "Dịch Lên / Xuống theo chiều cao (±10 block)";
                 case 2 -> "Dịch Gần / Xa theo hướng nhìn ngang (±10 block)";
                 default -> "Xoay góc Yaw hiệu ứng & mốc quanh tâm (-180°..+180°)";
-            })));
+            });
         }
 
         private static double toFrac(int axis, double v) {

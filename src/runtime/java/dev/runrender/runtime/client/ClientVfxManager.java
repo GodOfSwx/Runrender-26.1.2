@@ -801,7 +801,7 @@ public final class ClientVfxManager {
         if (game.isPaused()) return;
         long perfStart = VfxPerfMonitor.beginSample();
         long heapStart = VfxPerfMonitor.beginHeapSample();
-        VfxPlayback timelinePreview = game.screen instanceof VdfWorkbenchScreen || game.screen instanceof VdfParameterScreen
+        VfxPlayback timelinePreview = game.screen instanceof VdfWorkbenchScreen
                 ? selectedPlayback() : null;
         tickMap(LOCAL, game.level, true, null, timelinePreview);
         tickMap(SYNCED, game.level, false, game.player.position(), null);
@@ -892,7 +892,7 @@ public final class ClientVfxManager {
         state.setRenderData(ATTACHED_FX, attachedFx);
         VfxPerfMonitor.HeapStage.EXTRACT.finish(attachedHeapStart);
         VfxPerfMonitor.endAuxiliaryExtract(attachedStart, attachedFx, false);
-        boolean showMarker = markerEnabled && (game.screen instanceof VdfWorkbenchScreen || game.screen instanceof VdfParameterScreen)
+        boolean showMarker = markerEnabled && game.screen instanceof VdfWorkbenchScreen
                 && game.player != null && event.getLevel() == game.level;
         if (showMarker) {
             if (markerWorld != event.getLevel()) {

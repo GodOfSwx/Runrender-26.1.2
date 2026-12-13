@@ -30,7 +30,7 @@ Chạy từ thư mục gốc bằng Gradle Wrapper với JDK 25:
 
 - **Bản mod sạch (engine-only):** Không kèm sẵn skill mẫu, VDF mẫu, model `.obj` mẫu hay clip animation mẫu trong JAR. Toàn bộ nội dung được nạp data-driven từ datapack (`data/<namespace>/skills/*.json`) và resource pack (`assets/<namespace>/vdf/**/*.vdf.json`, `assets/<namespace>/models/vfx/*.obj`, `assets/<namespace>/player_animations/*.json`).
 - **Thao tác nhanh trong game:**
-  - `F8`: Mở VFX Workbench (hỗ trợ Preset A/B trong màn hình tham số).
+  - `F8` mở VFX Workbench. Chọn VFX bên phải, tua trên thanh dưới và so sánh preset A/B trong bảng **Thông số**.
   - `G`: Mở Vòng Chọn Skill (hỗ trợ mục ghim `★` tối đa 8 kỹ năng, lưu tại client).
   - `K`: Thi triển / giữ tụ lực skill đang chọn.
   - `F3+T`: Nạp lại tài nguyên VDF (client).
