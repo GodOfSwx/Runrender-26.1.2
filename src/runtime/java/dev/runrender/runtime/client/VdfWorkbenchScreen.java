@@ -45,7 +45,6 @@ public final class VdfWorkbenchScreen extends Screen {
     private final TransformSlider[] sliders = new TransformSlider[4];
     private final List<WorkbenchButton> phaseButtons = new ArrayList<>();
     private final List<String> phaseIds = new ArrayList<>();
-    private final List<String> signalIds = new ArrayList<>();
 
     private Identifier builtForAsset;
     private long builtForCatalogGen = -1L;
@@ -78,7 +77,6 @@ public final class VdfWorkbenchScreen extends Screen {
         layout = VdfWorkbenchLayout.compute(this.width, this.height);
         phaseButtons.clear();
         phaseIds.clear();
-        signalIds.clear();
         builtForAsset = null;
         builtForCatalogGen = -1L;
         builtForPhase = "";
@@ -296,10 +294,8 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private void rebuildPhaseAndSignalButtons(Identifier asset, String curPhase, VfxPlayback pb) {
-        for (WorkbenchButton old : phaseButtons) removeWidget(old);
-        phaseButtons.clear();
+        clearPhaseButtons();
         phaseIds.clear();
-        signalIds.clear();
         builtForAsset = asset;
         builtForPhase = curPhase == null ? "" : curPhase;
         builtForPlayback = pb;
@@ -309,48 +305,59 @@ public final class VdfWorkbenchScreen extends Screen {
         search.setWidth(layout.searchWidth() - (paramsAvailable ? layout.paramsButtonWidth() + 3 : 0));
         if (def == null) return;
 
+        // Shortcut indices belong to the definition, even for phases on other pages.
+        phaseIds.add(null);
+        phaseIds.addAll(def.phases().keySet());
+        int selected = Math.max(0, phaseIds.indexOf(ClientVfxManager.getSelectedPhaseFilter()));
+        showPhasePage(pb == null ? List.of() : pb.availableSignals(), selected);
+    }
+
+    private void showPhasePage(List<String> signals, int selected) {
+        var row = layout.phaseRow(phaseIds.size() + signals.size(), selected);
         int x = layout.phasesX();
-        int maxRight = layout.phasesX() + layout.phasesMaxWidth();
-        List<String> keys = new ArrayList<>();
-        keys.add(null);
-        keys.addAll(def.phases().keySet());
-
-        for (int i = 0; i < keys.size(); i++) {
-            String pid = keys.get(i);
-            String lbl = pid == null ? "Toàn bộ" : i + ":" + pid;
-            int w = Math.min(Math.clamp(this.font.width(lbl) + 12, 38, 86), maxRight - x);
-            if (w < 26) break;
-            WorkbenchButton b = btn(this.font.plainSubstrByWidth(lbl, w - 6), x, layout.row1Y(), w, 18, () -> {
-                if (pid == null) {
-                    ClientVfxManager.setSelectedPhaseFilter(null);
-                    ClientVfxManager.setLockPhaseMode(false);
-                } else {
-                    ClientVfxManager.setSelectedPhaseFilter(pid);
-                    ClientVfxManager.setLockPhaseMode(true);
-                }
-                playSelected();
-            }, pid == null ? "Chạy trọn toàn bộ các pha." : "Khóa & chạy pha " + pid + " (phím " + i + ").",
-                    () -> isPhaseActive(pid, ClientVfxManager.selectedPlayback()));
-            phaseButtons.add(b);
-            phaseIds.add(pid);
-            x += w + 2;
-        }
-
-        if (pb != null) {
-            for (String sig : pb.availableSignals()) {
-                String lbl = "Sig:" + sig;
-                int w = Math.min(this.font.width(lbl) + 12, maxRight - x);
-                if (w < 34) break;
-                WorkbenchButton sb = btn(this.font.plainSubstrByWidth(lbl, w - 4), x, layout.row1Y(), w, 18,
-                        () -> {
-                            VfxPlayback live = ClientVfxManager.selectedPlayback();
-                            if (live != null) live.signal(sig);
-                        }, "Gửi tín hiệu '" + sig + "' sang pha tiếp theo.", () -> true);
-                phaseButtons.add(sb);
-                signalIds.add(sig);
+        for (int i = row.first(); i < row.end(); i++) {
+            if (i < phaseIds.size()) {
+                String pid = phaseIds.get(i);
+                String label = pid == null ? "Toàn bộ" : i + ":" + pid;
+                int w = Math.min(row.buttonWidth(), Math.clamp(font.width(label) + 12, 38, 86));
+                if (font.width(label) > w - 6) label = Integer.toString(i);
+                String tip = pid == null ? "Chạy trọn toàn bộ các pha" : "Khóa & chạy pha " + pid;
+                if (i <= 9) tip += " (phím " + i + ")";
+                phaseButtons.add(btn(label, x, layout.row1Y(), w, 18, () -> selectPhase(pid), tip,
+                        () -> isPhaseActive(pid, ClientVfxManager.selectedPlayback())));
+                x += w + 2;
+            } else {
+                int index = i - phaseIds.size();
+                String sig = signals.get(index);
+                String label = "Sig:" + sig;
+                int w = Math.min(row.buttonWidth(), font.width(label) + 12);
+                if (font.width(label) > w - 6) label = "S" + (index + 1);
+                phaseButtons.add(btn(label, x, layout.row1Y(), w, 18, () -> {
+                    VfxPlayback live = ClientVfxManager.selectedPlayback();
+                    if (live != null) live.signal(sig);
+                }, "Gửi tín hiệu '" + sig + "' sang pha tiếp theo.", () -> true));
                 x += w + 2;
             }
         }
+        if (row.next() >= 0) {
+            int right = layout.phasesX() + layout.phasesMaxWidth();
+            phaseButtons.add(btn(row.next() == 0 ? "«" : "»", right - row.buttonWidth(), layout.row1Y(),
+                    row.buttonWidth(), 18, () -> {
+                        clearPhaseButtons();
+                        showPhasePage(signals, row.next());
+                    }, row.next() == 0 ? "Về trang đầu" : "Xem thêm pha và tín hiệu", null));
+        }
+    }
+
+    private void clearPhaseButtons() {
+        for (WorkbenchButton old : phaseButtons) removeWidget(old);
+        phaseButtons.clear();
+    }
+
+    private void selectPhase(String pid) {
+        ClientVfxManager.setSelectedPhaseFilter(pid);
+        ClientVfxManager.setLockPhaseMode(pid != null);
+        playSelected();
     }
 
     private boolean isPhaseActive(String pid, VfxPlayback pb) {
@@ -776,12 +783,9 @@ public final class VdfWorkbenchScreen extends Screen {
                 return true;
             }
             if (key >= GLFW.GLFW_KEY_0 && key <= GLFW.GLFW_KEY_9) {
-                int idx = key == GLFW.GLFW_KEY_0 ? 0 : (key - GLFW.GLFW_KEY_1 + 1);
+                int idx = key - GLFW.GLFW_KEY_0;
                 if (idx < phaseIds.size()) {
-                    String pid = phaseIds.get(idx);
-                    ClientVfxManager.setSelectedPhaseFilter(pid);
-                    ClientVfxManager.setLockPhaseMode(pid != null);
-                    playSelected();
+                    selectPhase(phaseIds.get(idx));
                     syncDynamicState();
                     return true;
                 }

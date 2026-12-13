@@ -6,6 +6,37 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class VdfWorkbenchLayoutTest {
     @Test
+    void unicodeDockKeepsAllThreeAuroraPhasesAndAllPhasesButtonTogether() {
+        var layout = VdfWorkbenchLayout.compute(240, 180);
+        var row = layout.phaseRow(4, 0);
+        assertEquals(0, row.first());
+        assertEquals(4, row.end());
+        assertEquals(-1, row.next());
+        assertTrue(row.buttonWidth() >= 22);
+        assertTrue(4 * row.buttonWidth() + 6 <= layout.phasesMaxWidth());
+    }
+
+    @Test
+    void phaseAndSignalPagesFitAndCycleThroughEveryEntryIncludingShortcutTargets() {
+        for (int width : new int[]{240, 256, 320, 427, 640, 1920}) {
+            var layout = VdfWorkbenchLayout.compute(width, 180);
+            for (int count = 1; count <= 64; count++) {
+                int first = 0;
+                while (first < count) {
+                    var row = layout.phaseRow(count, first);
+                    assertEquals(first, row.first());
+                    assertTrue(first < row.end() && row.end() <= count);
+                    int buttons = row.end() - first + (row.next() < 0 ? 0 : 1);
+                    assertTrue(buttons * (row.buttonWidth() + 2) - 2 <= layout.phasesMaxWidth());
+                    for (int i = first; i < row.end(); i++) assertEquals(row, layout.phaseRow(count, i));
+                    assertEquals(row.end() < count ? row.end() : (first == 0 ? -1 : 0), row.next());
+                    first = row.end();
+                }
+            }
+        }
+    }
+
+    @Test
     void minimumLogicalGuiKeepsEverySliderBesideTheList() {
         var l = VdfWorkbenchLayout.compute(320, 240);
         assertTrue(l.popX() + l.popWidth() + 6 <= l.vdfX(), () -> "XYZ covers the drawer: " + l);

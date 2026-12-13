@@ -96,6 +96,18 @@ record VdfWorkbenchLayout(
     int loopBtnWidth() { return 32; }
     int rightRow1Reserved() { return stackBtnWidth() + lockBtnWidth() + loopBtnWidth() + 14; }
     int phasesMaxWidth() { return Math.max(60, dockWidth - 16 - rightRow1Reserved()); }
+
+    // The last slot cycles through pages only when compact buttons no longer fit.
+    record PhaseRow(int first, int end, int buttonWidth, int next) {}
+
+    PhaseRow phaseRow(int count, int selected) {
+        int slots = Math.min(count, (phasesMaxWidth() + 2) / 24); // 22px button + 2px gap
+        int perPage = count > slots ? slots - 1 : slots;
+        int first = selected / perPage * perPage;
+        int end = Math.min(first + perPage, count);
+        int next = count == slots ? -1 : (end == count ? 0 : end);
+        return new PhaseRow(first, end, (phasesMaxWidth() + 2) / slots - 2, next);
+    }
     int loopBtnX() { return dockX + dockWidth - 8 - loopBtnWidth(); }
     int lockBtnX() { return loopBtnX() - lockBtnWidth() - 2; }
     int stackBtnX() { return lockBtnX() - stackBtnWidth() - 2; }
