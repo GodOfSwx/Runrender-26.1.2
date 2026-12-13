@@ -3,6 +3,7 @@ package dev.runrender.runtime.server;
 import com.mojang.authlib.GameProfile;
 import dev.runrender.engine.definition.SkillJsonReader;
 import dev.runrender.engine.model.SkillSpec;
+import dev.runrender.engine.rules.RecastTracker;
 import dev.runrender.runtime.network.EnginePayloads;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -21,6 +22,9 @@ import net.neoforged.neoforge.registries.RegisterEvent;
 public final class StatusGameTest {
     @SubscribeEvent
     public static void register(RegisterEvent event) {
+        register(event, "stage_recast", StatusGameTest::stageRecast);
+        register(event, "expiry_recast", StatusGameTest::expiryRecast);
+        register(event, "impulse_recast", StatusGameTest::impulseRecast);
         register(event, "instant_recast", StatusGameTest::instantRecast);
         register(event, "instant_recast_miss", StatusGameTest::instantRecastMiss);
         register(event, "final_dot", StatusGameTest::finalDot);
@@ -56,6 +60,165 @@ public final class StatusGameTest {
                   "effects":{"min_damage":%d,"max_damage":%d,"knockback_strength":0,"knockback_lift":0,"melee_damage_source":true}},
                  "vfx":{"asset":"runrender:prism_javelin"},%s}
                 """.formatted(damage, damage, effects), "runrender:" + id);
+    }
+
+    private static void stageRecast(GameTestHelper test) {
+        var spec = SkillCatalog.get("runrender:zz_stage_recast_gt");
+        var player = caster(test, 60);
+        var id = player.getUUID();
+        long now = test.getLevel().getGameTime();
+        var st = new EngineServerState();
+        st.energy.reconfigure(new SkillSpec.EngineResourceConfig(100, 0, ""));
+        test.assertTrue(spec != null && EngineHudSync.selectSkill(st, player, spec.id()), "Select field");
+        CastCoordinator.handleInput(st, player, new EnginePayloads.SkillInput(
+                spec.id(), EnginePayloads.InputAction.PRESS, 1));
+        var field = st.activeStages.getFirst();
+        try {
+            test.assertTrue(st.sentHuds.get(id).recastRemainingTicks() > 0
+                            && st.sentDocks.get(id).activeSlots().stream().anyMatch(slot ->
+                            slot.skillId().equals(spec.id()) && slot.energyCost() == 7),
+                    "First press offers the field's recast");
+            CastCoordinator.handleInput(st, player, new EnginePayloads.SkillInput(
+                    spec.id(), EnginePayloads.InputAction.PRESS, 2));
+            test.assertTrue(st.activeStages.getFirst() == field && field.stage().id().equals("after"),
+                    "Recast reuses the active instance for the follow-up");
+            test.assertValueEqual(83.0, st.energy.current(id, now), "Field and transition paid once");
+            var hud = st.sentHuds.get(id);
+            var dock = st.sentDocks.get(id);
+            CastCoordinator.handleInput(st, player, new EnginePayloads.SkillInput(
+                    spec.id(), EnginePayloads.InputAction.PRESS, 3));
+            test.assertValueEqual(83.0, st.energy.current(id, now), "No fee for another press during cooldown");
+            test.assertTrue(st.activeStages.size() == 1 && st.activeStages.getFirst() == field
+                            && !st.recasts.isArmed(id, spec.id(), now),
+                    "Inert follow-up stays active without inheriting a recast");
+            test.assertTrue(hud.recastRemainingTicks() == 0 && dock.activeSlots().stream().anyMatch(slot ->
+                            slot.skillId().equals(spec.id()) && slot.recastExpiresServerTick() == 0
+                                    && slot.energyCost() == 10),
+                    "Second press immediately removes the prompt and restores the base quote");
+        } finally {
+            VfxServerRuntime.stop(field.vfxInstanceId);
+        }
+        test.succeed();
+    }
+
+    private static void expiryRecast(GameTestHelper test) {
+        var player = caster(test, 64);
+        long now = test.getLevel().getGameTime();
+        var id = player.getUUID();
+        for (String variant : new String[]{"inert", "newer", "stage", "override", "impulse"}) {
+            var spec = SkillJsonReader.parseSkill("""
+                    {"schema_version":2,"recast":{"min_delay_ticks":2,"window_ticks":10%s},
+                     "stages":[{"id":"field","motion":{"mode":"STATIONARY","cast_range":0},
+                                "cadence":{"mode":"PERIODIC","duration_ticks":3,"interval_ticks":1},
+                                "transitions":{"on_expire":"after","on_recast":"after"}},
+                               {"id":"after","motion":{"mode":"STATIONARY","cast_range":0},
+                                "cadence":{"mode":"PERIODIC","duration_ticks":20,"interval_ticks":5}%s}],
+                     "vfx":{"asset":"runrender:void_orb_drop"}%s}
+                    """.formatted(
+                    variant.equals("override") ? ",\"recast_vfx_asset\":\"aimcheck:generic\"" : "",
+                    variant.equals("stage") ? ",\"effects\":{\"recast_damage\":2}" : "",
+                    variant.equals("impulse") ? ",\"displacements\":[{\"mode\":\"PUSH\",\"trigger\":\"ON_RECAST\",\"target_role\":\"CASTER\"}]" : ""),
+                    "runrender:expiry_recast_gt");
+            var st = new EngineServerState();
+            try {
+                test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now), "Launch field");
+                var field = st.activeStages.getFirst();
+                test.assertValueEqual(field.activeId, st.recasts.peek(id, spec.id(), now).activeId(), "Field owns window");
+                if (variant.equals("newer")) {
+                    test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now + 1), "Launch newer field");
+                }
+                StageRunner.stepAll(player.level().getServer(), st, now + 3);
+                test.assertTrue(st.activeStages.contains(field) && field.stageIndex == 1, "Expired into live follow-up");
+                var window = st.recasts.peek(id, spec.id(), now + 3);
+                switch (variant) {
+                    case "inert" -> test.assertValueEqual(RecastTracker.Status.NOT_ARMED, window.status(),
+                            "An expired stage cannot leave a usable recast");
+                    case "newer" -> test.assertValueEqual(st.activeStages.getLast().activeId, window.activeId(),
+                            "Only the old instance's own window can be removed");
+                    default -> test.assertTrue(window.activeId() == field.activeId
+                                    && window.status() == RecastTracker.Status.TOO_EARLY
+                                    && st.recasts.peek(id, spec.id(), now + 5).status() == RecastTracker.Status.READY
+                                    && st.recasts.isArmed(id, spec.id(), now + 13)
+                                    && !st.recasts.isArmed(id, spec.id(), now + 14),
+                            "Eligible successor arms a fresh window: " + variant);
+                }
+            } finally {
+                for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+            }
+        }
+        test.succeed();
+    }
+
+    private static void impulseRecast(GameTestHelper test) {
+        var spec = SkillCatalog.get("runrender:zz_impulse_recast_gt");
+        test.assertTrue(spec != null, "Impulse-only recast fixture loaded");
+        var player = caster(test, 62);
+        var id = player.getUUID();
+        long now = test.getLevel().getGameTime();
+        var st = new EngineServerState();
+        st.energy.reconfigure(new SkillSpec.EngineResourceConfig(100, 0, ""));
+        CastCoordinator.handleInput(st, player, new EnginePayloads.SkillInput(
+                spec.id(), EnginePayloads.InputAction.PRESS, 1));
+        var field = st.activeStages.getFirst();
+        try {
+            test.assertValueEqual(90.0, st.energy.current(id, now), "First press pays only for the field");
+            test.assertValueEqual(0.0, player.getDeltaMovement().y, "No launch on first press");
+            var window = st.recasts.peek(id, spec.id(), now);
+            CastCoordinator.handleInput(st, player, new EnginePayloads.SkillInput(
+                    spec.id(), EnginePayloads.InputAction.PRESS, 2));
+            test.assertValueEqual(0.875, player.getDeltaMovement().y, "Second press launches the caster");
+            test.assertTrue(window.status() == RecastTracker.Status.READY && window.activeId() == field.activeId,
+                    "The impulse alone arms the live field");
+            test.assertValueEqual(83.0, st.energy.current(id, now), "Second press pays the recast fee once");
+            test.assertValueEqual(1, st.skillCharges.availableCharges(id, spec.id(), 2, 40, now),
+                    "Recasting must not consume another base charge");
+            test.assertTrue(st.activeStages.isEmpty() && !st.recasts.isArmed(id, spec.id(), now),
+                    "Ending a recast retires both the stage and its window");
+        } finally {
+            VfxServerRuntime.stop(field.vfxInstanceId);
+            for (var other : st.activeStages) {
+                if (other != field) VfxServerRuntime.stop(other.vfxInstanceId);
+            }
+        }
+
+        for (String mode : new String[]{"PUSH", "PULL", "VORTEX", "LAUNCH", "SWAP", "BLINK_BEHIND"}) {
+            assertImpulseWindow(test, player, now, mode, "CASTER", "ON_RECAST",
+                    !mode.equals("SWAP") && !mode.equals("BLINK_BEHIND"));
+        }
+        assertImpulseWindow(test, player, now, "PUSH", "TARGET", "ON_RECAST", false);
+        assertImpulseWindow(test, player, now, "PUSH", "CASTER", "ON_ENTITY_HIT", false);
+        test.succeed();
+    }
+
+    private static void assertImpulseWindow(GameTestHelper test, FakePlayer player, long now,
+            String mode, String role, String trigger, boolean eligible) {
+        var spec = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"recast":{"min_delay_ticks":2,"window_ticks":9,"end_on_recast":false},
+                 "stage":{"motion":{"mode":"STATIONARY","cast_range":0,"ground":{"anchor_to_surface":false}},
+                          "cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":5}},
+                 "displacements":[{"mode":"PUSH","trigger":"ON_RECAST","target_role":"TARGET"},
+                                  {"mode":"%s","trigger":"%s","target_role":"%s"}],
+                 "vfx":{"asset":"runrender:void_orb_drop"}}
+                """.formatted(mode, trigger, role), "runrender:impulse_window_gt");
+        var st = new EngineServerState();
+        var id = player.getUUID();
+        test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now), "Launch field");
+        var field = st.activeStages.getFirst();
+        try {
+            var window = st.recasts.peek(id, spec.id(), now + 1);
+            test.assertValueEqual(eligible ? RecastTracker.Status.TOO_EARLY : RecastTracker.Status.NOT_ARMED,
+                    window.status(), role + " " + trigger + " " + mode);
+            if (!eligible) return;
+            test.assertValueEqual(RecastTracker.Status.READY, st.recasts.peek(id, spec.id(), now + 2).status(),
+                    "Delay boundary is inclusive");
+            test.assertTrue(StageRunner.executeRecast(st, player, spec, field.activeId, spec.recast(), now + 2)
+                            && st.activeStages.contains(field),
+                    "Non-ending recast keeps the live stage");
+            test.assertTrue(st.recasts.isArmed(id, spec.id(), now + 9) && !st.recasts.isArmed(id, spec.id(), now + 10),
+                    "Non-ending recast keeps the original inclusive expiry");
+        } finally {
+            VfxServerRuntime.stop(field.vfxInstanceId);
+        }
     }
 
     private static void instantRecast(GameTestHelper test) {

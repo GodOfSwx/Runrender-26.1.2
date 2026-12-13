@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:slow_gravity_aim",
+  "max_ticks": 40,
+  "required": true,
+  "structure": "minecraft:empty"
+}

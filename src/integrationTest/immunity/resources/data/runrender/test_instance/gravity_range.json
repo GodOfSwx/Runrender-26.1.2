@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:gravity_range",
+  "max_ticks": 40,
+  "required": true,
+  "structure": "minecraft:empty"
+}

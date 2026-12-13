@@ -80,6 +80,23 @@ final class DisplacementService {
 
     private DisplacementService() {}
 
+    // StageRunner dispatches ON_RECAST without a target. Only a caster impulse can
+    // independently arm that window; resistance and ICD still apply at dispatch.
+    static boolean hasCasterRecastImpulse(SkillSpec spec) {
+        var rules = spec.displacements();
+        for (int i = 0; i < rules.size(); i++) {
+            var rule = rules.get(i);
+            if (rule.trigger() != DisplacementSpec.TriggerEvent.ON_RECAST
+                    || rule.targetRole() != DisplacementSpec.TargetRole.CASTER) continue;
+            boolean needsTarget = switch (rule.mode()) {
+                case PUSH, PULL, VORTEX, LAUNCH -> false;
+                case BLINK_BEHIND, SWAP -> true;
+            };
+            if (!needsTarget) return true;
+        }
+        return false;
+    }
+
     static void applyEvent(
             EngineServerState st,
             ServerLevel level,

@@ -377,7 +377,7 @@ final class EngineTelegraphRenderer {
             case BEAM_RAY, TETHER -> current.spec.hitRadius();
             default -> current.spec.areaRadius();
         };
-        if (radius > 0.0) {
+        if (radius > 0.0 && !current.truncatedCurve()) {
             Orientation.fromForward(current.nx, current.ny, current.nz, RING_BASIS, 0);
             double offset = current.spec.trajectory() == AimPreviewSpec.PreviewTrajectory.BEAM_RAY
                     ? -SURFACE_LIFT : SURFACE_LIFT;
@@ -474,8 +474,15 @@ final class EngineTelegraphRenderer {
             endX = to.x; endY = to.y; endZ = to.z;
         }
 
+        boolean truncatedCurve() {
+            // Frames are reused and unrelated trajectories need not write the orb scratch.
+            return spec != null && orb.truncated() && (spec.trajectory() == AimPreviewSpec.PreviewTrajectory.GRAVITY
+                    || spec.trajectory() == AimPreviewSpec.PreviewTrajectory.ARC);
+        }
+
         boolean canInterpolate(AimFrame prior) {
             return spec == prior.spec && target == prior.target && blocked == prior.blocked
+                    && truncatedCurve() == prior.truncatedCurve()
                     && hitEntity == prior.hitEntity && outlinePoints == prior.outlinePoints
                     && (!blocked || nx * prior.nx + ny * prior.ny + nz * prior.nz > 0.98);
         }

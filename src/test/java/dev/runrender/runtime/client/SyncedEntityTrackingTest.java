@@ -17,9 +17,12 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.BusBuilder;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Field;
 import java.util.List;
@@ -59,9 +62,13 @@ final class SyncedEntityTrackingTest {
     }
 
     @AfterEach
-    void reset() {
+    void reset() throws Exception {
         ClientVfxManager.handleSyncedControl(VfxPayloads.Control.stop(0));
         ClientVfxManager.stopAllLocal();
+        field("markerWorld").set(null, null);
+        field("lastFixedMarkerAnchor").set(null, null);
+        ((SyncedVfxBudget) field("SYNCED_BUDGET").get(null)).nextTick();
+        ClientCameraShake.reset();
     }
 
     private static <T> T wire(StreamCodec<RegistryFriendlyByteBuf, T> codec, T message) {
@@ -90,6 +97,72 @@ final class SyncedEntityTrackingTest {
 
     private static void control(VfxPayloads.Control input) {
         ClientVfxManager.handleSyncedControl(wire(VfxPayloads.Control.STREAM_CODEC, input));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"stop", "stopAll", "leave"})
+    void emptyOwnerSurvivesSameTickReentryButNotWorldUnload(String removal) throws Exception {
+        var budget = (SyncedVfxBudget) field("SYNCED_BUDGET").get(null);
+        budget.nextTick();
+        for (int i = 0; i < 8; i++) assertTrue(budget.tryStart(0, false, true));
+        ClientCameraShake.reset();
+        ClientCameraShake.add(.25f);
+        var effect = start(1, anchor.getId(), 105, false, null, null);
+        if (removal.equals("leave")) events.post(new EntityLeaveLevelEvent(anchor, level));
+        else control(VfxPayloads.Control.stop(removal.equals("stopAll") ? 0 : 1));
+        assertFalse(effect.isRenderable());
+        assertTrue(synced.isEmpty() && local.isEmpty());
+        events.post(new LevelEvent.Unload(UnsafeAllocator.INSTANCE.newInstance(ServerLevel.class)));
+        events.post(new LevelEvent.Unload(UnsafeAllocator.INSTANCE.newInstance(ClientLevel.class)));
+        // A Start in this same tick must not see a world change and get a fresh budget.
+        assertSame(level, field("activeWorld").get(null));
+        assertFalse(budget.tryStart(0, false, true));
+        assertEquals(.25f, ClientCameraShake.trauma());
+        events.post(new LevelEvent.Unload(level));
+        assertNull(field("activeWorld").get(null));
+        assertEquals(0, ClientCameraShake.trauma());
+        assertTrue(budget.tryStart(0, false, true));
+    }
+
+    @Test
+    void unloadStopsPausedPreviewAndHeldEffectBeforeAnyNewTick() throws Exception {
+        var held = start(1, anchor.getId(), 105, true, null, null);
+        var preview = new VfxPlayback(1, held.asset(), DEFINITION, "bound", true,
+                -1, false, Vec3.ZERO, VfxPlayback.Placement.horizontal(0), Map.of());
+        preview.setPaused(true);
+        local.put(1, preview);
+        assertTrue(held.isRenderable() && preview.isRenderable());
+        events.post(new LevelEvent.Unload(level));
+        assertTrue(synced.isEmpty() && local.isEmpty());
+        assertFalse(held.isRenderable() || preview.isRenderable());
+        assertNull(field("activeWorld").get(null));
+    }
+
+    @Test
+    void hiddenMarkerHasItsOwnLevelLifetimeAndLateUnloadCannotStopReusedId() throws Exception {
+        var original = start(1, -1, 105, false, null, null);
+        field("markerWorld").set(null, level);
+        var cached = ClientVfxManager.fixedMarkerAnchor(original);
+        control(VfxPayloads.Control.stop(1));
+        ClientVfxManager.stopAllLocal();
+        assertNull(field("activeWorld").get(null));
+        var newer = UnsafeAllocator.INSTANCE.newInstance(ClientLevel.class);
+        events.post(new LevelEvent.Unload(newer));
+        assertSame(cached, ClientVfxManager.fixedMarkerAnchor(null));
+        events.post(new LevelEvent.Unload(level));
+        assertNull(field("markerWorld").get(null));
+        assertNull(ClientVfxManager.fixedMarkerAnchor(null));
+
+        field("activeWorld").set(null, newer);
+        field("markerWorld").set(null, newer);
+        var replacement = start(1, -1, 105, false, null, null);
+        var marker = ClientVfxManager.fixedMarkerAnchor(replacement);
+        events.post(new LevelEvent.Unload(level));
+        assertSame(newer, field("activeWorld").get(null));
+        assertSame(newer, field("markerWorld").get(null));
+        assertSame(marker, ClientVfxManager.fixedMarkerAnchor(null));
+        assertSame(replacement, synced.get(1L));
+        assertTrue(replacement.isRenderable());
     }
 
     @Test

@@ -700,20 +700,7 @@ final class StageDetectorRunner {
         }
     }
 
-    static void resolveEndOrRecastBurst(
-            EngineServerState st, StageInstance inst, Entity caster,
-            double damage, double forceStrength, String vfxOverride, SoundEvent fallbackSound, Logger logger
-    ) {
-        resolveEndOrRecastBurst(st, inst, caster, ExprValue.constant(damage), forceStrength, vfxOverride, fallbackSound, logger);
-    }
-
-    static void resolveEndOrRecastBurst(
-            EngineServerState st, StageInstance inst, Entity caster,
-            ExprValue damageExpr, double forceStrength, String vfxOverride, SoundEvent fallbackSound, Logger logger
-    ) {
-        SkillStageSpec stage = inst.stage();
-        StageEffectSpec fx = stage.effects();
-        long now = inst.level.getGameTime();
+    static Vec3 playBurstVisual(EngineServerState st, StageInstance inst, String vfxOverride, Logger logger) {
         Vec3 center = inst.wallFrame != null
                 ? new Vec3(inst.wallFrame.centerX(), inst.wallFrame.baseY() + inst.wallFrame.wallHeight() * 0.4, inst.wallFrame.centerZ())
                 : new Vec3(inst.posX, inst.posY + 0.5, inst.posZ);
@@ -729,6 +716,24 @@ final class StageDetectorRunner {
             VfxServerRuntime.start(vfxId, VfxAnchor.world(inst.level, center.x, center.y, center.z, yaw, 0.0f),
                     null, false, params, 1.0);
         }
+        return center;
+    }
+
+    static void resolveEndOrRecastBurst(
+            EngineServerState st, StageInstance inst, Entity caster,
+            double damage, double forceStrength, String vfxOverride, SoundEvent fallbackSound, Logger logger
+    ) {
+        resolveEndOrRecastBurst(st, inst, caster, ExprValue.constant(damage), forceStrength, vfxOverride, fallbackSound, logger);
+    }
+
+    static void resolveEndOrRecastBurst(
+            EngineServerState st, StageInstance inst, Entity caster,
+            ExprValue damageExpr, double forceStrength, String vfxOverride, SoundEvent fallbackSound, Logger logger
+    ) {
+        SkillStageSpec stage = inst.stage();
+        StageEffectSpec fx = stage.effects();
+        long now = inst.level.getGameTime();
+        Vec3 center = playBurstVisual(st, inst, vfxOverride, logger);
 
         if (inst.tetheredTargetUuid != null && caster != null) {
             if (inst.level.getEntity(inst.tetheredTargetUuid) instanceof LivingEntity target && target.isAlive() && !target.isRemoved()) {
@@ -771,8 +776,10 @@ final class StageDetectorRunner {
         AABB box = inst.wallFrame != null
                 ? new AABB(center.x - reach, inst.wallFrame.baseY() - 0.5, center.z - reach,
                 center.x + reach, inst.wallFrame.baseY() + inst.wallFrame.wallHeight() + 1.0, center.z + reach)
-                : new AABB(inst.posX - reach, inst.posY - reach, inst.posZ - reach,
-                inst.posX + reach, inst.posY + reach, inst.posZ + reach);
+                // Query around the same raised center as the exact test. AABB overlap
+                // is strict, so include tangencies by rounding the bounds outward.
+                : new AABB(Math.nextDown(center.x - reach), Math.nextDown(center.y - reach), Math.nextDown(center.z - reach),
+                Math.nextUp(center.x + reach), Math.nextUp(center.y + reach), Math.nextUp(center.z + reach));
         List<Entity> nearby = collectNearby(inst.level, box, caster, inst.casterUuid, inst.spec, inst, inst.wallFrame == null);
         DamageSource src = CombatResolver.bypassCooldownMagicSource(inst.level, caster);
         for (int i = 0; i < nearby.size(); i++) {

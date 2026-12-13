@@ -45,8 +45,16 @@ public final class LevelTerrainSampler {
         }
         Minecraft mc = Minecraft.getInstance();
         BlockColors colors = mc != null ? mc.getBlockColors() : null;
+        // Static samplers outlive a client world. Keep the binding scoped to this call,
+        // restoring the caller's level if a tint or collision callback samples again.
+        ClientLevel previousLevel = minecraftProbe.level;
+        BlockColors previousColors = minecraftProbe.blockColors;
         minecraftProbe.bind(level, colors);
-        return sample(minecraftProbe, worldX, refY, worldZ, stepUp, maxDrop, out, colorScratch, hitYScratch);
+        try {
+            return sample(minecraftProbe, worldX, refY, worldZ, stepUp, maxDrop, out, colorScratch, hitYScratch);
+        } finally {
+            minecraftProbe.bind(previousLevel, previousColors);
+        }
     }
 
     public static boolean sample(

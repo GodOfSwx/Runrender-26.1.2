@@ -2,6 +2,7 @@ package dev.runrender;
 
 import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.SkillDefinition;
+import dev.runrender.playback.SignalPayload;
 import dev.runrender.playback.SkillSession;
 import dev.runrender.presentation.RenderSnapshot;
 import dev.runrender.simulation.SkillSimulator;
@@ -163,5 +164,98 @@ final class EmitterWindowTest {
         session.setParam("rate", 15);
         session.tick(.05);
         assertEquals(3, count(session)); // carried .25 plus .75, not a backlog of whole births
+    }
+
+    private static SkillDefinition delayedWindow(double rate, int duration, int phaseDuration, String transitions) {
+        return VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:late","phases":{
+                  "p":{"duration":%d,"transitions":[%s],"elements":[{
+                    "id":"e","delay":25,"duration":%d,"emit":{"burst":3,"rate":%s,
+                    "motion":{"shape":"BOX","spread":[1,2,3],"seed":71},
+                    "particle":{"capacity":256,"lifetime":2}}}]},
+                  "q":{"duration":1,"elements":[{"id":"marker","duration":1}]}}}
+                """.formatted(phaseDuration, transitions, duration, rate));
+    }
+
+    @Test
+    void automaticEndClosesTheFinalRateIntervalWithoutChangingTheClockOrRandomOrder() {
+        var def = delayedWindow(120, 1, 26, "");
+        var live = play(def);
+        var coarse = play(def);
+        double elapsed = 0.0;
+        for (int i = 0; i < 520; i++) {
+            gameTick(live);
+            coarse.tick(.05);
+            for (int k = 0; k < 6; k++) elapsed += k == 5 ? .05 - 5 * (.05 / 6) : .05 / 6;
+        }
+        assertTrue(live.isTrailingDrain());
+        assertEquals(elapsed, live.effectTime());
+        assertEquals(elapsed, live.phaseTime());
+        assertEquals(123, count(coarse));
+        assertEquals(123, count(live));
+        var a = live.currentSnapshot().particles();
+        var b = coarse.currentSnapshot().particles();
+        for (int i = 0; i < a.count(); i++) {
+            assertEquals(b.x(i), a.x(i));
+            assertEquals(b.y(i), a.y(i));
+            assertEquals(b.z(i), a.z(i));
+        }
+        live.seekTo(26, .05 / 6);
+        assertEquals(123, count(live));
+        live.tick(.05);
+        assertEquals(123, count(live)); // no second birth once draining
+    }
+
+    @Test
+    void earliestTimeBoundaryClipsTheRateEvenWhenTheElementWouldContinue() {
+        var def = delayedWindow(120, 2, 27, """
+                {"on":"TIME","at":26.75,"to":"q"},{"on":"TIME","at":26,"to":"q"}
+                """);
+        var live = play(def);
+        for (int i = 0; i < 520; i++) gameTick(live);
+        assertEquals("q", live.currentPhaseId());
+        assertEquals(123, count(live));
+        live.seekTo(26, .05 / 6);
+        assertEquals(123, count(live));
+    }
+
+    @Test
+    void noExtraRateForEarlierSignalHeldPoseRealFractionOrOrdinaryCrossing() {
+        var def = delayedWindow(120, 1, 26, """
+                {"on":"SIGNAL","signal":"cut","to":"q"}
+                """);
+        var cut = play(def);
+        cut.scheduleSignal(26 - 5e-10, SignalPayload.of("cut"));
+        cut.tick(26);
+        assertEquals("q", cut.currentPhaseId());
+        assertEquals(122, count(cut));
+        cut.seekTo(26, .05 / 6);
+        assertEquals(122, count(cut));
+
+        var exact = play(def);
+        exact.scheduleSignal(26, SignalPayload.of("cut"));
+        exact.seekTo(26, .05 / 6);
+        assertEquals("q", exact.currentPhaseId());
+        assertEquals(123, count(exact));
+
+        var held = play(def);
+        held.startAtPhase("p", true);
+        held.holdIsolatedEnd();
+        held.tick(26 - 5e-10);
+        assertEquals(122, count(held));
+        held.tick(.05);
+        held.refreshSnapshot();
+        held.tick(.05);
+        assertEquals(123, count(held));
+
+        var fractional = play(delayedWindow(119.9999999995, 1, 26, ""));
+        fractional.seekTo(26, .05 / 6);
+        assertEquals(122, count(fractional));
+        var crossing = play(delayedWindow(120, 1, 27, ""));
+        crossing.seekTo(26 - 2e-9, .05 / 6);
+        assertEquals(122, count(crossing));
+        crossing.tick(.05);
+        crossing.tick(.05);
+        assertEquals(123, count(crossing));
     }
 }

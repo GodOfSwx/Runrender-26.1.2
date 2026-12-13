@@ -15,16 +15,19 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Thread-safe cache of baked {@link ObjMesh} instances resolved from client resource packs. */
 public final class ObjMeshCache {
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static final Map<Identifier, ObjMesh> CACHE = new ConcurrentHashMap<>();
-    private static final Map<Identifier, ObjMesh> FLIPPED_CACHE = new ConcurrentHashMap<>();
-    private static final Map<Identifier, Map<String, Optional<Identifier>>> TEXTURE_CACHE = new ConcurrentHashMap<>();
+    private static volatile Generation generation = new Generation();
+
+    private static final class Generation {
+        final Map<Identifier, ObjMesh> normal = new ConcurrentHashMap<>();
+        final Map<Identifier, ObjMesh> flipped = new ConcurrentHashMap<>();
+        final Map<Identifier, Map<String, Optional<Identifier>>> textures = new ConcurrentHashMap<>();
+    }
 
     private ObjMeshCache() {}
 
     public static void clear() {
-        CACHE.clear();
-        FLIPPED_CACHE.clear();
-        TEXTURE_CACHE.clear();
+        // In-flight loads may finish, but hits, misses and aliases stay in the retired maps.
+        generation = new Generation();
         GpuMeshCache.clear();
     }
 
@@ -34,7 +37,8 @@ public final class ObjMeshCache {
     }
 
     static int cachedMeshCountForTest() {
-        return CACHE.size() + FLIPPED_CACHE.size();
+        var current = generation;
+        return current.normal.size() + current.flipped.size();
     }
 
     public static Identifier resolveDefaultTexture(ResourceManager rm, Identifier objId, String mapKd) {
@@ -42,15 +46,19 @@ public final class ObjMeshCache {
         if (rm == null) {
             return guessDefaultTextureId(objId, mapKd);
         }
-        var textures = TEXTURE_CACHE.get(objId);
+        var cache = generation.textures;
+        var textures = cache.get(objId);
+        Identifier normalized = null;
         if (textures == null) {
-            textures = new ConcurrentHashMap<>();
-            var existingMap = TEXTURE_CACHE.putIfAbsent(objId, textures);
-            if (existingMap != null) textures = existingMap;
+            // As with baked meshes, share hits and misses but keep raw-ID hot lookups allocation-free.
+            normalized = normalizeResourceId(objId);
+            textures = cache.computeIfAbsent(normalized, ignored -> new ConcurrentHashMap<>());
+            if (!normalized.equals(objId)) cache.putIfAbsent(objId, textures);
         }
         var cached = textures.get(mapKd);
         if (cached == null) {
-            Optional<Identifier> loaded = findTextureResource(rm, normalizeResourceId(objId), mapKd);
+            if (normalized == null) normalized = normalizeResourceId(objId);
+            Optional<Identifier> loaded = findTextureResource(rm, normalized, mapKd);
             var existingTex = textures.putIfAbsent(mapKd, loaded);
             cached = existingTex != null ? existingTex : loaded;
         }
@@ -105,7 +113,8 @@ public final class ObjMeshCache {
     }
 
     private static Map<Identifier, ObjMesh> meshCache(boolean flipV) {
-        return flipV ? FLIPPED_CACHE : CACHE;
+        var current = generation;
+        return flipV ? current.flipped : current.normal;
     }
 
     private static ObjMesh loadMesh(Map<Identifier, ObjMesh> cache, ResourceManager rm, Identifier normalized, boolean flipV) {

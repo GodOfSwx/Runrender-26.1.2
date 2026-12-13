@@ -6,10 +6,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.util.ARGB;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.HumanoidArm;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.phys.Vec3;
 
 /**
  * Client-side 3D renderer for entity-attached dynamic effects (0 custom shaders, 100% Iris-safe,
@@ -33,6 +33,7 @@ public final class ClientEntityAttachedVfx {
     private static final VfxGeometry GEOMETRY = new VfxGeometry(-102L);
     private static final double[] POSE_SCRATCH = new double[6];
     private static final double[] TETHER_PT = new double[3];
+    private static final double[] TETHER_COLLAR_BASIS = {1, 0, 0, 0, 0, 1, 0, -1, 0};
     private static final double[] TETHER_ARC_X = new double[ArcFractal.MAX_SEGMENTS + 1];
     private static final double[] TETHER_ARC_Y = new double[ArcFractal.MAX_SEGMENTS + 1];
     private static final double[] TETHER_ARC_Z = new double[ArcFractal.MAX_SEGMENTS + 1];
@@ -344,15 +345,17 @@ public final class ClientEntityAttachedVfx {
         double alphaMul = computeTetherAlpha(age, t.durationSec);
         if (alphaMul <= 1e-3) return;
 
+        // Match Entity.getPosition(float) without a temporary Vec3 for each live endpoint.
+        double fraction = (float) partialTick;
         // Resolve endpoint A live from source entity (if present) or fallback world point
         double ax = t.sx, ay = t.sy, az = t.sz;
         if (t.sourceEntityId >= 0) {
             Entity src = level.getEntity(t.sourceEntityId);
             if (src != null) {
-                Vec3 pos = src.getPosition((float) partialTick);
-                ax = pos.x;
-                ay = pos.y + src.getBbHeight() * 0.62;
-                az = pos.z;
+                ax = Mth.lerp(fraction, src.xo, src.getX());
+                ay = Mth.lerp(fraction, src.yo, src.getY());
+                az = Mth.lerp(fraction, src.zo, src.getZ());
+                ay += src.getBbHeight() * 0.62;
                 t.sx = ax; t.sy = ay; t.sz = az;
             }
         }
@@ -361,10 +364,10 @@ public final class ClientEntityAttachedVfx {
         if (t.targetEntityId >= 0) {
             Entity dst = level.getEntity(t.targetEntityId);
             if (dst != null) {
-                Vec3 pos = dst.getPosition((float) partialTick);
-                bx = pos.x;
-                by = pos.y + dst.getBbHeight() * 0.52;
-                bz = pos.z;
+                bx = Mth.lerp(fraction, dst.xo, dst.getX());
+                by = Mth.lerp(fraction, dst.yo, dst.getY());
+                bz = Mth.lerp(fraction, dst.zo, dst.getZ());
+                by += dst.getBbHeight() * 0.52;
                 t.tx = bx; t.ty = by; t.tz = bz;
             }
         }
@@ -410,8 +413,7 @@ public final class ClientEntityAttachedVfx {
             double collarR = 0.55;
             Entity dst = t.targetEntityId >= 0 ? level.getEntity(t.targetEntityId) : null;
             if (dst != null) collarR = Math.max(0.45, dst.getBbWidth() * 0.72);
-            double[] basis = {1, 0, 0, 0, 0, 1, 0, -1, 0};
-            GEOMETRY.radial(bx, by, bz, collarR * 2.0, collarR * 2.0, 0.80, basis, 0, coreCol, true);
+            GEOMETRY.radial(bx, by, bz, collarR * 2.0, collarR * 2.0, 0.80, TETHER_COLLAR_BASIS, 0, coreCol, true);
         }
     }
 
@@ -673,6 +675,10 @@ public final class ClientEntityAttachedVfx {
 
     private static int withAlpha(int argb, int alpha) {
         return (Math.clamp(alpha, 0, 255) << 24) | (argb & 0xFFFFFF);
+    }
+
+    static void clearForLevel(ClientLevel level) {
+        if (activeLevel == level) clear();
     }
 
     static void clear() {

@@ -339,11 +339,15 @@ public final class SkillSession {
                 if (anchorChanged) refreshSnapshot();
                 return;
             }
-            double next = end;
+            double inputTime = nextInput < inputs.size() ? inputs.get(nextInput).time() : Double.POSITIVE_INFINITY;
+            double next = Math.min(end, inputTime);
+            double rateBoundary = Double.POSITIVE_INFINITY;
             if (!trailingDrainOnly && !holdIsolatedEnd) {
-                next = Math.min(next, clock.effectTime() + (automaticBoundaryTime() - clock.phaseTime()));
+                double boundary = automaticBoundaryTime();
+                double boundaryTime = clock.effectTime() + (boundary - clock.phaseTime());
+                next = Math.min(next, boundaryTime);
+                if (boundaryTime <= inputTime) rateBoundary = boundary;
             }
-            if (nextInput < inputs.size()) next = Math.min(next, inputs.get(nextInput).time());
             double step = next - clock.effectTime();
             if (step <= 0.0) return;
             double simulationStep = step;
@@ -358,7 +362,11 @@ public final class SkillSession {
                 simulator.stepTrailingOnly(clock.effectTime(), step, currSnapshot);
                 if (!simulator.hasTrailingActivity()) state = State.COMPLETED;
             } else {
-                evaluateCurrentTick(simulationStep);
+                // The automatic transition consumes this visit within TIME tolerance. Close only
+                // the rate interval; keep the sampled pose, elapsed physics and input times intact.
+                double through = clock.phaseTime();
+                if (through < rateBoundary && through + EPSILON >= rateBoundary) through = rateBoundary;
+                evaluateCurrentTick(simulationStep, through);
             }
         }
     }
@@ -427,9 +435,13 @@ public final class SkillSession {
     }
 
     private void evaluateCurrentTick(double dt) {
+        evaluateCurrentTick(dt, clock.phaseTime());
+    }
+
+    private void evaluateCurrentTick(double dt, double ratePhaseTime) {
         try {
             simulator.stepPhaseTick(currentPhase, clock.phaseVisit(), clock.phaseTime(), clock.effectTime(), dt,
-                    paramNames, paramValues, paramNames.length, currSnapshot);
+                    paramNames, paramValues, paramNames.length, currSnapshot, ratePhaseTime);
         } catch (VdfException ex) {
             fail(ex);
         }

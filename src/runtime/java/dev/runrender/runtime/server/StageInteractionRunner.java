@@ -15,7 +15,6 @@ import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 
 import java.lang.ref.WeakReference;
-import java.util.List;
 import java.util.Map;
 
 /**
@@ -31,21 +30,16 @@ final class StageInteractionRunner {
     static boolean checkIncomingTerminalInteraction(EngineServerState st, StageInstance moving, long now) {
         int count = st.activeStages.size();
         if (count < 2 || moving.pendingCancel) return false;
-        List<StageInteractionSpec> rulesMoving = moving.stage().effectiveInteractions();
+        boolean movingHasRules = moving.stage().hasEffectiveInteractions();
         for (int i = 0; i < count; i++) {
             StageInstance other = st.activeStages.get(i);
             if (other == moving || other.pendingCancel || other.level != moving.level) continue;
             if (other.envelope != null && !other.envelope.isGameplayActive(now - other.stageStartTick)) continue;
-            List<StageInteractionSpec> rulesOther = other.stage().effectiveInteractions();
-            if (rulesMoving.isEmpty() && rulesOther.isEmpty()) continue;
+            if (!movingHasRules && !other.stage().hasEffectiveInteractions()) continue;
             if (!st.stageInteractions.canInteract(moving.activeId, other.activeId, now)) continue;
             if (!intersectsStages(moving, other, st.vecScratch)) continue;
 
-            boolean allied = areCastersAllied(moving, other);
-            StageInteractionResolver.resolvePairWinners(
-                    moving.activeId, moving.casterUuid, moving.stage().effectiveTags(), rulesMoving,
-                    other.activeId, other.casterUuid, other.stage().effectiveTags(), rulesOther,
-                    allied, st.stageMatchScratch);
+            resolveWinners(st, moving, other);
             if (st.stageMatchScratch.isEmpty()) continue;
 
             int maxRetrigger = 0;
@@ -63,8 +57,12 @@ final class StageInteractionRunner {
 
     static void resolveStepInteractions(MinecraftServer server, EngineServerState st, long now, Logger logger) {
         int count = st.activeStages.size();
-        // The terminal check can cancel the last remaining partner just before the mover exits.
-        if (count == 0 || (count == 1 && !st.activeStages.getFirst().pendingCancel)) return;
+        if (count == 0) return;
+        if (count == 1) {
+            // The exiting mover may have queued an action on its last partner.
+            StageInstance last = st.activeStages.getFirst();
+            if (!last.pendingCancel && last.pendingInteractionTransition == null) return;
+        }
 
         StagePairIndex pairs = st.stagePairIndex;
         pairs.begin(count);
@@ -78,21 +76,15 @@ final class StageInteractionRunner {
             StageInstance a = st.activeStages.get(i);
             if (a.pendingCancel) continue;
             if (a.envelope != null && !a.envelope.isGameplayActive(now - a.stageStartTick)) continue;
-            List<StageInteractionSpec> rulesA = a.stage().effectiveInteractions();
-            boolean anyPartner = !rulesA.isEmpty();
+            boolean anyPartner = a.stage().hasEffectiveInteractions();
             for (int j = pairs.next(i, anyPartner); j >= 0; j = pairs.next(j, anyPartner)) {
                 StageInstance b = st.activeStages.get(j);
                 if (b.pendingCancel) continue;
                 if (b.envelope != null && !b.envelope.isGameplayActive(now - b.stageStartTick)) continue;
-                List<StageInteractionSpec> rulesB = b.stage().effectiveInteractions();
                 if (!st.stageInteractions.canInteract(a.activeId, b.activeId, now)) continue;
                 if (!intersectsStages(a, b, st.vecScratch)) continue;
 
-                boolean allied = areCastersAllied(a, b);
-                StageInteractionResolver.resolvePairWinners(
-                        a.activeId, a.casterUuid, a.stage().effectiveTags(), rulesA,
-                        b.activeId, b.casterUuid, b.stage().effectiveTags(), rulesB,
-                        allied, st.stageMatchScratch);
+                resolveWinners(st, a, b);
                 if (st.stageMatchScratch.isEmpty()) continue;
 
                 int maxRetrigger = 0;
@@ -112,6 +104,14 @@ final class StageInteractionRunner {
         } finally {
             st.endStagePairBatch();
         }
+    }
+
+    private static void resolveWinners(EngineServerState st, StageInstance a, StageInstance b) {
+        boolean allied = areCastersAllied(a, b);
+        StageInteractionResolver.resolvePairWinners(
+                a.activeId, a.casterUuid, a.interactionTags(), a.interactionRules(),
+                b.activeId, b.casterUuid, b.interactionTags(), b.interactionRules(),
+                allied, st.stageMatchScratch);
     }
 
     private static void applyDeferredInteractions(EngineServerState st, long now) {
@@ -407,6 +407,15 @@ final class StageInteractionRunner {
         double endY = beam.posY + beam.dirY * beam.travelled;
         double endZ = beam.posZ + beam.dirZ * beam.travelled;
         double sumR = stageRadius(beam) + stageRadius(other);
+        if (isBeam(other)) {
+            // Both beams occupy their current clipped segments, not the path of either muzzle.
+            return segmentToSegmentDistSq(
+                    beam.posX, beam.posY, beam.posZ, endX, endY, endZ,
+                    other.posX, other.posY, other.posZ,
+                    other.posX + other.dirX * other.travelled,
+                    other.posY + other.dirY * other.travelled,
+                    other.posZ + other.dirZ * other.travelled) <= sumR * sumR + 1.0e-6;
+        }
         return segmentToSegmentDistSq(
                 beam.posX, beam.posY, beam.posZ, endX, endY, endZ,
                 other.prevPosX, other.prevPosY, other.prevPosZ, other.posX, other.posY, other.posZ) <= sumR * sumR + 1.0e-6;
@@ -420,8 +429,10 @@ final class StageInteractionRunner {
             case SkillMotionSpec.GravityBallistic g -> Math.max(0.2, g.hitRadius());
             case SkillMotionSpec.ArcBezier a -> Math.max(0.2, a.hitRadius());
             case SkillMotionSpec.TerrainFollow t -> Math.max(0.25, t.hitRadius());
-            case SkillMotionSpec.Orbit o -> Math.max(0.25, Math.max(o.hitRadius(), stage.detector().radius()));
-            case SkillMotionSpec.Stationary s -> Math.max(0.5, stage.detector().radius());
+            // Dynamic detector definitions carry a zero placeholder; use the stage-entry
+            // snapshot before applying the contact floor and the live multiplier below.
+            case SkillMotionSpec.Orbit o -> Math.max(0.25, Math.max(o.hitRadius(), inst.resolvedDetectorRadius));
+            case SkillMotionSpec.Stationary s -> Math.max(0.5, inst.resolvedDetectorRadius);
             case SkillMotionSpec.WallFrame wf -> Math.max(wf.halfThickness(), 0.5);
             case SkillMotionSpec.CasterAttached ca -> Math.max(0.3, ca.hitRadius());
             case SkillMotionSpec.LinkedTether lt -> Math.max(0.25, lt.hitRadius());
@@ -442,6 +453,16 @@ final class StageInteractionRunner {
         double c = vx * vx + vy * vy + vz * vz;
         double d = ux * wx + uy * wy + uz * wz;
         double e = vx * wx + vy * wy + vz * wz;
+        // A stationary stage is a point, not a parallel sweep. Project it onto
+        // the other segment instead of fixing both parameters at the start.
+        if (a == 0.0 || c == 0.0) {
+            double sc = a == 0.0 ? 0.0 : Math.clamp(-d / a, 0.0, 1.0);
+            double tc = c == 0.0 ? 0.0 : Math.clamp(e / c, 0.0, 1.0);
+            double rx = wx + sc * ux - tc * vx;
+            double ry = wy + sc * uy - tc * vy;
+            double rz = wz + sc * uz - tc * vz;
+            return rx * rx + ry * ry + rz * rz;
+        }
         double denom = a * c - b * b;
 
         double sN, sD = denom;

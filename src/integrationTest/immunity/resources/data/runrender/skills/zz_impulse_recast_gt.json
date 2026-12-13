@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "id": "runrender:zz_impulse_recast_gt",
+  "cooldown_ticks": 40,
+  "max_charges": 2,
+  "energy_cost": 10,
+  "recast": { "energy_cost": 7, "min_delay_ticks": 0, "window_ticks": 12, "end_on_recast": true },
+  "stage": {
+    "motion": { "mode": "STATIONARY", "cast_range": 0, "ground": { "anchor_to_surface": false } },
+    "cadence": { "mode": "PERIODIC", "duration_ticks": 40, "interval_ticks": 5 }
+  },
+  "displacements": [
+    { "trigger": "ON_RECAST", "target_role": "CASTER", "mode": "LAUNCH", "strength": 0, "lift": 0.875 }
+  ],
+  "vfx": { "asset": "runrender:void_orb_drop" }
+}

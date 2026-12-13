@@ -76,6 +76,64 @@ final class BallisticMotionMathTest {
     }
 
     @Test
+    void gravityClipsOnlyLastSubstepAndRetainsBoundaryContact() {
+        var hit = new ProjectileKinematics.ProbeHit();
+        var step = new StepResult();
+        var probe = new BallisticMotionMath.SegmentSweepProbe() {
+            int checks;
+            int sweeps;
+            @Override public boolean isLoaded(double x, double y, double z) {
+                checks++;
+                return x <= 0.625;
+            }
+            @Override public void sweep(double x0, double y0, double z0, double x1, double y1, double z1,
+                                        double hitRadius, ProjectileKinematics.ProbeHit out) {
+                out.clear();
+                assertEquals(Math.min(++sweeps * 0.25, 0.625), x1);
+                if (x1 == 0.625) {
+                    out.hit = out.isBlock = true;
+                    out.t = 1;
+                    out.x = x1;
+                }
+            }
+        };
+        BallisticMotionMath.stepGravity(0, 0, 0, 1, 0.1, 0, 0.1, 0, 0.625,
+                null, null, probe, hit, step);
+        assertEquals(Outcome.BLOCK_HIT, step.outcome);
+        assertEquals(3, probe.sweeps);
+        assertEquals(0.625, step.x);
+        assertEquals(0.625, step.segmentTravelled);
+        assertEquals(1.0, step.vx);
+        int checks = probe.checks;
+        BallisticMotionMath.stepGravity(step.x, 0, 0, 1, 0, 0, 0.1, 0, 0,
+                null, null, probe, hit, step);
+        assertEquals(Outcome.EXPIRED, step.outcome);
+        assertEquals(0.625, step.x);
+        assertEquals(0, step.segmentTravelled);
+        assertEquals(checks, probe.checks);
+        assertEquals(3, probe.sweeps);
+    }
+
+    @Test
+    void gravityDistinguishesAnApexFromExpiryAndKeepsHoverAtRange() {
+        var hit = new ProjectileKinematics.ProbeHit();
+        var step = new StepResult();
+        BallisticMotionMath.stepGravity(0, 1.5, 0, 0, 0.1, 0, 0.1, 0, 0.5,
+                null, null, EMPTY_WORLD, hit, step);
+        assertEquals(Outcome.CONTINUE, step.outcome);
+        assertEquals(0, step.segmentTravelled);
+        var hover = GroundAlignmentSpec.hoverLanding(1, 0.25, 6);
+        for (double budget : new double[] {0.4, 0.5}) {
+            BallisticMotionMath.stepGravity(0, 1.5, 0, 0, 0, 0, 1, 0, budget,
+                    hover, (x, y, z, up, down) -> 0, EMPTY_WORLD, hit, step);
+            assertEquals(budget == 0.5 ? Outcome.HOVER_LANDED : Outcome.EXPIRED, step.outcome);
+            assertEquals(1.5 - budget, step.y, 1e-12);
+            assertEquals(budget, step.segmentTravelled, 1e-12);
+            assertEquals(budget == 0.5 ? 0 : -1, step.vy);
+        }
+    }
+
+    @Test
     void arcBezierReachesTargetOrHoverCushionWithoutTunnelingSteppedStaircase() {
         GroundAlignmentSpec ground = GroundAlignmentSpec.hoverLanding(1.0, 0.5, 6.0);
         BallisticMotionMath.GroundProbe stepped = (x, refY, z, stepUp, maxDrop) -> x < 7.0 ? 64.0 : 64.75;

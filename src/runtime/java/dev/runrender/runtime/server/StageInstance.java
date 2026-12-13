@@ -3,6 +3,7 @@ package dev.runrender.runtime.server;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.model.SkillStageSpec;
 import dev.runrender.engine.model.StageContext;
+import dev.runrender.engine.model.StageInteractionSpec;
 import dev.runrender.engine.rules.NormalWallFrame;
 import dev.runrender.engine.rules.ProjectileKinematics;
 import dev.runrender.engine.rules.SkillArchetypeMath;
@@ -12,6 +13,8 @@ import net.minecraft.world.entity.Entity;
 import org.slf4j.Logger;
 
 import java.lang.ref.WeakReference;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -36,6 +39,9 @@ final class StageInstance {
     UUID stepTriggerTargetUuid;
 
     int stageIndex;
+    private int interactionViewIndex = -1;
+    private Set<String> interactionTags;
+    private List<StageInteractionSpec> interactionRules;
     int comboStepIndex;
     double resolvedDetectorRadius;
     long stageStartTick;
@@ -175,6 +181,26 @@ final class StageInstance {
 
     SkillStageSpec stage() {
         return spec.stages().get(stageIndex);
+    }
+
+    // The final spec owns an immutable stage list. Rebuild merged defaults only on
+    // first contact, including after a same-ID transition or in a fresh clone.
+    private void prepareInteractionViews() {
+        if (interactionViewIndex == stageIndex) return;
+        var current = stage();
+        interactionTags = current.effectiveTags();
+        interactionRules = current.effectiveInteractions();
+        interactionViewIndex = stageIndex;
+    }
+
+    Set<String> interactionTags() {
+        prepareInteractionViews();
+        return interactionTags;
+    }
+
+    List<StageInteractionSpec> interactionRules() {
+        prepareInteractionViews();
+        return interactionRules;
     }
 
     void capturePrevPos() {

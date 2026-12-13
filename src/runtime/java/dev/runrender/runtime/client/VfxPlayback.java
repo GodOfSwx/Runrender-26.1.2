@@ -598,7 +598,13 @@ public final class VfxPlayback {
     private void stepOneGameTickWithSubsteps(double tickDuration, boolean syncSubstepPose, boolean captureFrame) {
         if (tickDuration <= 0.0) return;
         radialEstimate = -1;
-        if (captureFrame) subSnapshots[0].copyFrom(subSnapshots[SUBSTEPS_PER_TICK]);
+        if (captureFrame) {
+            // The preceding endpoint is already the exact start sample. Its old start
+            // buffer is free for this tick's final write, even after hidden replay ticks.
+            RenderSnapshot scratch = subSnapshots[0];
+            subSnapshots[0] = subSnapshots[SUBSTEPS_PER_TICK];
+            subSnapshots[SUBSTEPS_PER_TICK] = scratch;
+        }
         double baseSubDt = tickDuration / SUBSTEPS_PER_TICK;
         for (int s = 0; s < SUBSTEPS_PER_TICK; s++) {
             double subDt = (s == SUBSTEPS_PER_TICK - 1)

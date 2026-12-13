@@ -1,16 +1,21 @@
 package dev.runrender.runtime.client;
 
+import com.google.gson.internal.UnsafeAllocator;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.EmitterSpec;
 import dev.runrender.model.SkillDefinition;
 import dev.runrender.simulation.TerrainSample;
+import net.minecraft.client.multiplayer.ClientChunkCache;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -20,6 +25,43 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class TerrainRuntimeTest {
+    // Constructor-free level/cache tokens exercise the actual Minecraft probe without a client renderer.
+    private static final class ProbeLevel extends ClientLevel {
+        ProbeChunks chunks;
+        private ProbeLevel() { super(null, null, null, null, 0, 0, null, false, 0, 0); }
+        @Override public ClientChunkCache getChunkSource() { return chunks; }
+    }
+
+    private static final class ProbeChunks extends ClientChunkCache {
+        boolean fail;
+        private ProbeChunks() { super(null, 0); }
+        @Override public boolean hasChunk(int x, int z) {
+            if (fail) throw new IllegalStateException("probe interrupted");
+            return false;
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void minecraftProbeDoesNotRetainTheLastLevelBetweenCalls(boolean interrupted) throws Exception {
+        var level = UnsafeAllocator.INSTANCE.newInstance(ProbeLevel.class);
+        level.chunks = UnsafeAllocator.INSTANCE.newInstance(ProbeChunks.class);
+        level.chunks.fail = interrupted;
+        var sampler = new LevelTerrainSampler();
+        var output = new TerrainSample();
+        if (interrupted) {
+            assertThrows(IllegalStateException.class, () -> sampler.sampleMinecraft(level, 1, 64, 2, 1, 2, output));
+        } else {
+            assertFalse(sampler.sampleMinecraft(level, 1, 64, 2, 1, 2, output));
+        }
+        var probeField = LevelTerrainSampler.class.getDeclaredField("minecraftProbe");
+        probeField.setAccessible(true);
+        var probe = probeField.get(sampler);
+        var levelField = probe.getClass().getDeclaredField("level");
+        levelField.setAccessible(true);
+        assertNull(levelField.get(probe), "Static terrain samplers must not pin an unloaded world");
+    }
+
     @Test
     void probeSelectsCaveFloorInsteadOfRoofAndRecognizesSlabsAndSlopeNormals() {
         // Cave floor at y=9 (top 10.0) and half-slab step at x>=2 y=10 (top 10.5),

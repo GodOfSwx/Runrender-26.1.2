@@ -1,7 +1,10 @@
 package dev.runrender.runtime.server;
 
 import com.mojang.authlib.GameProfile;
+import dev.runrender.engine.definition.SkillJsonReader;
+import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.runtime.api.VfxAnchor;
+import dev.runrender.runtime.network.EnginePayloads;
 import dev.runrender.runtime.network.VfxPayloads;
 import io.netty.buffer.Unpooled;
 import net.minecraft.core.BlockPos;
@@ -22,6 +25,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
@@ -45,6 +49,8 @@ public final class VfxChunkTrackingGameTest {
                 () -> (Consumer<GameTestHelper>) VfxChunkTrackingGameTest::tracking);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:vfx_handoff_tracking"),
                 () -> (Consumer<GameTestHelper>) VfxChunkTrackingGameTest::handoff);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:visual_recast"),
+                () -> (Consumer<GameTestHelper>) VfxChunkTrackingGameTest::visualRecast);
     }
 
     // Keep real tracking views, chunk sender and packet distributor; capture outgoing payloads
@@ -103,6 +109,92 @@ public final class VfxChunkTrackingGameTest {
         var field = ChunkMap.class.getDeclaredField("playerMap");
         field.setAccessible(true);
         return (PlayerMap) field.get(map);
+    }
+
+    private static void visualRecast(GameTestHelper test) {
+        GameplayUpgradesGameTest.forceArenaChunks(test);
+        var level = test.getLevel();
+        var origin = test.absolutePos(new BlockPos(1, 56, 1));
+        var viewer = new Viewer(level, "VisualGT", ChunkTrackingView.of(ChunkPos.containing(origin), 2));
+        var player = viewer.player;
+        player.connection.markClientLoaded();
+        player.setPos(Vec3.atBottomCenterOf(origin));
+        var cow = test.spawnWithNoFreeWill(EntityType.COW, 1, 57, 2);
+        cow.setNoGravity(true);
+        cow.setPos(player.getEyePosition().add(0, 0, 1));
+        try {
+            var roster = roster(level.getChunkSource().chunkMap);
+            roster.addPlayer(player, false);
+            try {
+                var spec = SkillCatalog.get("runrender:zz_visual_recast_gt");
+                test.assertTrue(spec != null, "Visual recast fixture loaded");
+                var st = new EngineServerState();
+                st.energy.reconfigure(new SkillSpec.EngineResourceConfig(100, 0, ""));
+                long now = level.getGameTime();
+                var id = player.getUUID();
+                CastCoordinator.handleInput(st, player, new EnginePayloads.SkillInput(
+                        spec.id(), EnginePayloads.InputAction.PRESS, 1));
+                var field = st.activeStages.getFirst();
+                viewer.start(field.vfxInstanceId);
+                test.assertValueEqual(field.activeId, st.recasts.peek(id, spec.id(), now).activeId(),
+                        "An override alone arms the field");
+                float hp = cow.getHealth();
+                var velocity = cow.getDeltaMovement();
+                int before = viewer.received.size();
+                CastCoordinator.handleInput(st, player, new EnginePayloads.SkillInput(
+                        spec.id(), EnginePayloads.InputAction.PRESS, 2));
+                test.assertValueEqual(83.0, st.energy.current(id, now), "Recast charged once");
+                test.assertTrue(st.activeStages.isEmpty() && !st.recasts.isArmed(id, spec.id(), now),
+                        "Ending the override retires the field and window");
+                test.assertTrue(cow.getHealth() == hp && velocity.equals(cow.getDeltaMovement())
+                                && st.status.markStacks(cow.getUUID(), "visualgt", now) == 0,
+                        "Visual-only recast must not resolve hits");
+                var messages = viewer.received.subList(before, viewer.received.size());
+                test.assertTrue(messages.size() == 2 && messages.getFirst() instanceof VfxPayloads.Start
+                                && VfxPayloads.Control.stop(field.vfxInstanceId).equals(messages.getLast()),
+                        "Expected one override START, then field STOP; got " + messages);
+                var visual = (VfxPayloads.Start) messages.getFirst();
+                test.assertValueEqual(Identifier.parse("aimcheck:generic"), visual.asset(), "Skill overrides stage");
+                test.assertTrue(visual.anchorMode() == VfxPayloads.ANCHOR_WORLD && visual.x() == field.posX
+                                && visual.y() == field.posY + 0.5 && visual.z() == field.posZ
+                                && visual.expiresAtGameTime() == now + 20,
+                        "Visual uses the usual burst center and lifetime");
+                test.assertValueEqual(Map.of("radius", 2.0, "diameter", 4.0), visual.params(), "Burst parameters");
+
+                for (int damage : new int[]{0, 3}) {
+                    var fallback = SkillJsonReader.parseSkill("""
+                            {"schema_version":2,"recast":{"min_delay_ticks":0,"window_ticks":40,"end_on_recast":false},
+                             "stage":{"motion":{"mode":"STATIONARY","cast_range":0,"ground":{"anchor_to_surface":false}},
+                              "detector":{"shape":"POINT_SPHERE","radius":2,"radial_falloff":false},
+                              "cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":5},
+                              "effects":{"recast_damage":%d,"recast_vfx_asset":"aimcheck:beam"}},
+                             "vfx":{"asset":"runrender:void_orb_drop"}}
+                            """.formatted(damage), "runrender:fallback_gt");
+                    var state = new EngineServerState();
+                    test.assertTrue(StageRunner.launch(state, player, fallback, 1, -1, now), "Launch fallback");
+                    var live = state.activeStages.getFirst();
+                    before = viewer.received.size();
+                    test.assertTrue(StageRunner.executeRecast(state, player, fallback, live.activeId, fallback.recast(), now)
+                                    && state.activeStages.contains(live),
+                            "Non-ending recast keeps field");
+                    test.assertTrue(viewer.received.size() == before + 1
+                                    && viewer.received.getLast() instanceof VfxPayloads.Start start
+                                    && start.asset().equals(Identifier.parse("aimcheck:beam")),
+                            "Stage fallback starts once with or without damage, no STOP");
+                    test.assertValueEqual(hp - damage, cow.getHealth(), "Damage only from the real burst");
+                }
+            } finally {
+                roster.removePlayer(player);
+                for (Object packet : viewer.received) {
+                    if (packet instanceof VfxPayloads.Start start) VfxServerRuntime.stop(start.instanceId());
+                }
+            }
+        } catch (ReflectiveOperationException ex) {
+            throw new AssertionError(ex);
+        } finally {
+            cow.discard();
+        }
+        test.succeed();
     }
 
     private static void handoff(GameTestHelper test) {

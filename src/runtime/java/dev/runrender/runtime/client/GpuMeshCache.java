@@ -370,8 +370,9 @@ final class GpuMeshCache {
         VertexFormat.IndexType indexType = useShort ? VertexFormat.IndexType.SHORT : VertexFormat.IndexType.INT;
 
         ByteBuffer vBuf = MemoryUtil.memAlloc(vertCount * stride);
-        ByteBuffer iBuf = MemoryUtil.memAlloc(indexCount * (useShort ? 2 : 4));
+        ByteBuffer iBuf = null;
         try {
+            iBuf = MemoryUtil.memAlloc(indexCount * (useShort ? 2 : 4));
             for (int v = 0; v < vertCount; v++) {
                 int base = v * stride;
                 int p3 = v * 3;
@@ -417,18 +418,28 @@ final class GpuMeshCache {
 
             GpuBuffer vbo = device.createBuffer(() -> "runrender_static_mesh_vbo",
                     GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, vBuf);
-            GpuBuffer ibo;
+            GpuBuffer ibo = null;
             try {
                 ibo = device.createBuffer(() -> "runrender_static_mesh_ibo",
                         GpuBuffer.USAGE_INDEX | GpuBuffer.USAGE_COPY_DST, iBuf);
-            } catch (RuntimeException ex) {
-                vbo.close();
-                throw ex;
+                return new GpuMesh(nextMeshId++, vbo, ibo, indexType, indexCount);
+            } catch (RuntimeException | Error failure) {
+                // Ownership transfers only once the complete mesh exists.
+                if (ibo != null) closeAfterFailedUpload(ibo, failure);
+                closeAfterFailedUpload(vbo, failure);
+                throw failure;
             }
-            return new GpuMesh(nextMeshId++, vbo, ibo, indexType, indexCount);
         } finally {
-            MemoryUtil.memFree(vBuf);
             MemoryUtil.memFree(iBuf);
+            MemoryUtil.memFree(vBuf);
+        }
+    }
+
+    private static void closeAfterFailedUpload(GpuBuffer buffer, Throwable failure) {
+        try {
+            buffer.close();
+        } catch (RuntimeException | Error cleanup) {
+            if (cleanup != failure) failure.addSuppressed(cleanup);
         }
     }
 

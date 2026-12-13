@@ -628,6 +628,11 @@ final class StageRunner {
             }
         }
         ServerPlayer sp = caster instanceof ServerPlayer pCaster ? pCaster : null;
+        // The instance ID survives the switch, but the window belongs to the outgoing stage.
+        // Clear it before initialization so an eligible successor can arm its own window.
+        if (inst.spec.recast().enabled()) {
+            st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
+        }
         if (!StageInitializer.initStage(st, inst, sp, false, p, new Vec3(inst.dirX, inst.dirY, inst.dirZ),
                 new Vec3(inst.dirX, 0.0, inst.dirZ), null, now)) {
             abortAfterPairCleanup(st, inst);
@@ -700,11 +705,11 @@ final class StageRunner {
             StageEffectSpec fx = stage.effects();
             StageTransitions.Target recastTarget = stage.transitions().onRecast();
 
+            String vfxOverride = !rSpec.recastVfxAsset().isBlank() ? rSpec.recastVfxAsset() : fx.recastVfxAsset();
             boolean hasRecastBurst = !fx.recastDamageExpr().isConstant()
                     || fx.recastDamage() > 0.0
                     || fx.recastForceStrength() > 0.0;
             if (hasRecastBurst) {
-                String vfxOverride = !rSpec.recastVfxAsset().isBlank() ? rSpec.recastVfxAsset() : fx.recastVfxAsset();
                 var fallbackSound = inst.wallFrame != null ? SoundEvents.GLASS_BREAK : SoundEvents.WIND_CHARGE_BURST.value();
                 StageDetectorRunner.resolveEndOrRecastBurst(st, inst, player,
                         fx.recastDamageExpr(), fx.recastForceStrength(), vfxOverride, fallbackSound, LOGGER);
@@ -735,10 +740,15 @@ final class StageRunner {
                 // transition stops. Do not refund an action whose world effects ran.
                 return result != TransitionResult.REJECTED || hasRecastBurst || hasRecastDisplacement;
             }
+            // An override alone can arm a recast. Do not run a zero-damage burst:
+            // that would still query contacts, play a sound and dispatch hit effects.
+            boolean hasOverride = !vfxOverride.isBlank();
+            if (hasOverride && !hasRecastBurst) {
+                StageDetectorRunner.playBurstVisual(st, inst, vfxOverride, LOGGER);
+            }
             if (rSpec.endOnRecast()) {
                 removeSameElement(st.activeStages, i, inst);
                 st.stageInteractions.clearStage(inst.activeId);
-                boolean hasOverride = !rSpec.recastVfxAsset().isBlank() || !fx.recastVfxAsset().isBlank();
                 if (inst.vfxInstanceId > 0L) {
                     if (hasOverride) {
                         VfxServerRuntime.stop(inst.vfxInstanceId);
