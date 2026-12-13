@@ -813,6 +813,10 @@ public final class ClientTerrainEffects {
         releaseTextures();
     }
 
+    static void clearForLevel(ClientLevel level) {
+        if (activeLevel == level) clearStateOnly();
+    }
+
     static void clearStateOnly() {
         activeLevel = null;
         for (int i = 0; i < MAX_DECALS; i++) DECALS[i].active = false;

@@ -731,6 +731,9 @@ public final class ClientVfxManager {
     @SubscribeEvent
     public static void onLevelUnload(LevelEvent.Unload event) {
         if (!(event.getLevel() instanceof ClientLevel level)) return;
+        // Either pool can own a level without any playback, and extraction can precede its next tick.
+        ClientTerrainEffects.clearForLevel(level);
+        ClientEntityAttachedVfx.clearForLevel(level);
         // STOP/leave can empty both maps. Keep the owner for same-tick admission, not past unload.
         if (activeWorld == level) clearAll();
         // A hidden Workbench marker can outlive its preview and own a different level.

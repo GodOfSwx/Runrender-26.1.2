@@ -675,6 +675,10 @@ public final class ClientEntityAttachedVfx {
         return (Math.clamp(alpha, 0, 255) << 24) | (argb & 0xFFFFFF);
     }
 
+    static void clearForLevel(ClientLevel level) {
+        if (activeLevel == level) clear();
+    }
+
     static void clear() {
         activeLevel = null;
         for (int i = 0; i < MAX_TRAILS; i++) TRAILS[i].active = false;

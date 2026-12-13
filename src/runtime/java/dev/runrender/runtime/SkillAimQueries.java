@@ -237,6 +237,13 @@ public final class SkillAimQueries {
         }
     }
 
+    private static double ballisticPreviewSpeed(AimPreviewSpec spec) {
+        // A positive authored speed is part of the physics, not a drawing resolution.
+        // Preserve the default for legacy previews with no speed.
+        double speed = spec.travelPerTick();
+        return speed > 0.0 && Double.isFinite(speed) ? speed : 0.05;
+    }
+
     public static void previewGravityPath(
             Level level, Entity caster, Vec3 origin, Vec3 aim, AimPreviewSpec spec,
             BlockPos.MutableBlockPos groundScratch, ProjectileKinematics.ProbeHit hitScratch,
@@ -246,7 +253,7 @@ public final class SkillAimQueries {
         path.add(origin.x, origin.y, origin.z);
         GroundAlignmentSpec ground = new GroundAlignmentSpec(
                 spec.hoverHeight(), spec.stepUp(), spec.maxDrop(), spec.stopAtHover(), false, spec.snapDownRange());
-        double speed = Math.max(0.05, spec.travelPerTick());
+        double speed = ballisticPreviewSpeed(spec);
         double vx = aim.x * speed, vy = aim.y * speed, vz = aim.z * speed;
         double x = origin.x, y = origin.y, z = origin.z;
         double travelled = 0.0;
@@ -261,11 +268,12 @@ public final class SkillAimQueries {
             travelled += stepOut.segmentTravelled;
             if (stepOut.outcome != BallisticMotionMath.Outcome.CONTINUE) {
                 path.blocked = stepOut.outcome != BallisticMotionMath.Outcome.EXPIRED;
-                break;
+                return;
             }
             x = stepOut.x; y = stepOut.y; z = stepOut.z;
             vx = stepOut.vx; vy = stepOut.vy; vz = stepOut.vz;
         }
+        path.truncated = travelled < spec.range();
     }
 
     public static void previewArcPath(
@@ -279,7 +287,7 @@ public final class SkillAimQueries {
                 spec.hoverHeight(), spec.stepUp(), spec.maxDrop(), spec.stopAtHover(), false, spec.snapDownRange());
         double arcLen = BallisticMotionMath.approximateArcLength(
                 origin.x, origin.y, origin.z, targetPoint.x, targetPoint.y, targetPoint.z, spec.arcHeight());
-        double speed = Math.max(0.05, spec.travelPerTick());
+        double speed = ballisticPreviewSpeed(spec);
         double ds = speed / arcLen;
         double s = 0.0;
         double x = origin.x, y = origin.y, z = origin.z;
@@ -296,11 +304,12 @@ public final class SkillAimQueries {
             path.add(stepOut.x, stepOut.y, stepOut.z);
             if (stepOut.outcome != BallisticMotionMath.Outcome.CONTINUE) {
                 path.blocked = stepOut.outcome != BallisticMotionMath.Outcome.EXPIRED;
-                break;
+                return;
             }
             x = stepOut.x; y = stepOut.y; z = stepOut.z;
             s = nextS;
         }
+        path.truncated = s < 1.0 - 1.0e-9;
     }
 
     public static BallisticMotionMath.SegmentSweepProbe segmentProbe(
@@ -367,17 +376,20 @@ public final class SkillAimQueries {
         private int count;
         private int steps;
         private boolean blocked;
+        private boolean truncated;
 
         public void clear() {
             count = 0;
             steps = 0;
             blocked = false;
+            truncated = false;
         }
 
         public void copyFrom(OrbPath prior) {
             count = prior.count;
             steps = prior.steps;
             blocked = prior.blocked;
+            truncated = prior.truncated;
             System.arraycopy(prior.coordinates, 0, coordinates, 0, count * 3);
         }
 
@@ -403,6 +415,8 @@ public final class SkillAimQueries {
 
         public int count() { return count; }
         public boolean blocked() { return blocked; }
+        /** A ballistic prefix used up 256 samples (including the origin) before a terminal outcome. */
+        public boolean truncated() { return truncated; }
         public double x(int i) { return coordinates[i * 3]; }
         public double y(int i) { return coordinates[i * 3 + 1]; }
         public double z(int i) { return coordinates[i * 3 + 2]; }
