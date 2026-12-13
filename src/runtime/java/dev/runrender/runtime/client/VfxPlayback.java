@@ -110,15 +110,16 @@ public final class VfxPlayback {
 
         this.session = SkillSession.create(definition, space);
         if (initialParams != null) initialParams.forEach(session::setParam);
+        // A preview created in isolation can later be unlocked and cross an anchor handoff.
+        this.session.setAnchorHandoffListener((from, to, anchor, wx, wy, wz) -> {
+            if (this.space.anchorEntityId < 0) {
+                this.space.anchorToWorld(wx, wy, wz);
+            }
+        });
         if (isolatedPhase != null && !isolatedPhase.isBlank()) {
             this.session.startAtPhase(isolatedPhase, true);
             this.session.setLoopIsolatedPhase(loopIsolated);
         } else {
-            this.session.setAnchorHandoffListener((from, to, anchor, wx, wy, wz) -> {
-                if (this.space.anchorEntityId < 0) {
-                    this.space.anchorToWorld(wx, wy, wz);
-                }
-            });
             this.session.start();
         }
         this.interp = session.newRenderSnapshot();
@@ -149,7 +150,10 @@ public final class VfxPlayback {
     public String currentPhase() { return session.currentPhaseId(); }
     public double phaseTime() { return session.phaseTime(); }
     public double phaseDuration() { return session.phaseDuration(); }
-    double phaseTimelineDuration() { return session.phaseTimelineDuration(); }
+    double timelineDuration() { return session.effectTimelineDuration(); }
+    double timelineTime() {
+        return Math.min(session.isPhaseLocked() ? session.phaseTime() : session.effectTime(), timelineDuration());
+    }
     public double effectTime() { return session.effectTime(); }
     int sessionTickCount() { return session.tickCount(); }
     public SkillSession.State state() { return session.state(); }
@@ -546,8 +550,9 @@ public final class VfxPlayback {
         if (wasPaused) session.setPaused(true);
     }
 
-    void scrubPhase(double fraction) {
-        seekTo(session.effectTimeAtPhaseFraction(fraction));
+    void scrubTimeline(double fraction) {
+        seekTo(session.effectTimeAtEffectFraction(fraction));
+        session.setPaused(true); // Also pause when seeking back from a completed preview.
     }
 
     VfxPlayback reloadedPreview(SkillDefinition edited) {

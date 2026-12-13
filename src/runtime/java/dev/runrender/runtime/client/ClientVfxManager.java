@@ -5,6 +5,7 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.logging.LogUtils;
 import dev.runrender.model.SkillDefinition;
+import dev.runrender.playback.SkillSession;
 import dev.runrender.runtime.RunRenderMod;
 import dev.runrender.runtime.network.VfxPayloads;
 import dev.runrender.runtime.server.SkillCatalog;
@@ -103,7 +104,6 @@ public final class ClientVfxManager {
     private static boolean attachFromEyes = false;
     private static boolean markerEnabled = false;
     private static boolean transformOpen = false;
-    private static boolean lockPhaseMode = false;
     private static boolean loopPhaseMode = true;
     private static final Set<Identifier> PINNED = new LinkedHashSet<>();
     private static long pinnedGeneration = 0L;
@@ -328,8 +328,7 @@ public final class ClientVfxManager {
     static boolean isTransformOpen() { return transformOpen; }
     static void toggleTransformOpen() { transformOpen = !transformOpen; }
     static void setTransformOpenIfNeeded(boolean v) { transformOpen = v; }
-    static boolean isLockPhaseMode() { return lockPhaseMode; }
-    static void setLockPhaseMode(boolean v) { lockPhaseMode = v; }
+    static boolean isLockPhaseMode() { return selectedPhaseFilter != null; }
     static boolean isLoopPhaseMode() { return loopPhaseMode; }
     static void setLoopPhaseMode(boolean v) { loopPhaseMode = v; }
     static String getSearchText() { return searchText; }
@@ -337,11 +336,11 @@ public final class ClientVfxManager {
     static Identifier getSelectedAsset() { return selectedAsset; }
     static void setSelectedAsset(Identifier id) {
         if (!Objects.equals(selectedAsset, id)) {
-            selectedPhaseFilter = null;
             lastFixedMarkerAnchor = null;
             selectedAsset = id;
             var match = selectedPlayback();
             selectedLocalId = match == null ? -1 : Math.toIntExact(match.id());
+            selectedPhaseFilter = match != null && match.isPhaseLocked() ? match.currentPhase() : null;
         }
     }
     static String getSelectedPhaseFilter() { return selectedPhaseFilter; }
@@ -411,6 +410,7 @@ public final class ClientVfxManager {
         if (selectedLocalId != id) lastFixedMarkerAnchor = null;
         selectedLocalId = id;
         setSelectedAsset(preview.asset());
+        selectedPhaseFilter = preview.isPhaseLocked() ? preview.currentPhase() : null;
     }
 
     static boolean reloadPreview(VfxPlayback current, SkillDefinition edited) {
@@ -801,8 +801,10 @@ public final class ClientVfxManager {
         if (game.isPaused()) return;
         long perfStart = VfxPerfMonitor.beginSample();
         long heapStart = VfxPerfMonitor.beginHeapSample();
-        tickMap(LOCAL, game.level, true, null);
-        tickMap(SYNCED, game.level, false, game.player.position());
+        VfxPlayback timelinePreview = game.screen instanceof VdfWorkbenchScreen || game.screen instanceof VdfParameterScreen
+                ? selectedPlayback() : null;
+        tickMap(LOCAL, game.level, true, null, timelinePreview);
+        tickMap(SYNCED, game.level, false, game.player.position(), null);
         VfxPerfMonitor.HeapStage.TICK.finish(heapStart);
         VfxPerfMonitor.endTick(perfStart);
         if (LOCAL.isEmpty() && SYNCED.isEmpty()) activeWorld = null;
@@ -815,17 +817,21 @@ public final class ClientVfxManager {
         return size;
     }
 
-    private static void tickMap(Map<?, VfxPlayback> map, ClientLevel level, boolean local, Vec3 listener) {
+    private static void tickMap(Map<?, VfxPlayback> map, ClientLevel level, boolean local, Vec3 listener,
+                                VfxPlayback timelinePreview) {
         int count = copyActive(map);
         long now = level.getGameTime();
         for (int i = 0; i < count; i++) {
             VfxPlayback pb = activeScratch[i];
             activeScratch[i] = null;
             try {
+                // A completed selected preview remains seekable while its editor is open.
+                if (pb == timelinePreview && pb.state() == SkillSession.State.COMPLETED) continue;
                 if (pb.tick(level)) {
                     if (!local) pb.playStartCueIfDue(now, listener);
                     continue;
                 }
+                if (pb == timelinePreview && pb.state() == SkillSession.State.COMPLETED) continue;
                 pb.stop();
             } catch (RuntimeException failure) {
                 LOGGER.error("Removing {} RunRender effect {} ({}) after tick failure",

@@ -159,6 +159,54 @@ final class WorkbenchSelectionTest {
     }
 
     @Test
+    void unlockingLaterPhaseRestoresFullPausedTimelineAndAnchorWithoutSpawningAnotherPreview() {
+        var playback = start(A, VdfAssetCatalogTest.singleResource("""
+                {"vdf_version":2,"id":"test:a","initial_phase":"flight","phases":{
+                  "flight":{"duration":0.58,"elements":[{"id":"orb","duration":0.58,
+                    "path":{"kind":"LINEAR","to":[0,0,8]},"plane":{}}],
+                    "next":{"on":"COMPLETE","to":"impact","anchor":"orb"}},
+                  "impact":{"duration":0.47,"elements":[{"id":"light","duration":0.47,"plane":{}}]}}}
+                """), "impact", true);
+        assertNotNull(playback);
+        assertEquals("impact", ClientVfxManager.getSelectedPhaseFilter());
+        playback.scrubTimeline(0.5);
+        assertEquals(0.47, playback.timelineDuration(), 1e-9);
+        VdfWorkbenchScreen.toggleLockPhase();
+        assertSame(playback, ClientVfxManager.selectedPlayback());
+        assertFalse(ClientVfxManager.isLockPhaseMode());
+        assertNull(ClientVfxManager.getSelectedPhaseFilter());
+        assertFalse(playback.isPhaseLocked());
+        assertTrue(playback.isPaused());
+        assertEquals(1.05, playback.timelineDuration(), 1e-9);
+        assertEquals(0.0, playback.timelineTime(), 1e-9);
+        assertEquals("flight", playback.currentPhase());
+        Vec3 origin = playback.worldAnchorPosition();
+        playback.scrubTimeline(0.8);
+        assertEquals("impact", playback.currentPhase());
+        assertTrue(playback.worldAnchorPosition().distanceTo(origin) > 7.9);
+        playback.scrubTimeline(0.1);
+        assertEquals("flight", playback.currentPhase());
+        assertEquals(origin, playback.worldAnchorPosition());
+    }
+
+    @Test
+    void togglingLockDuringPlaybackKeepsThePhaseSelectionInSyncAcrossAssets() {
+        var a = doubleClick(A, 1);
+        VdfWorkbenchScreen.toggleLockPhase();
+        assertTrue(a.isPhaseLocked());
+        assertEquals("show", ClientVfxManager.getSelectedPhaseFilter());
+        var b = doubleClick(B, 2);
+        assertFalse(ClientVfxManager.isLockPhaseMode());
+        singleClick(A);
+        assertEquals("show", ClientVfxManager.getSelectedPhaseFilter());
+        VdfWorkbenchScreen.toggleLockPhase();
+        assertFalse(a.isPhaseLocked());
+        assertEquals(SkillSession.State.RUNNING, a.state());
+        assertNull(ClientVfxManager.getSelectedPhaseFilter());
+        assertFalse(b.isPhaseLocked());
+    }
+
+    @Test
     void standaloneSettersAndResetKeepAnIsolatedPreviewOnItsCurrentLoop() {
         var playback = start(A, VdfAssetCatalogTest.singleResource(SOURCE.formatted(A)), "show", true);
         assertNotNull(playback);

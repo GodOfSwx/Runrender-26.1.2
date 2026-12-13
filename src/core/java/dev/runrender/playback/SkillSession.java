@@ -7,6 +7,7 @@ import dev.runrender.simulation.SkillSimulator;
 import dev.runrender.simulation.SpaceTransform;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -48,6 +49,7 @@ public final class SkillSession {
     private final double[] anchorTmp = new double[3];
     private final List<Input> inputs = new ArrayList<>();
     private int nextInput;
+    private double cachedEffectTimeline = -1.0;
     private String startPhase;
 
     private State state = State.CREATED;
@@ -123,6 +125,7 @@ public final class SkillSession {
     /** Records a live parameter change and discards scheduled future timeline events after the current cursor. */
     public void setParamAndTruncateFuture(String name, double value) {
         if (definition.params().containsKey(name) && (state == State.RUNNING || state == State.PAUSED)) {
+            if (nextInput < inputs.size()) cachedEffectTimeline = -1.0;
             inputs.subList(nextInput, inputs.size()).clear();
             recordLiveParam(clock.effectTime(), name, value);
         }
@@ -169,6 +172,7 @@ public final class SkillSession {
         this.lockPhase = lockPhase;
         this.holdIsolatedEnd = false;
         inputs.clear();
+        cachedEffectTimeline = -1.0;
         System.arraycopy(paramValues, 0, startingParams, 0, paramValues.length);
         resetPlayback();
     }
@@ -242,6 +246,7 @@ public final class SkillSession {
         int index = inputs.size();
         while (index > 0 && inputs.get(index - 1).time() > input.time()) index--;
         inputs.add(index, input);
+        if (input.signal() != null) cachedEffectTimeline = -1.0;
         // A late control belongs to replay history, even if there were no
         // other consumed inputs. Keep the pending suffix at or after the cursor.
         if (index < nextInput || input.time() < clock.effectTime()) nextInput++;
@@ -275,6 +280,7 @@ public final class SkillSession {
     }
 
     private void recordImmediate(Input input) {
+        cachedEffectTimeline = -1.0;
         inputs.subList(nextInput, inputs.size()).clear();
         inputs.add(input);
         nextInput++;
@@ -292,12 +298,14 @@ public final class SkillSession {
     }
 
     private SkillDefinition.TransitionSpec signalTransition(String name) {
-        if (!lockPhase) {
-            var transitions = currentPhase.transitions();
-            for (int i = 0; i < transitions.size(); i++) {
-                var tr = transitions.get(i);
-                if (tr.trigger() == SkillDefinition.TransitionTrigger.SIGNAL && tr.signal().equals(name)) return tr;
-            }
+        return lockPhase ? null : signalTransition(currentPhase, name);
+    }
+
+    private static SkillDefinition.TransitionSpec signalTransition(SkillDefinition.PhaseSpec phase, String name) {
+        var transitions = phase.transitions();
+        for (int i = 0; i < transitions.size(); i++) {
+            var tr = transitions.get(i);
+            if (tr.trigger() == SkillDefinition.TransitionTrigger.SIGNAL && tr.signal().equals(name)) return tr;
         }
         return null;
     }
@@ -489,6 +497,67 @@ public final class SkillSession {
         // The exact end belongs to the next visit. Keep the last slider position inside this one.
         double last = Math.max(0.0, duration - 2.0 * EPSILON);
         return start + Math.min(Math.clamp(fraction, 0.0, 1.0) * duration, last);
+    }
+
+    /**
+     * Authored span of the replay route from its first phase, not counting residual particle/trail drain.
+     * Recorded signals on that route still count after seeking backward. An automatic cycle exposes one traversal
+     * until the same phase is encountered again without an intervening signal transition.
+     */
+    public double effectTimelineDuration() {
+        if (lockPhase) return phaseTimelineDuration();
+        if (cachedEffectTimeline >= 0.0) return cachedEffectTimeline;
+        var phase = definition.phase(startPhase == null ? definition.initialPhase() : startPhase);
+        var visited = new HashSet<String>();
+        double start = 0.0;
+        int cursor = 0;
+        while (visited.add(phase.id())) {
+            var transitions = phase.transitions();
+            double boundary = Math.max(0.05, phase.effectiveDuration());
+            for (var tr : transitions) {
+                if (tr.trigger() == SkillDefinition.TransitionTrigger.TIME) boundary = Math.min(boundary, tr.atSeconds());
+            }
+            double end = start + boundary;
+            SkillDefinition.TransitionSpec next = null;
+            // Like tick(), consume same-time inputs before automatic transitions.
+            while (cursor < inputs.size() && inputs.get(cursor).time() <= end + EPSILON) {
+                var input = inputs.get(cursor++);
+                if (input.signal() == null) continue;
+                next = signalTransition(phase, input.signal().name());
+                if (next != null) {
+                    end = Math.clamp(input.time(), start, end);
+                    visited.clear();
+                    break;
+                }
+            }
+            if (next == null) {
+                for (var tr : transitions) {
+                    if (tr.trigger() == SkillDefinition.TransitionTrigger.TIME && tr.atSeconds() <= boundary + EPSILON) {
+                        next = tr;
+                        break;
+                    }
+                }
+            }
+            if (next == null) {
+                for (var tr : transitions) {
+                    if (tr.trigger() == SkillDefinition.TransitionTrigger.COMPLETE) {
+                        next = tr;
+                        break;
+                    }
+                }
+            }
+            start = end;
+            if (next == null) break;
+            phase = definition.phase(next.targetPhase());
+        }
+        return cachedEffectTimeline = start;
+    }
+
+    public double effectTimeAtEffectFraction(double fraction) {
+        if (lockPhase) return effectTimeAtPhaseFraction(fraction);
+        double duration = effectTimelineDuration();
+        // Preserve the last sample instead of stepping past the terminal boundary.
+        return Math.min(Math.clamp(fraction, 0.0, 1.0) * duration, Math.max(0.0, duration - 2.0 * EPSILON));
     }
 
     private boolean checkAutomaticTransitions() {

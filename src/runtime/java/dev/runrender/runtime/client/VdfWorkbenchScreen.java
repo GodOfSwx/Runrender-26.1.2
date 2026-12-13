@@ -1,6 +1,7 @@
 package dev.runrender.runtime.client;
 
 import dev.runrender.model.SkillDefinition;
+import dev.runrender.playback.SkillSession;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.*;
@@ -121,7 +122,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 () -> ClientVfxManager.setStackMode(!ClientVfxManager.isStackMode()),
                 "Phát 1 hiệu ứng hoặc chồng nhiều hiệu ứng cùng lúc.", ClientVfxManager::isStackMode);
         lockBtn = btn("Khóa", layout.lockBtnX(), layout.row1Y(), layout.lockBtnWidth(), 18,
-                this::toggleLockPhase, "Khóa cô lập pha đang chọn.", ClientVfxManager::isLockPhaseMode);
+                VdfWorkbenchScreen::toggleLockPhase, "Khóa cô lập pha đang chọn.", ClientVfxManager::isLockPhaseMode);
         loopBtn = btn("Lặp", layout.loopBtnX(), layout.row1Y(), layout.loopBtnWidth(), 18,
                 this::toggleLoopPhase, "Tự lặp lại khi hết pha.", ClientVfxManager::isLoopPhaseMode);
 
@@ -242,7 +243,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
     private boolean isSelectedRunningUnpaused() {
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
-        return pb != null && !pb.isPaused();
+        return pb != null && pb.state() == SkillSession.State.RUNNING;
     }
 
     private void openParameters() {
@@ -268,7 +269,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
         instantBtn.setMessage(Component.literal(ClientVfxManager.isSingleClickPlay() ? "Chạm phát" : "Nhấp đúp"));
         stackBtn.setMessage(Component.literal(ClientVfxManager.isStackMode() ? "Chồng" : "1 VFX"));
-        boolean playing = pb != null && !pb.isPaused();
+        boolean playing = pb != null && pb.state() == SkillSession.State.RUNNING;
         playBtn.setMessage(Component.literal(layout.compactTransport()
                 ? (playing ? "⏸" : "▶") : (playing ? "⏸ Dừng" : "▶ Chạy")));
         playBtn.active = sel != null;
@@ -356,12 +357,11 @@ public final class VdfWorkbenchScreen extends Screen {
 
     private void selectPhase(String pid) {
         ClientVfxManager.setSelectedPhaseFilter(pid);
-        ClientVfxManager.setLockPhaseMode(pid != null);
         playSelected();
     }
 
     private boolean isPhaseActive(String pid, VfxPlayback pb) {
-        if (pid == null) return !ClientVfxManager.isLockPhaseMode() && ClientVfxManager.getSelectedPhaseFilter() == null;
+        if (pid == null) return !ClientVfxManager.isLockPhaseMode();
         if (pb != null) return pb.isPhaseLocked() && pid.equals(pb.currentPhase());
         return pid.equals(ClientVfxManager.getSelectedPhaseFilter());
     }
@@ -371,13 +371,19 @@ public final class VdfWorkbenchScreen extends Screen {
         return e != null ? e.definition() : null;
     }
 
-    private void toggleLockPhase() {
-        boolean next = !ClientVfxManager.isLockPhaseMode();
-        ClientVfxManager.setLockPhaseMode(next);
+    static void toggleLockPhase() {
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
-        if (pb != null) {
-            pb.isolatePhase(pb.currentPhase(), next, ClientVfxManager.isLoopPhaseMode());
+        if (pb == null) {
+            ClientVfxManager.setSelectedPhaseFilter(null);
+            return;
         }
+        // Unlock from the authored start, even if the preview was created on a later phase.
+        String phase = pb.isPhaseLocked() ? null : pb.currentPhase();
+        boolean paused = pb.isPaused();
+        pb.isolatePhase(phase == null ? pb.definition().initialPhase() : phase,
+                phase != null, ClientVfxManager.isLoopPhaseMode());
+        if (paused) pb.setPaused(true);
+        ClientVfxManager.setSelectedPhaseFilter(phase);
     }
 
     private void toggleLoopPhase() {
@@ -389,7 +395,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
     private void playOrPauseSelected() {
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
-        if (pb != null) {
+        if (pb != null && pb.state() != SkillSession.State.COMPLETED) {
             pb.setPaused(!pb.isPaused());
         } else {
             playSelected();
@@ -400,7 +406,7 @@ public final class VdfWorkbenchScreen extends Screen {
         Identifier asset = ClientVfxManager.getSelectedAsset();
         if (asset == null) return;
         String ph = ClientVfxManager.getSelectedPhaseFilter();
-        ClientVfxManager.spawnFromWorkbench(asset, ph, ClientVfxManager.isLockPhaseMode() && ph != null, ClientVfxManager.isLoopPhaseMode());
+        ClientVfxManager.spawnFromWorkbench(asset, ph, ph != null, ClientVfxManager.isLoopPhaseMode());
     }
 
     static void stepSelected(int delta) {
@@ -629,8 +635,8 @@ public final class VdfWorkbenchScreen extends Screen {
 
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
         int tx = layout.scrubberX(), tw = layout.scrubberTrackWidth(), ty = layout.row2Y() + layout.controlHeight() / 2;
-        double curT = pb != null ? pb.phaseTime() : 0.0;
-        double totT = pb != null ? pb.phaseTimelineDuration() : 1.0;
+        double curT = pb != null ? pb.timelineTime() : 0.0;
+        double totT = pb != null ? pb.timelineDuration() : 1.0;
         int fw = totT > 0.0 ? (int) Math.round(tw * Math.clamp(curT / totT, 0.0, 1.0)) : 0;
         g.fill(tx, ty - 2, tx + tw, ty + 2, 0xFF233246);
         if (fw > 0) g.fill(tx, ty - 2, tx + fw, ty + 2, 0xFF66B2FF);
@@ -682,7 +688,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 finishScrub();
                 scrubPlayback = ClientVfxManager.selectedPlayback();
                 if (scrubPlayback != null) {
-                    resumeAfterScrub = !scrubPlayback.isPaused();
+                    resumeAfterScrub = scrubPlayback.state() == SkillSession.State.RUNNING;
                     scrubPlayback.setPaused(true);
                     scrubAt(mx);
                 }
@@ -730,7 +736,7 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private void scrubAt(double mouseX) {
-        scrubPlayback.scrubPhase((mouseX - layout.scrubberX()) / layout.scrubberTrackWidth());
+        scrubPlayback.scrubTimeline((mouseX - layout.scrubberX()) / layout.scrubberTrackWidth());
     }
 
     private void finishScrub() {
