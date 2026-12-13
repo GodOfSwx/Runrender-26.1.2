@@ -101,7 +101,7 @@ final class VfxPerfMonitorTest {
     @Test
     void resetDuringCaptureCancelsOnlyOutstandingRowsEvenAfterBucketReuse(@TempDir Path dir) throws IOException {
         VfxPerfMonitor.setEnabled(true);
-        assertTrue(VfxPerfMonitor.startCapture());
+        assertTrue(VfxPerfMonitor.startCapture(false));
         long firstEpoch = VfxPerfMonitor.currentResetEpochForTest();
         captureFrame(0);
         long done = captureFrame(1);
@@ -147,7 +147,7 @@ final class VfxPerfMonitorTest {
     @Test
     void disablingPerfStopsButKeepsTheCaptureWithCanceledQueries(@TempDir Path dir) throws IOException {
         VfxPerfMonitor.setEnabled(true);
-        assertTrue(VfxPerfMonitor.startCapture());
+        assertTrue(VfxPerfMonitor.startCapture(false));
         captureFrame(1);
         VfxPerfMonitor.setEnabled(false);
         assertFalse(VfxPerfMonitor.isCaptureRecording());
@@ -159,7 +159,7 @@ final class VfxPerfMonitorTest {
     @Test
     void releasingGpuResourcesCancelsOutstandingRowsWithoutResettingEpoch(@TempDir Path dir) throws Exception {
         VfxPerfMonitor.setEnabled(true);
-        assertTrue(VfxPerfMonitor.startCapture());
+        assertTrue(VfxPerfMonitor.startCapture(false));
         long epoch = VfxPerfMonitor.currentResetEpochForTest();
         long frame = captureFrame(1);
         // Simulate the allocated ring on logout. No GL handles exist in this headless test.
@@ -180,6 +180,46 @@ final class VfxPerfMonitorTest {
         var rows = Files.readAllLines(VfxPerfMonitor.saveCapture(dir));
         assertEquals("canceled", rows.get(1).split(",", -1)[19]);
         assertEquals("pending", rows.get(2).split(",", -1)[19]);
+    }
+
+    @Test
+    void volumeTimesAreOptInAndStayWithTheFrameAcrossReset(@TempDir Path dir) throws Exception {
+        VfxPerfMonitor.setEnabled(true);
+        assertEquals(0L, VfxPerfMonitor.beginVolumeSample(), "HUD alone does not collect volume timing");
+        assertTrue(VfxPerfMonitor.startCapture(false));
+        assertEquals(0L, VfxPerfMonitor.beginVolumeSample(), "Ordinary CSV keeps its overhead and schema");
+        captureFrame(0);
+        assertEquals(28, Files.readAllLines(VfxPerfMonitor.saveCapture(dir)).getFirst().split(",", -1).length);
+
+        assertTrue(VfxPerfMonitor.startCapture(true));
+        assertNotEquals(0L, VfxPerfMonitor.beginVolumeSample());
+        // Extraction can happen before Pre; Pre must not discard that frame's measurements.
+        VfxPerfMonitor.noteVolumeSlice(21, 12, 0, false);
+        VfxPerfMonitor.onFramePre(null);
+        long seq = VfxPerfMonitor.currentFrameSeqForTest();
+        long epoch = VfxPerfMonitor.currentResetEpochForTest();
+        assertTrue(VfxPerfMonitor.registerGpuPass(seq, epoch, true));
+        // In game beginGpuPass also records the pass bit before submitting the GL timestamps.
+        var field = VfxPerfMonitor.class.getDeclaredField("FRAME_PASS_MASK");
+        field.setAccessible(true);
+        var masks = (int[]) field.get(null);
+        masks[(int) (seq & (masks.length - 1))] = 1 << VfxPerfMonitor.GPU_PASS_RAYMARCH;
+        VfxPerfMonitor.noteVolumeRaymarch(80, 40, 3, 7, 5, true, true);
+        VfxPerfMonitor.onFramePost(null);
+        VfxPerfMonitor.completeGpuQuerySample(seq, epoch, VfxPerfMonitor.GPU_PASS_RAYMARCH, 101);
+
+        VfxPerfMonitor.noteVolumeSlice(99, 21, 0, true);
+        VfxPerfMonitor.resetStats(); // An unfinished frame must not leak its measurements into the next epoch.
+        captureFrame(0);
+
+        var rows = Files.readAllLines(VfxPerfMonitor.saveCapture(dir)).stream()
+                .map(line -> List.of(line.split(",", -1))).toList();
+        assertEquals("volume_extract_cpu_ns", rows.getFirst().get(28));
+        assertEquals("101", rows.get(1).get(23));
+        assertEquals(List.of("0", "21", "12", "0", "0", "80", "40", "3", "7", "0", "5", "1"),
+                rows.get(1).subList(28, 40));
+        assertEquals(java.util.Collections.nCopies(12, "0"), rows.get(2).subList(28, 40));
+        assertEquals(0L, VfxPerfMonitor.beginVolumeSample());
     }
 
     @Test

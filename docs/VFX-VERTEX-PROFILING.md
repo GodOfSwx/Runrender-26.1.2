@@ -64,3 +64,35 @@ their results can no longer be joined. CPU data and pass masks are retained.
 `gpu_pass_mask` bits 0/1/2/3 denote mesh/distortion/raymarch/soft volume. This
 does not measure all Minecraft GPU work. Compare matched frame-time
 distributions; track frames at or above 25 ms separately from the steady run.
+
+## Optional volume capture
+
+Choose `/vdf perf capture start volume` instead of `start` to append volume
+columns to that CSV. The ordinary capture keeps its original columns and does
+not run volume timers. No shader, draw, quality setting, or GPU query changes.
+The optional 65,536-row buffer reserves an additional 6 MiB during capture.
+
+- `volume_extract_cpu_ns` covers playback volume extraction and already sits
+  inside `geom_ns`. Its `volume_slice_cpu_ns` subset measures only CPU slicing,
+  not vertex emission or the later draw.
+- `volume_vanilla_quads` and `volume_soft_quads` count queued slice quads after
+  limits. `volume_overflow_calls` counts playback calls using the limited slice
+  fallback after raymarch admission stopped, even if no quad was emitted.
+- `raymarch_prepare_cpu_ns` and `raymarch_encode_cpu_ns` cover CPU preparation
+  and command encoding of submitted raymarch work. Depth copy and half-res
+  composite CPU columns are subsets of encode time, not separate GPU times.
+  These CPU stages already contribute to `custom_pass_cpu_ns`.
+- `raymarch_full_boxes`, `raymarch_half_boxes` and `raymarch_depth_copies` count
+  submitted work. Zero boxes means neither mode submitted boxes that frame,
+  even if the hysteresis is retaining a mode for the next draw.
+- Existing `gpu_raymarch_ns` remains an asynchronous **aggregate** for the
+  optional depth copy, raymarch and optional composite. It does not isolate
+  shader or composite GPU time. Use only completed samples with the raymarch
+  pass bit set for GPU comparisons, but keep all frames in frame-time p99.
+
+For Rift, keep camera, world, shader mode, Light Pool, and warm-up fixed. Compare
+the 2.83–3.98 s third-volume window against the preceding window; separate
+vanilla slicing from AUTO raymarch, and group AUTO results by actual half/full
+mode and depth-copy presence. A warmed ordinary/volume capture pair checks
+probe overhead. A mode or vertex-count change alone does not prove where GPU
+time went.

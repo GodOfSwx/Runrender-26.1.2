@@ -11,6 +11,10 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import java.util.Arrays;
 import java.util.Map;
@@ -33,6 +37,31 @@ final class VolumeFallbackPrecisionTest {
             near.assertSameAs(extract(20_000_000));
             near.assertSameAs(extract(-29_000_000));
         } finally {
+            ShaderPackCompat.resetForTest();
+        }
+    }
+
+    @Test
+    void profilingVanillaSlicesPreservesTheExtractedVertices(@TempDir Path dir) throws Exception {
+        ShaderPackCompat.setMode(ShaderPackCompat.Mode.FORCE_VANILLA);
+        VfxPerfMonitor.setEnabled(true);
+        try {
+            var reference = extract(0);
+            assertTrue(VfxPerfMonitor.startCapture(true));
+            var measured = extract(0);
+            measured.assertSameAs(reference);
+            VfxPerfMonitor.beginFrameBucket();
+            VfxPerfMonitor.onFramePost(null);
+            var rows = Files.readAllLines(VfxPerfMonitor.saveCapture(dir));
+            String[] data = rows.get(1).split(",", -1);
+            assertEquals(40, data.length);
+            assertTrue(Long.parseLong(data[29]) > 0);
+            assertTrue(Long.parseLong(data[28]) >= Long.parseLong(data[29]));
+            assertEquals(measured.colors.length / 4, Integer.parseInt(data[30]));
+            for (int i = 31; i < 40; i++) assertEquals("0", data[i]);
+        } finally {
+            VfxPerfMonitor.discardCapture();
+            VfxPerfMonitor.setEnabled(false);
             ShaderPackCompat.resetForTest();
         }
     }

@@ -104,4 +104,34 @@ final class VfxFrameCaptureTest {
         assertEquals("31", data.get(2).get(23));
         assertEquals(List.of("1", "90", "20"), data.get(2).subList(25, 28));
     }
+    @Test
+    void optionalVolumeSampleSurvivesLastRowAndGpuCancellation() throws Exception {
+        var trace = new VfxFrameCapture(1);
+        var volume = new VfxVolumeFrameSample();
+        trace.start(true);
+        assertTrue(trace.isRecordingVolume());
+        cpu(trace, 900, 3, 70, true, VfxFrameCapture.GPU_PENDING, 4);
+        assertTrue(trace.isFull());
+        assertFalse(trace.isRecordingVolume());
+        volume.recordExtract(30);
+        volume.recordSlice(21, 0, 60, true);
+        volume.recordRaymarch(8, 6, 0, 0, 2, false, false);
+        volume.recordRaymarch(9, 5, 2, 1, 3, true, true);
+        trace.recordVolume(900, 2, volume); // Wrong epoch.
+        assertEquals(java.util.Collections.nCopies(12, "0"), csv(trace).get(1).subList(28, 40));
+        trace.recordVolume(900, 3, volume);
+        trace.cancelGpu(900, 3);
+        var rows = csv(trace);
+        assertEquals(40, rows.getFirst().size());
+        assertEquals("canceled", rows.get(1).get(19));
+        assertEquals(List.of("30", "21", "0", "60", "1", "17", "11", "2", "1", "2", "3", "1"),
+                rows.get(1).subList(28, 40));
+
+        trace.discard();
+        trace.start();
+        cpu(trace, 901, 3, 80, true, VfxFrameCapture.GPU_NONE, 0);
+        trace.recordVolume(901, 3, volume);
+        assertEquals(28, csv(trace).get(1).size());
+    }
+
 }

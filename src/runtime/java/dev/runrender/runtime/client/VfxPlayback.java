@@ -1117,7 +1117,9 @@ public final class VfxPlayback {
     }
 
     private void submitVolumes(CameraRenderState state, VolumeBuffer vb) {
+        long sample = VfxPerfMonitor.beginVolumeSample();
         submitVolumes(state, vb, VolumeRaymarchPipeline.isRaymarchAvailable(), SoftVolumePipeline.isSoftVolumeAvailable());
+        VfxPerfMonitor.endVolumeExtract(sample);
     }
 
     void submitVolumes(CameraRenderState state, VolumeBuffer vb, boolean raymarchAvailable, boolean softAvailable) {
@@ -1156,6 +1158,7 @@ public final class VfxPlayback {
             volumeSlicer = new VolumeSlicer();
             volumeQuads = VolumeSlicer.QuadOutput.cameraRelative(raymarchAvailable ? 129 : 2048);
         }
+        long sliceStart = VfxPerfMonitor.beginVolumeSample();
         if (raymarchAvailable) {
             // Keep overflow cheap even if every volume after the quota uses slices.
             volumeSlicer.sliceOverflow(vb, firstFallback, state.pos.x, state.pos.y, state.pos.z,
@@ -1163,8 +1166,14 @@ public final class VfxPlayback {
         } else {
             volumeSlicer.sliceInto(vb, state.pos.x, state.pos.y, state.pos.z, volumeQuads, limit + 1);
         }
+        long sliceElapsed = sliceStart != 0L ? System.nanoTime() - sliceStart : 0L;
         int qCount = volumeQuads.quadCount();
-        if (qCount == 0) return;
+        if (qCount == 0) {
+            if (sliceStart != 0L) VfxPerfMonitor.noteVolumeSlice(sliceElapsed, 0, 0, raymarchAvailable);
+            return;
+        }
+        int verticesBefore = sliceStart != 0L ? geometry.batchVertexCount() : 0;
+        int softBefore = sliceStart != 0L ? geometry.softVolumeQuadCount() : 0;
 
         var smokeBatch = useSoftVolume ? null : geometry.batch(null);
         int accepted = Math.min(qCount, raymarchAvailable ? Math.min(limit, 128) : limit);
@@ -1188,6 +1197,10 @@ public final class VfxPlayback {
                         volumeQuads.vx(v + 2), volumeQuads.vy(v + 2), volumeQuads.vz(v + 2), c2,
                         volumeQuads.vx(v + 3), volumeQuads.vy(v + 3), volumeQuads.vz(v + 3), c3);
             }
+        }
+        if (sliceStart != 0L) {
+            VfxPerfMonitor.noteVolumeSlice(sliceElapsed, (geometry.batchVertexCount() - verticesBefore) / 4,
+                    geometry.softVolumeQuadCount() - softBefore, raymarchAvailable);
         }
     }
 

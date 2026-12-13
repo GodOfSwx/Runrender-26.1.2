@@ -48,6 +48,7 @@ public final class VfxPerfMonitor {
     private static volatile boolean enabled;
     private static boolean vertexTiming;
     private static boolean trailLodEnabled; // Experimental quality mode; full detail at startup.
+    private static final VfxVolumeFrameSample VOLUME_SAMPLE = new VfxVolumeFrameSample();
     private static final VfxFrameCapture CAPTURE = new VfxFrameCapture(VfxFrameCapture.CAPACITY);
     private static ThreadMXBean heapMeter;
 
@@ -296,6 +297,7 @@ public final class VfxPerfMonitor {
     }
 
     private static void clearCpuFrame() {
+        if (CAPTURE.isRecordingVolume()) VOLUME_SAMPLE.clear();
         frameExtractSubmitCpuNs = 0L;
         framePassCpuNs = 0L;
         frameSubmitCpuNs = frameVertexCpuNs = framePlainVertices = frameTexturedVertices = 0L;
@@ -365,9 +367,10 @@ public final class VfxPerfMonitor {
         if (enabled) frameRibbonLodSegments += segments;
     }
 
-    static boolean startCapture() {
+    static boolean startCapture(boolean volume) {
         if (!enabled || CAPTURE.isRecording() || CAPTURE.size() != 0) return false;
-        CAPTURE.start();
+        VOLUME_SAMPLE.clear();
+        CAPTURE.start(volume);
         return true;
     }
 
@@ -399,6 +402,24 @@ public final class VfxPerfMonitor {
                 frameTerrainExtractNs, framePassCpuNs, frameActiveEffects, PLAYBACK_CPU.currentCalls(),
                 frameBudgetVertices, frameDroppedQuads, frameLimited, gpuState, validGpuBucket ? FRAME_PASS_MASK[slot] : 0);
         CAPTURE.recordTrailLod(currentGpuFrameSeq, resetEpoch, trailLodEnabled, frameTrailLodPoints, frameRibbonLodSegments);
+        CAPTURE.recordVolume(currentGpuFrameSeq, resetEpoch, VOLUME_SAMPLE);
+    }
+
+    static long beginVolumeSample() {
+        return CAPTURE.isRecordingVolume() ? System.nanoTime() : 0L;
+    }
+
+    static void endVolumeExtract(long startNs) {
+        if (startNs != 0L) VOLUME_SAMPLE.recordExtract(System.nanoTime() - startNs);
+    }
+
+    static void noteVolumeSlice(long elapsedNs, int vanillaQuads, int softQuads, boolean overflow) {
+        VOLUME_SAMPLE.recordSlice(elapsedNs, vanillaQuads, softQuads, overflow);
+    }
+
+    static void noteVolumeRaymarch(long prepareNs, long encodeNs, long copyNs, long compositeNs,
+                                   int boxes, boolean half, boolean copiedDepth) {
+        VOLUME_SAMPLE.recordRaymarch(prepareNs, encodeNs, copyNs, compositeNs, boxes, half, copiedDepth);
     }
 
     static void endPlaybackSplit(long startNs, long afterInterpolationNs) {
