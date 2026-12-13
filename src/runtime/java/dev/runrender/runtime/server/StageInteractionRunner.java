@@ -63,8 +63,12 @@ final class StageInteractionRunner {
 
     static void resolveStepInteractions(MinecraftServer server, EngineServerState st, long now, Logger logger) {
         int count = st.activeStages.size();
-        // The terminal check can cancel the last remaining partner just before the mover exits.
-        if (count == 0 || (count == 1 && !st.activeStages.getFirst().pendingCancel)) return;
+        if (count == 0) return;
+        if (count == 1) {
+            // The exiting mover may have queued an action on its last partner.
+            StageInstance last = st.activeStages.getFirst();
+            if (!last.pendingCancel && last.pendingInteractionTransition == null) return;
+        }
 
         StagePairIndex pairs = st.stagePairIndex;
         pairs.begin(count);

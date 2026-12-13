@@ -27,6 +27,8 @@ public final class TerminalInteractionGameTest {
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::target);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:terminal_cancel_cleanup"),
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::cleanup);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:terminal_transition_cleanup"),
+                () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::transitionCleanup);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_pair_retirement"),
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::retirement);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_depth_guard"),
@@ -62,6 +64,11 @@ public final class TerminalInteractionGameTest {
         String rule = """
                 {"relation":"ANY","target_tags":["pair"],"action":"%s","target_side":"%s","retrigger_ticks":3}
                 """.formatted(action, self ? "SELF_STAGE" : "OTHER_STAGE");
+        return pairWithRules(test, player, movingOwnsRule, rule, route);
+    }
+
+    private static EngineServerState pairWithRules(GameTestHelper test, FakePlayer player,
+                                                   boolean movingOwnsRule, String rule, boolean route) {
         String arrived = """
                 {"id":"arrived","motion":{"mode":"STATIONARY"},
                  "cadence":{"mode":"PERIODIC","duration_ticks":10,"interval_ticks":5}}
@@ -143,6 +150,55 @@ public final class TerminalInteractionGameTest {
             } finally {
                 VfxServerRuntime.stop(mover.vfxInstanceId);
                 VfxServerRuntime.stop(field.vfxInstanceId);
+            }
+        }
+        test.succeed();
+    }
+
+    private static void transitionCleanup(GameTestHelper test) {
+        var player = caster(test);
+        var server = test.getLevel().getServer();
+        long now = test.getLevel().getGameTime() + 1;
+        for (boolean movingOwns : new boolean[]{false, true}) {
+            String side = movingOwns ? "OTHER_STAGE" : "SELF_STAGE";
+            String transition = """
+                    {"relation":"ANY","target_tags":["pair"],"action":"TRIGGER_TRANSITION",
+                     "target_side":"%s","next_stage":"arrived","priority":100,"retrigger_ticks":3}
+                    """.formatted(side);
+            String cancel = """
+                    {"relation":"ANY","target_tags":["pair"],"action":"CANCEL",
+                     "target_side":"%s","priority":100,"retrigger_ticks":3}
+                    """.formatted(side);
+            for (boolean reverse : new boolean[]{false, true}) {
+                for (String scenario : List.of("continue", "cancel", "singleton")) {
+                    boolean canceled = scenario.equals("cancel");
+                    boolean continuing = scenario.equals("continue");
+                    var st = pairWithRules(test, player, movingOwns,
+                            canceled ? transition + "," + cancel : transition, continuing);
+                    var mover = st.activeStages.getFirst();
+                    var field = st.activeStages.getLast();
+                    if (reverse) Collections.reverse(st.activeStages);
+                    String label = scenario + " movingOwns=" + movingOwns + " reverse=" + reverse;
+                    try {
+                        StageRunner.stepAll(server, st, now);
+                        test.assertTrue(st.stageInteractions.isEmpty(), label + " cleared pair suppression");
+                        test.assertTrue(st.activeStages.contains(mover) == continuing, label + " mover lifetime");
+                        if (canceled) {
+                            test.assertTrue(field.pendingCancel && field.stageIndex == 0 && st.activeStages.isEmpty(),
+                                    label + " cancellation wins over a tied transition");
+                            continue;
+                        }
+                        test.assertTrue(st.activeStages.contains(field) && field.stage().id().equals("arrived")
+                                        && field.stageStartTick == now && field.pendingInteractionTransition == null,
+                                label + " must consume the field transition on the terminal tick");
+                        StageRunner.stepAll(server, st, now + 1);
+                        test.assertTrue(field.stageStartTick == now && field.context.spawnDepth() == 1,
+                                label + " must not replay the transition");
+                    } finally {
+                        VfxServerRuntime.stop(mover.vfxInstanceId);
+                        VfxServerRuntime.stop(field.vfxInstanceId);
+                    }
+                }
             }
         }
         test.succeed();

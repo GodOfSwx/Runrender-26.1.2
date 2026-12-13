@@ -17,14 +17,15 @@ public final class ObjMeshCache {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Map<Identifier, ObjMesh> CACHE = new ConcurrentHashMap<>();
     private static final Map<Identifier, ObjMesh> FLIPPED_CACHE = new ConcurrentHashMap<>();
-    private static final Map<Identifier, Map<String, Optional<Identifier>>> TEXTURE_CACHE = new ConcurrentHashMap<>();
+    private static volatile Map<Identifier, Map<String, Optional<Identifier>>> textureCache = new ConcurrentHashMap<>();
 
     private ObjMeshCache() {}
 
     public static void clear() {
         CACHE.clear();
         FLIPPED_CACHE.clear();
-        TEXTURE_CACHE.clear();
+        // A late alias insertion must not republish a previous resource generation.
+        textureCache = new ConcurrentHashMap<>();
         GpuMeshCache.clear();
     }
 
@@ -42,15 +43,19 @@ public final class ObjMeshCache {
         if (rm == null) {
             return guessDefaultTextureId(objId, mapKd);
         }
-        var textures = TEXTURE_CACHE.get(objId);
+        var cache = textureCache;
+        var textures = cache.get(objId);
+        Identifier normalized = null;
         if (textures == null) {
-            textures = new ConcurrentHashMap<>();
-            var existingMap = TEXTURE_CACHE.putIfAbsent(objId, textures);
-            if (existingMap != null) textures = existingMap;
+            // As with baked meshes, share hits and misses but keep raw-ID hot lookups allocation-free.
+            normalized = normalizeResourceId(objId);
+            textures = cache.computeIfAbsent(normalized, ignored -> new ConcurrentHashMap<>());
+            if (!normalized.equals(objId)) cache.putIfAbsent(objId, textures);
         }
         var cached = textures.get(mapKd);
         if (cached == null) {
-            Optional<Identifier> loaded = findTextureResource(rm, normalizeResourceId(objId), mapKd);
+            if (normalized == null) normalized = normalizeResourceId(objId);
+            Optional<Identifier> loaded = findTextureResource(rm, normalized, mapKd);
             var existingTex = textures.putIfAbsent(mapKd, loaded);
             cached = existingTex != null ? existingTex : loaded;
         }
