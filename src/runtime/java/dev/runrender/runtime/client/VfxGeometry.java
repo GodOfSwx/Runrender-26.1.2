@@ -1264,15 +1264,15 @@ public final class VfxGeometry {
             int corona1 = c1 & 0xFFFFFF;
             // Reuse the preceding segment endpoint only for an adjacent row. Transparent gaps can skip rows.
             if (cachedRow != row) {
-                int white0 = (c0 & 0xFF000000) | 0xFFFFFF;
-                halo0 = withAlpha(ARGB.srgbLerp(0.06F, c0, white0), Math.round(a0 * 0.34F));
-                shoulder0 = withAlpha(ARGB.srgbLerp(0.46F, c0, white0), Math.round(a0 * 0.84F));
-                spine0 = ARGB.srgbLerp(0.92F, c0, white0);
+                int r = GLOW_LIFT[(c0 >>> 16) & 255], g = GLOW_LIFT[(c0 >>> 8) & 255], b = GLOW_LIFT[c0 & 255];
+                halo0 = (Math.round(a0 * 0.34F) << 24) | glowRgb(r, g, b, 0);
+                shoulder0 = (Math.round(a0 * 0.84F) << 24) | glowRgb(r, g, b, 8);
+                spine0 = (c0 & 0xFF000000) | glowRgb(r, g, b, 16);
             }
-            int white1 = (c1 & 0xFF000000) | 0xFFFFFF;
-            int halo1 = withAlpha(ARGB.srgbLerp(0.06F, c1, white1), Math.round(a1 * 0.34F));
-            int shoulder1 = withAlpha(ARGB.srgbLerp(0.46F, c1, white1), Math.round(a1 * 0.84F));
-            int spine1 = ARGB.srgbLerp(0.92F, c1, white1);
+            int r = GLOW_LIFT[(c1 >>> 16) & 255], g = GLOW_LIFT[(c1 >>> 8) & 255], b = GLOW_LIFT[c1 & 255];
+            int halo1 = (Math.round(a1 * 0.34F) << 24) | glowRgb(r, g, b, 0);
+            int shoulder1 = (Math.round(a1 * 0.84F) << 24) | glowRgb(r, g, b, 8);
+            int spine1 = (c1 & 0xFF000000) | glowRgb(r, g, b, 16);
 
             stripQuad(batch, row, row + 1, -2.4, -1.0, corona0, halo0, corona1, halo1);
             stripQuad(batch, row, row + 1, -1.0, -core, halo0, shoulder0, halo1, shoulder1);
@@ -1287,6 +1287,24 @@ public final class VfxGeometry {
             quads += 6;
         }
         return quads;
+    }
+
+    // One entry per 8-bit channel: halo in the low byte, shoulder in the next, then spine.
+    // Generate with Minecraft's lerp so channel rounding stays identical.
+    private static final int[] GLOW_LIFT = glowLift();
+
+    private static int[] glowLift() {
+        int[] table = new int[256];
+        for (int i = 0; i < table.length; i++) {
+            table[i] = (ARGB.srgbLerp(0.06F, i, 255) & 255)
+                    | ((ARGB.srgbLerp(0.46F, i, 255) & 255) << 8)
+                    | ((ARGB.srgbLerp(0.92F, i, 255) & 255) << 16);
+        }
+        return table;
+    }
+
+    private static int glowRgb(int r, int g, int b, int shift) {
+        return (((r >>> shift) & 255) << 16) | (((g >>> shift) & 255) << 8) | ((b >>> shift) & 255);
     }
 
     private boolean computeStripOffsets(boolean surfaceAligned) {
