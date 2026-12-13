@@ -516,7 +516,8 @@ final class StageInitializer {
             boolean eligibleStage = stage.transitions().onRecast().isPresent()
                     || !stage.effects().recastDamageExpr().isConstant()
                     || stage.effects().recastDamage() > 0.0 || stage.effects().recastForceStrength() > 0.0
-                    || !r.recastVfxAsset().isBlank() || !stage.effects().recastVfxAsset().isBlank();
+                    || !r.recastVfxAsset().isBlank() || !stage.effects().recastVfxAsset().isBlank()
+                    || DisplacementService.hasCasterRecastImpulse(inst.spec);
             if (eligibleStage) {
                 st.recasts.arm(player.getUUID(), inst.spec.id(), inst.activeId,
                         now + r.minDelayTicks(), now + r.resolveWindowTicks(cad.defaultRecastWindowTicks()), r);

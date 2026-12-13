@@ -76,6 +76,43 @@ final class PlaybackSnapshotTest {
     }
 
     @Test
+    void capturedTickReusesItsLastSampleAsTheNextBaselineAcrossGrowthAndDrain() throws ReflectiveOperationException {
+        // Enough moving trails to grow the final sample before the starting sample.
+        var mixed = playback(MIXED.replace("\"burst\":24", "\"burst\":96")
+                .replace("\"capacity\":32", "\"capacity\":96"));
+        var frames = (RenderSnapshot[]) field(mixed, "subSnapshots");
+        int end = VfxPlayback.SUBSTEPS_PER_TICK;
+        boolean differentSizes = false;
+        for (int tick = 0; tick < 11; tick++) {
+            var last = frames[end];
+            var scratch = frames[0];
+            differentSizes |= capacity(last.trails()) > capacity(scratch.trails());
+            int points = last.trails().pointCount();
+            double time = last.elements().effectTime();
+            assertTrue(mixed.tick(null));
+            assertSame(last, frames[0], "Do not recopy the entire prior endpoint");
+            assertSame(scratch, frames[end]);
+            assertEquals(points, frames[0].trails().pointCount());
+            assertEquals(time, frames[0].elements().effectTime());
+            assertEquals(mixed.effectTime(), frames[end].elements().effectTime());
+            snapshots(mixed); // All seven samples, both core snapshots and interpolation stay distinct.
+        }
+        assertTrue(differentSizes);
+        assertTrue(extract(mixed).particleTrailQuads > 0);
+
+        mixed.seekTo(.25);
+        mixed.setPaused(true);
+        var endpoint = frames[end];
+        assertTrue(mixed.tick(null));
+        assertSame(endpoint, frames[end]);
+        mixed.stepOneTick();
+        assertSame(endpoint, frames[0]);
+        assertEquals(.25, frames[0].elements().effectTime(), 1e-9);
+        assertEquals(.30, frames[end].elements().effectTime(), 1e-9);
+        assertTrue(extract(mixed).particleTrailQuads > 0);
+    }
+
+    @Test
     void unusedChannelsStaySmallThroughTickSeekAndExtraction() throws ReflectiveOperationException {
         var simple = playback(SIMPLE);
         var minimal = new RenderSnapshot(8, 0, 0, 0, 0, 0, 4, 0, 0);
