@@ -179,12 +179,31 @@ public final class BallisticMotionMath {
             ProjectileKinematics.ProbeHit hitScratch,
             StepResult out
     ) {
+        stepGravity(x, y, z, vx, vy, vz, gravityPerTick, hitRadius, Double.POSITIVE_INFINITY,
+                ground, groundProbe, sweepProbe, hitScratch, out);
+    }
+
+    /**
+     * As above, but limits the swept path to the remaining three-dimensional travel budget.
+     * A contact reported at the endpoint wins over expiry. Velocity still advances by one tick.
+     * Terrain hover alignment can snap vertically after contact; it is not another sweep.
+     */
+    public static void stepGravity(
+            double x, double y, double z,
+            double vx, double vy, double vz,
+            double gravityPerTick, double hitRadius, double remainingRange,
+            GroundAlignmentSpec ground,
+            GroundProbe groundProbe,
+            SegmentSweepProbe sweepProbe,
+            ProjectileKinematics.ProbeHit hitScratch,
+            StepResult out
+    ) {
         double nextVy = vy - gravityPerTick;
         // Symplectic / semi-implicit Euler per tick; sub-steps interpolate along this tick's displacement.
         double endX = x + vx;
         double endY = y + nextVy;
         double endZ = z + vz;
-        stepSubdividedSegment(x, y, z, endX, endY, endZ, vx, nextVy, vz, hitRadius,
+        stepLinear(x, y, z, endX, endY, endZ, vx, nextVy, vz, hitRadius, remainingRange,
                 ground, groundProbe, sweepProbe, hitScratch, out);
     }
 
@@ -247,14 +266,37 @@ public final class BallisticMotionMath {
             ProjectileKinematics.ProbeHit hitScratch,
             StepResult out
     ) {
+        stepLinear(x, y, z, endX, endY, endZ, vx, vy, vz, hitRadius, Double.POSITIVE_INFINITY,
+                ground, groundProbe, sweepProbe, hitScratch, out);
+    }
+
+    private static void stepLinear(
+            double x, double y, double z,
+            double endX, double endY, double endZ,
+            double vx, double vy, double vz,
+            double hitRadius, double remainingRange,
+            GroundAlignmentSpec ground,
+            GroundProbe groundProbe,
+            SegmentSweepProbe sweepProbe,
+            ProjectileKinematics.ProbeHit hitScratch,
+            StepResult out
+    ) {
         out.reset(x, y, z, vx, vy, vz);
+        if (remainingRange <= 0.0) {
+            out.outcome = Outcome.EXPIRED;
+            return;
+        }
         double dx = endX - x, dy = endY - y, dz = endZ - z;
         double dist = Math.hypot(Math.hypot(dx, dy), dz);
         int subSteps = Math.max(1, (int) Math.ceil(dist / SUBSTEP_MAX_LENGTH));
+        // Keep all earlier sweep and terrain samples at their original positions. Only shorten the last one.
+        boolean bounded = Double.isFinite(remainingRange);
+        boolean reachesLimit = bounded && dist >= remainingRange;
+        double lastFraction = reachesLimit ? remainingRange / dist : 1.0;
         double totalMoved = 0.0;
         double sx0 = x, sy0 = y, sz0 = z;
         for (int k = 1; k <= subSteps; k++) {
-            double f = (double) k / subSteps;
+            double f = Math.min((double) k / subSteps, lastFraction);
             double sx1 = x + dx * f;
             double sy1 = y + dy * f;
             double sz1 = z + dz * f;
@@ -265,9 +307,14 @@ public final class BallisticMotionMath {
                 out.segmentTravelled = totalMoved;
                 return;
             }
+            if (reachesLimit && f == lastFraction) {
+                out.outcome = Outcome.EXPIRED;
+                out.segmentTravelled = remainingRange;
+                return;
+            }
             sx0 = sx1; sy0 = sy1; sz0 = sz1;
         }
-        out.outcome = Outcome.CONTINUE;
+        out.outcome = bounded && totalMoved >= remainingRange - 1.0e-9 ? Outcome.EXPIRED : Outcome.CONTINUE;
         out.x = endX; out.y = endY; out.z = endZ;
         out.segmentTravelled = totalMoved;
     }

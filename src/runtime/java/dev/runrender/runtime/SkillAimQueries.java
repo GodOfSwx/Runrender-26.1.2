@@ -256,7 +256,7 @@ public final class SkillAimQueries {
 
         while (travelled < spec.range() && path.steps < OrbPath.MAX_STEPS) {
             BallisticMotionMath.stepGravity(x, y, z, vx, vy, vz, spec.gravityPerTick(), spec.hitRadius(),
-                    ground, gp, sp, hitScratch, stepOut);
+                    spec.range() - travelled, ground, gp, sp, hitScratch, stepOut);
             path.add(stepOut.x, stepOut.y, stepOut.z);
             travelled += stepOut.segmentTravelled;
             if (stepOut.outcome != BallisticMotionMath.Outcome.CONTINUE) {

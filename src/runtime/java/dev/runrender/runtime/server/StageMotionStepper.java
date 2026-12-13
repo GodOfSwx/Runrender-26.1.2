@@ -103,7 +103,7 @@ final class StageMotionStepper {
                         grav.maxBounces() > 0, inst.spec.targetFilter());
                 BallisticMotionMath.stepGravity(inst.posX, inst.posY, inst.posZ,
                         inst.velX, inst.velY, inst.velZ, grav.gravityPerTick(), grav.hitRadius(),
-                        grav.ground(), gp, sp, inst.probeHit, st.motionStepScratch);
+                        grav.maxRange() - inst.travelled, grav.ground(), gp, sp, inst.probeHit, st.motionStepScratch);
                 var step = st.motionStepScratch;
                 inst.posX = step.x; inst.posY = step.y; inst.posZ = step.z;
                 inst.velX = step.vx; inst.velY = step.vy; inst.velZ = step.vz;
@@ -114,9 +114,6 @@ final class StageMotionStepper {
                 }
                 VfxServerRuntime.moveWorld(inst.vfxInstanceId, new Vec3(inst.posX, inst.posY, inst.posZ));
                 BallisticMotionMath.Outcome outcome = step.outcome;
-                if (outcome == BallisticMotionMath.Outcome.CONTINUE && inst.travelled >= grav.maxRange() - 1.0e-9) {
-                    outcome = BallisticMotionMath.Outcome.EXPIRED;
-                }
                 if (outcome != BallisticMotionMath.Outcome.CONTINUE) {
                     if (StageInteractionRunner.checkIncomingTerminalInteraction(st, inst, now)) {
                         if (inst.pendingCancel) {
