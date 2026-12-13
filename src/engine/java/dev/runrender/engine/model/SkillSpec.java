@@ -513,37 +513,41 @@ public record SkillSpec(
     }
 
     public AimPreviewSpec toAimPreviewSpec() {
+        return toAimPreviewSpec(entryStage(), entryStage().detector().radius());
+    }
+
+    /** The server resolves the next cast stage and its detector expression before sending the preview. */
+    public AimPreviewSpec toAimPreviewSpec(SkillStageSpec stage, double detectorRadius) {
         CastOriginSpec origin = resolvedCastOrigin();
-        SkillStageSpec stage = entryStage();
         SkillMotionSpec motion = stage.motion();
         DetectorSpec det = stage.detector();
         boolean lockCapable = usesTargetLock();
         return switch (motion) {
             case SkillMotionSpec.Straight s -> new AimPreviewSpec(
                     id, AimPreviewSpec.PreviewTrajectory.STRAIGHT,
-                    s.maxRange(), det.radius(), s.hitRadius(), 0, s.launchForwardOffset(), 0,
+                    s.maxRange(), detectorRadius, s.hitRadius(), 0, s.launchForwardOffset(), 0,
                     lockCapable, s.speedPerTick(), s.pierceEntities(), s.maxBounces(), targetFilter, 0, 0, origin);
             case SkillMotionSpec.GravityBallistic g -> new AimPreviewSpec(
                     id, AimPreviewSpec.PreviewTrajectory.GRAVITY,
-                    g.maxRange(), det.radius(), g.hitRadius(), 0, g.launchForwardOffset(),
+                    g.maxRange(), detectorRadius, g.hitRadius(), 0, g.launchForwardOffset(),
                     g.ground().snapDownRange(), lockCapable, g.speedPerTick(), g.gravityPerTick(), 0.0,
                     g.ground().hoverHeight(), g.ground().stopAtHover(), g.ground().stepUp(), g.ground().maxDrop(),
                     false, g.maxBounces(), targetFilter, 0, 0, origin);
             case SkillMotionSpec.ArcBezier a -> new AimPreviewSpec(
                     id, AimPreviewSpec.PreviewTrajectory.ARC,
-                    a.maxRange(), det.radius(), a.hitRadius(), 0, a.launchForwardOffset(),
+                    a.maxRange(), detectorRadius, a.hitRadius(), 0, a.launchForwardOffset(),
                     a.ground().snapDownRange(), lockCapable, a.speedPerTick(), 0.0, a.arcHeight(),
                     a.ground().hoverHeight(), a.ground().stopAtHover(), a.ground().stepUp(), a.ground().maxDrop(),
                     false, 0, targetFilter, 0, 0, origin);
             case SkillMotionSpec.TerrainFollow t -> new AimPreviewSpec(
                     id, AimPreviewSpec.PreviewTrajectory.TERRAIN_FOLLOW,
-                    t.maxRange(), det.radius(), t.hitRadius(), 0, t.launchForwardOffset(),
+                    t.maxRange(), detectorRadius, t.hitRadius(), 0, t.launchForwardOffset(),
                     t.ground().snapDownRange(), lockCapable, t.speedPerTick(), 0.0, 0.0,
                     t.ground().hoverHeight(), false, t.ground().stepUp(), t.ground().maxDrop(),
                     false, 0, targetFilter, 0, 0, origin);
             case SkillMotionSpec.Stationary st -> new AimPreviewSpec(
                     id, AimPreviewSpec.PreviewTrajectory.CIRCLE,
-                    st.castRange(), det.radius(), 0, 0, 0, st.ground().snapDownRange(),
+                    st.castRange(), detectorRadius, 0, 0, 0, st.ground().snapDownRange(),
                     lockCapable, 0.0, 0.0, 0.0, st.ground().hoverHeight(), false, st.ground().stepUp(), st.ground().maxDrop(),
                     false, 0, targetFilter, 0, 0, origin);
             case SkillMotionSpec.CasterAttached ca -> det.shape() == DetectorSpec.Shape.CONE_SWEEP
@@ -561,7 +565,7 @@ public record SkillSpec(
                     lockCapable, 0, false, 0, targetFilter, 0, 0, origin);
             case SkillMotionSpec.Orbit o -> new AimPreviewSpec(
                     id, AimPreviewSpec.PreviewTrajectory.CIRCLE,
-                    0.0, Math.max(det.radius(), Math.max(o.startRadius(), o.endRadius())), o.hitRadius(),
+                    0.0, Math.max(detectorRadius, Math.max(o.startRadius(), o.endRadius())), o.hitRadius(),
                     0, 0, 0, lockCapable, 0, false, 0, targetFilter, 0, 0, origin);
         };
     }

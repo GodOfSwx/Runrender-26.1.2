@@ -554,14 +554,114 @@ final class SyncedVfxPlaybackTest {
                 1e-6);
     }
 
-    @Test
-    void longReplayYieldsWithoutShowingStaleFramesAndKeepsControlsInOrder() {
-        var def = VdfJsonReader.load("""
+    private static SkillDefinition longFlight() {
+        return VdfJsonReader.load("""
                 {"vdf_version":2,"id":"test:sync","params":{"power":{"default":1,"min":0,"max":8}},
                  "phases":{"flight":{"duration":20,"elements":[{"id":"body","duration":20,
                  "path":{"kind":"LINEAR","space":"LOCAL","from":[0,0,0],"to":[0,0,40]},
                  "scale":[{"param":"power"},1,1],"plane":{"width":1,"height":1}}]}}}
                 """);
+    }
+
+    @Test
+    void futureStartWaitsForItsTickAndRefreshesTheInitialAnchor() {
+        var live = beam(longFlight());
+        live.beginSynced(beamStart(100, null), 97);
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        for (long now = 97; now < 100; now++) {
+            live.advanceSynced(now);
+            assertEquals(0, live.extract(camera, .75F).count());
+            assertFalse(live.isRenderable());
+            assertEquals(0, live.effectTime());
+        }
+        live.syncEntityPose(new Vec3(0, 0, 7), 0, 0);
+        live.advanceSynced(100);
+        assertTrue(live.isRenderable());
+        assertEquals(0, live.effectTime());
+        for (float fraction : new float[]{0, .5F, 1}) {
+            assertEquals(7, vertexBounds(live.extract(camera, fraction).batch(null, false)).avgZ(), 1e-6);
+        }
+        live.advanceSynced(101);
+        assertEquals(.05, live.effectTime(), 1e-8);
+    }
+
+    @Test
+    void startCueIsOneShotAcrossFutureStartsReplaysAndReplacementSnapshots() {
+        ClientCameraShake.reset();
+        try {
+            var initial = burstPlayback(97, null);
+            initial.playStartCueIfDue(97, Vec3.ZERO);
+            assertEquals(0, ClientCameraShake.trauma());
+            var active = burstPlayback(99, initial);
+            initial.stop();
+            active.syncEntityPose(new Vec3(80, 0, 0), 0, 0);
+            active.advanceSynced(100);
+            active.playStartCueIfDue(100, Vec3.ZERO);
+            // The source is the original packet position, half the shake range away.
+            assertEquals(.55F / 4, ClientCameraShake.trauma(), 1e-6);
+            active.acceptSyncedInput(VfxPayloads.Control.setParam(1, 100, "power", 3));
+            active.advanceSynced(101);
+            active.playStartCueIfDue(101, Vec3.ZERO);
+            var replacement = burstPlayback(102, active);
+            replacement.playStartCueIfDue(102, Vec3.ZERO);
+            assertEquals(.55F / 4, ClientCameraShake.trauma(), 1e-6);
+        } finally {
+            ClientCameraShake.reset();
+        }
+    }
+
+    @Test
+    void startCueHonorsGracePeriodAndDropsCancelledOrMissedCues() {
+        ClientCameraShake.reset();
+        try {
+            var stopped = burstPlayback(99, null);
+            stopped.stop();
+            stopped.playStartCueIfDue(100, Vec3.ZERO);
+            var absent = burstPlayback(100, null);
+            absent.playStartCueIfDue(100, null);
+            absent.playStartCueIfDue(101, Vec3.ZERO);
+            var stale = burstPlayback(99, null);
+            stale.advanceSynced(105);
+            stale.playStartCueIfDue(105, Vec3.ZERO);
+            stale.playStartCueIfDue(104, Vec3.ZERO);
+            assertEquals(0, ClientCameraShake.trauma());
+            var late = burstPlayback(104, null);
+            late.playStartCueIfDue(104, Vec3.ZERO);
+            assertEquals(.55F / 4, ClientCameraShake.trauma(), 1e-6);
+        } finally {
+            ClientCameraShake.reset();
+        }
+    }
+
+    private static VfxPlayback burstPlayback(long now, VfxPlayback previous) {
+        var asset = Identifier.parse("test:burst");
+        var pb = new VfxPlayback(1, asset, longFlight(), null, false, 12, true, new Vec3(14, 0, 0),
+                VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        pb.beginSynced(new VfxPayloads.Start(1, asset, "", false, 100, 340,
+                VfxPayloads.ANCHOR_ENTITY_EYES, 12, 14, 0, 0, 0, 0, Map.of(), List.of()), now, previous);
+        return pb;
+    }
+
+    @Test
+    void ignoredParameterDoesNotRestartAnOldSyncedEffect() {
+        var live = playback(longFlight());
+        live.beginSynced(start(List.of()), 100);
+        for (long t = 101; t <= 300; t++) live.advanceSynced(t);
+        int before = live.sessionTickCount();
+        live.acceptSyncedInput(VfxPayloads.Control.setParam(1, 299, "diameter", 4));
+        live.acceptSyncedInput(VfxPayloads.Control.setParam(1, 300, "radius", 2));
+        live.advanceSynced(301);
+        assertEquals(10.05, live.effectTime(), 1e-8);
+        assertEquals(VfxPlayback.SUBSTEPS_PER_TICK, live.sessionTickCount() - before);
+        assertTrue(live.isRenderable());
+        assertEquals(1, live.paramValue("power"));
+    }
+
+    @Test
+    void longReplayYieldsWithoutShowingStaleFramesAndKeepsControlsInOrder() {
+        var def = longFlight();
         var past = VfxPayloads.Control.setParam(1, 112, "power", 2.0);
         var future = VfxPayloads.Control.setParam(1, 152, "power", 4.0);
         var reference = playback(def);

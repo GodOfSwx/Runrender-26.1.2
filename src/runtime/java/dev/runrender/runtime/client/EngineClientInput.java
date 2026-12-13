@@ -67,28 +67,15 @@ public final class EngineClientInput {
         }
 
         while (CAST_SKILL_KEY.consumeClick()) {
-            if (!holding) {
-                holding = true;
-                activeCorrelationId = nextCorrelationId++;
-                String skillId = EngineClientState.current().activeSkillId();
-                holdingSkillId = skillId;
-                ClientPacketDistributor.sendToServer(new EnginePayloads.SkillInput(
-                        skillId, EnginePayloads.InputAction.PRESS, activeCorrelationId));
-            }
+            var press = beginPress();
+            if (press != null) ClientPacketDistributor.sendToServer(press);
         }
 
         boolean keyDown = CAST_SKILL_KEY.isDown();
         if (holding && !keyDown) {
-            holding = false;
-            String releaseSkill = holdingSkillId.isEmpty()
-                    ? EngineClientState.current().activeSkillId()
-                    : holdingSkillId;
-            holdingSkillId = "";
-            if (EngineClientState.shouldSendReleaseOnKeyUp()) {
-                ClientPacketDistributor.sendToServer(new EnginePayloads.SkillInput(
-                        releaseSkill, EnginePayloads.InputAction.RELEASE, activeCorrelationId));
-            }
-        } else if (!holding && !keyDown
+            var release = endPress(false);
+            if (release != null) ClientPacketDistributor.sendToServer(release);
+        } else if (!holding && !keyDown && EngineClientState.inputSkillId().equals(EngineClientState.current().activeSkillId())
                 && (EngineClientState.current().charging() || EngineClientState.current().channeling())) {
             String activeSkill = EngineClientState.current().activeSkillId();
             if (!activeSkill.isEmpty()) {
@@ -132,7 +119,8 @@ public final class EngineClientInput {
         EngineTelegraphRenderer.clear();
     }
 
-    static void onServerHoldEnded() {
+    static void onServerHoldEnded(String skillId) {
+        if (!holdingSkillId.isEmpty() && !holdingSkillId.equals(skillId)) return;
         holding = false;
         holdingSkillId = "";
     }
@@ -148,18 +136,28 @@ public final class EngineClientInput {
         };
     }
 
-    private static void clearLocalHold(boolean sendCancel) {
-        if (!holding) return;
+    static EnginePayloads.SkillInput beginPress() {
+        if (holding) return null;
+        holding = true;
+        activeCorrelationId = nextCorrelationId++;
+        holdingSkillId = EngineClientState.inputSkillId();
+        return new EnginePayloads.SkillInput(holdingSkillId, EnginePayloads.InputAction.PRESS, activeCorrelationId);
+    }
+
+    static EnginePayloads.SkillInput endPress(boolean cancel) {
+        if (!holding) return null;
         holding = false;
-        String cancelSkill = holdingSkillId.isEmpty()
-                ? EngineClientState.current().activeSkillId()
-                : holdingSkillId;
+        String skill = holdingSkillId.isEmpty() ? EngineClientState.current().activeSkillId() : holdingSkillId;
         holdingSkillId = "";
-        if (sendCancel && Minecraft.getInstance().getConnection() != null) {
-            ClientPacketDistributor.sendToServer(new EnginePayloads.SkillInput(
-                    cancelSkill,
-                    EnginePayloads.InputAction.CANCEL,
-                    activeCorrelationId));
+        if (!cancel && !EngineClientState.shouldSendReleaseOnKeyUp(skill)) return null;
+        return new EnginePayloads.SkillInput(skill, cancel ? EnginePayloads.InputAction.CANCEL
+                : EnginePayloads.InputAction.RELEASE, activeCorrelationId);
+    }
+
+    private static void clearLocalHold(boolean sendCancel) {
+        var cancel = endPress(true);
+        if (sendCancel && cancel != null && Minecraft.getInstance().getConnection() != null) {
+            ClientPacketDistributor.sendToServer(cancel);
         }
     }
 }

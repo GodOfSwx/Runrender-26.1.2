@@ -1,6 +1,9 @@
 package dev.runrender.runtime.server;
 
+import dev.runrender.engine.model.AimPreviewSpec;
+import dev.runrender.engine.model.SkillMotionSpec;
 import dev.runrender.engine.model.SkillSpec;
+import dev.runrender.engine.model.SkillStageSpec;
 import dev.runrender.engine.rules.ThreeBeatEnvelope;
 import dev.runrender.runtime.network.EnginePayloads;
 import net.minecraft.network.chat.Component;
@@ -13,6 +16,7 @@ import org.slf4j.Logger;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.BiFunction;
 
 /**
  * Coordinates skill selection, eligibility checks, asset ID caching, periodic resource
@@ -82,40 +86,66 @@ final class EngineHudSync {
     }
 
     static void settleResources(MinecraftServer server, EngineServerState st, long now) {
-        st.skillCharges.tick(now, st.rechargeSyncScratch);
-        if (!st.rechargeSyncScratch.isEmpty()) {
-            for (int i = 0; i < st.rechargeSyncScratch.size(); i++) {
-                ServerPlayer p = server.getPlayerList().getPlayer(st.rechargeSyncScratch.get(i));
-                if (p != null) syncHud(st, p, "");
-            }
+        settleResources(server, st, now, (s, id) -> s.getPlayerList().getPlayer(id));
+    }
+
+    static void settleResources(MinecraftServer server, EngineServerState st, long now,
+                                BiFunction<MinecraftServer, UUID, ServerPlayer> findPlayer) {
+        var recipients = st.resourceSyncScratch;
+        var fullHud = st.fullHudSyncScratch;
+        fullHud.clear();
+        // tick clears the list and emits each recharging caster once, even for multiple skills.
+        st.skillCharges.tick(now, recipients);
+        for (int i = 0; i < recipients.size(); i++) fullHud.add(recipients.get(i));
+        List<UUID> energyChanged = tickEnergyHud(st, now);
+        for (int i = 0; i < energyChanged.size(); i++) {
+            UUID id = energyChanged.get(i);
+            if (fullHud.add(id)) recipients.add(id);
         }
-        List<UUID> energyChanged = st.energy.tick(now);
-        if (!energyChanged.isEmpty() && (now % 2L == 0L)) {
-            for (UUID uid : energyChanged) {
-                ServerPlayer p = server.getPlayerList().getPlayer(uid);
-                if (p != null) syncHud(st, p, "");
-            }
-        }
-        // Keep multi-skill dock timers (cooldowns, passive ICDs, sustains, recasts) ticking smoothly
-        // even when energy is full and SkillChargeTracker hasn't completed a recharge yet.
+
         if (now % 4L == 0L && !st.sentDocks.isEmpty()) {
             for (var entry : st.sentDocks.entrySet()) {
-                if (!dockNeedsPeriodicTick(entry.getValue(), now)) continue;
-                ServerPlayer p = server.getPlayerList().getPlayer(entry.getKey());
-                if (p != null) syncHud(st, p, "");
+                UUID id = entry.getKey();
+                if (fullHud.contains(id)) continue; // A full snapshot also refreshes the selected preview.
+                if (dockNeedsPeriodicTick(entry.getValue(), now)) {
+                    fullHud.add(id);
+                } else {
+                    var sent = st.sentPreviews.get(id);
+                    if (sent == null || !sent.dynamic()) continue;
+                }
+                recipients.add(id);
             }
+        }
+        // Only publish after both trackers have settled and after iteration of sentDocks is complete.
+        for (int i = 0; i < recipients.size(); i++) {
+            UUID id = recipients.get(i);
+            ServerPlayer p = findPlayer.apply(server, id);
+            if (p != null && p.connection != null) syncPeriodic(st, p, fullHud.contains(id), now);
         }
     }
 
-    private static boolean dockNeedsPeriodicTick(EnginePayloads.DockSync dock, long now) {
+    private static void syncPeriodic(EngineServerState st, ServerPlayer player, boolean fullHud, long now) {
+        if (fullHud) {
+            syncHud(st, player, "");
+        } else {
+            // Caster HP and stacks may change even at full energy with no HUD timers.
+            syncPreview(st, player, SkillCatalog.get(getSelectedSkillId(st, player.getUUID())), now);
+        }
+    }
+
+    static List<UUID> tickEnergyHud(EngineServerState st, long now) {
+        return st.energy.tick(now, now % 2L == 0L);
+    }
+
+    static boolean dockNeedsPeriodicTick(EnginePayloads.DockSync dock, long now) {
         if (dock == null) return false;
         if (dock.statusFlags() != 0) return true;
         var slots = dock.activeSlots();
         for (int i = 0; i < slots.size(); i++) {
             var s = slots.get(i);
             if (s.cooldownRemainingTicks() > 0 || s.sustaining()
-                    || (s.recastExpiresServerTick() > 0L && now <= s.recastExpiresServerTick() + 2L)
-                    || (s.comboExpiresServerTick() > 0L && now <= s.comboExpiresServerTick() + 2L)) {
+                    // Poll through the first refresh after expiry, even if it falls between samples.
+                    || s.recastExpiresServerTick() > 0L || s.comboExpiresServerTick() > 0L) {
                 return true;
             }
         }
@@ -156,7 +186,7 @@ final class EngineHudSync {
         int chargesAvail = st.skillCharges.availableCharges(player.getUUID(), skillId, maxCharges, cdTot, now);
         int cdRem = (int) Math.min(Integer.MAX_VALUE,
                 st.skillCharges.rechargeRemainingTicks(player.getUUID(), skillId, maxCharges, cdTot, now));
-        int recastRem = st.recasts.remainingTicks(player.getUUID(), skillId, now);
+        int recastRem = recastDisplayTicks(st, player.getUUID(), spec, now);
 
         var held = st.charges.held(player.getUUID());
         boolean charging = held != null && held.skillId().equals(skillId);
@@ -186,11 +216,56 @@ final class EngineHudSync {
             PacketDistributor.sendToPlayer(player, hud);
         }
         syncDock(st, player, order, Math.max(0, idx - 1), activeCombo, activeSustain, now);
-        if (!st.sentPreviews.containsKey(playerId) || st.sentPreviews.get(playerId) != spec) {
-            st.sentPreviews.put(playerId, spec);
-            PacketDistributor.sendToPlayer(player, new EnginePayloads.SkillPreviewSync(
-                    spec == null ? null : spec.toAimPreviewSpec()));
+        syncPreview(st, player, spec, now);
+    }
+
+    private static void syncPreview(EngineServerState st, ServerPlayer player, SkillSpec spec, long now) {
+        var update = previewUpdate(st, player.getUUID(), player, spec, now);
+        if (update != null) PacketDistributor.sendToPlayer(player, update);
+    }
+
+    record SentPreview(SkillSpec skill, SkillStageSpec stage, double radius, AimPreviewSpec preview) {
+        boolean dynamic() {
+            return usesDynamicRadius(stage);
         }
+    }
+
+    private static boolean usesDynamicRadius(SkillStageSpec stage) {
+        if (stage == null || stage.detector().radiusExpr().isConstant()) return false;
+        // Beam, cone, wall and tether previews use motion-specific dimensions, not detector.radius.
+        return !(stage.motion() instanceof SkillMotionSpec.CasterAttached
+                || stage.motion() instanceof SkillMotionSpec.WallFrame
+                || stage.motion() instanceof SkillMotionSpec.LinkedTether);
+    }
+
+    static EnginePayloads.SkillPreviewSync previewUpdate(
+            EngineServerState st, UUID playerId, ServerPlayer player, SkillSpec spec, long now
+    ) {
+        var previous = st.sentPreviews.get(playerId);
+        int step = 0;
+        SkillStageSpec stage = spec == null ? null : spec.entryStage();
+        if (spec != null && spec.comboChain().enabled()) {
+            var combo = st.combos.active(playerId, now);
+            if (combo != null && spec.id().equals(combo.skillId())) step = combo.nextStepFor(spec.comboChain());
+            stage = spec.findStage(spec.comboChain().step(step).stageId());
+        }
+        double radius = stage == null ? 0.0 : stage.detector().radius();
+        if (usesDynamicRadius(stage)) {
+            // Snapshot current caster state, not future windup, costs, or post-launch interactions.
+            var held = st.charges.held(playerId);
+            int ticks = held != null && spec.id().equals(held.skillId())
+                    ? (int) Math.max(0L, now - held.pressTick()) : 0;
+            double ratio = spec.charge().ratioForHeldTicks(ticks); // Also 1.0 for instant casts.
+            radius = EngineExprSupport.evalDetectorRadius(st, spec, stage, player, step,
+                    ratio, 1.0, 1.0, 1.0, now);
+        }
+        if (previous != null && previous.skill() == spec && previous.stage() == stage
+                && previous.radius() == radius) return null;
+        var preview = spec == null ? null : spec.toAimPreviewSpec(stage, radius);
+        st.sentPreviews.put(playerId, new SentPreview(spec, stage, radius, preview));
+        // A changed source (e.g. an orbit below its minimum outline) need not change the wire image.
+        if (previous != null && java.util.Objects.equals(previous.preview(), preview)) return null;
+        return new EnginePayloads.SkillPreviewSync(preview);
     }
 
     private static void syncDock(
@@ -213,24 +288,7 @@ final class EngineHudSync {
             String sid = order.get(winOffset + i);
             SkillSpec s = SkillCatalog.get(sid);
             if (s == null) continue;
-            boolean isComboSkill = s.comboChain().enabled() && activeCombo != null && sid.equals(activeCombo.skillId());
-            int cStep = isComboSkill ? activeCombo.nextStepFor(s.comboChain()) : 0;
-            int cTotal = s.comboChain().stepCount();
-            long cExpires = isComboSkill ? activeCombo.windowExpiresTick() : 0L;
-            int cdTot = EngineExprSupport.evalCooldownTicks(st, s, player, cStep, now);
-            int avail = st.skillCharges.availableCharges(playerId, sid, s.maxCharges(), cdTot, now);
-            int cdRem = (int) Math.min(Integer.MAX_VALUE,
-                    st.skillCharges.rechargeRemainingTicks(playerId, sid, s.maxCharges(), cdTot, now));
-            int recastRem = st.recasts.remainingTicks(playerId, sid, now);
-            long recastExpires = recastRem > 0 ? now + recastRem : 0L;
-            double eCost = s.comboChain().enabled()
-                    ? EngineExprSupport.evalComboStepEnergyCost(st, s, s.comboChain().step(cStep), cStep, player, now)
-                    : EngineExprSupport.evalEnergyCost(st, s, player, 0, now);
-            boolean sustaining = activeSustain != null && sid.equals(activeSustain.skillId());
-            byte mode = resolveCastMode(s);
-            slots.add(new EnginePayloads.ActiveSlotHud(
-                    sid, s.displayName(), mode, eCost, cdRem, cdTot,
-                    avail, s.maxCharges(), recastExpires, cStep, cTotal, cExpires, sustaining));
+            slots.add(activeSlot(st, playerId, player, s, activeCombo, activeSustain, now));
         }
 
         GrantedPassivesSavedData.ensureLoaded(player.level().getServer(), st);
@@ -271,6 +329,47 @@ final class EngineHudSync {
         }
     }
 
+    // Recasts are legal through the expiry tick. The HUD counts the current tick and uses an exclusive end.
+    static int recastDisplayTicks(EngineServerState st, UUID playerId, SkillSpec spec, long now) {
+        if (spec == null || !spec.recast().enabled() || !st.recasts.isArmed(playerId, spec.id(), now)) return 0;
+        return 1 + st.recasts.remainingTicks(playerId, spec.id(), now);
+    }
+
+    static EnginePayloads.ActiveSlotHud activeSlot(
+            EngineServerState st, UUID playerId, ServerPlayer player, SkillSpec s,
+            dev.runrender.engine.rules.ComboChainTracker.ActiveCombo activeCombo,
+            dev.runrender.engine.rules.SustainTracker.ActiveSustain activeSustain, long now
+    ) {
+        String sid = s.id();
+        boolean isComboSkill = s.comboChain().enabled() && activeCombo != null && sid.equals(activeCombo.skillId());
+        int cStep = isComboSkill ? activeCombo.nextStepFor(s.comboChain()) : 0;
+        int cTotal = s.comboChain().stepCount();
+        long cExpires = isComboSkill ? activeCombo.windowExpiresTick() : 0L;
+        int cdTot = EngineExprSupport.evalCooldownTicks(st, s, player, cStep, now);
+        int avail = st.skillCharges.availableCharges(playerId, sid, s.maxCharges(), cdTot, now);
+        int cdRem = (int) Math.min(Integer.MAX_VALUE,
+                st.skillCharges.rechargeRemainingTicks(playerId, sid, s.maxCharges(), cdTot, now));
+        int recastRem = recastDisplayTicks(st, playerId, s, now);
+        long recastExpires = 0L;
+        double eCost;
+        if (recastRem > 0) {
+            recastExpires = Math.min(now, Long.MAX_VALUE - recastRem) + recastRem;
+            // As in handlePress, the active stage owns the recast rule, even after a catalog reload.
+            // TOO_EARLY previews the upcoming recast cost without consuming or bypassing the delay.
+            var recast = st.recasts.peek(playerId, sid, now);
+            eCost = EngineExprSupport.evalRecastEnergyCost(st, s, recast.spec(), player, now);
+        } else if (s.comboChain().enabled()) {
+            eCost = EngineExprSupport.evalComboStepEnergyCost(st, s, s.comboChain().step(cStep), cStep, player, now);
+        } else {
+            eCost = EngineExprSupport.evalEnergyCost(st, s, player, 0, now);
+        }
+        boolean sustaining = activeSustain != null && sid.equals(activeSustain.skillId());
+        byte mode = resolveCastMode(s);
+        return new EnginePayloads.ActiveSlotHud(
+                sid, s.displayName(), mode, eCost, cdRem, cdTot,
+                avail, s.maxCharges(), recastExpires, cStep, cTotal, cExpires, sustaining);
+    }
+
     private static byte resolveCastMode(SkillSpec spec) {
         if (spec.sustain().isToggle()) return EnginePayloads.MODE_TOGGLE;
         if (spec.sustain().isChannel()) return EnginePayloads.MODE_CHANNEL;
@@ -305,6 +404,10 @@ final class EngineHudSync {
                     break;
                 }
             }
+        }
+        var recast = spec.recast();
+        if (recast.enabled() && (!recast.energyCostExpr().isConstant() || recast.energyCost() != cost)) {
+            dynamicCost = true;
         }
         return new EnginePayloads.SkillOption(spec.id(), spec.displayName(), cost, spec.cooldownTicks(),
                 spec.maxCharges(), spec.charge().requiresHold() || spec.sustain().isChannel(),

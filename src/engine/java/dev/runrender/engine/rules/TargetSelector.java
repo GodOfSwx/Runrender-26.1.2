@@ -129,6 +129,28 @@ public final class TargetSelector {
             int maxTargets,
             int[] outIndices
     ) {
+        return collectOrdered(originX, originY, originZ, maxRadius, condition, candidates,
+                los, maxTargets, outIndices, false);
+    }
+
+    /**
+     * Non-chain cylinder pulse: require vertical box overlap and a horizontal center inside
+     * the radius before spending a target slot. Ranking still uses 3D distance to the box.
+     */
+    public static int collectCylinderOrdered(
+            double originX, double originY, double originZ, double radius,
+            TargetConditionSpec condition, List<Candidate> candidates, LosProbe los,
+            int maxTargets, int[] outIndices
+    ) {
+        return collectOrdered(originX, originY, originZ, radius, condition, candidates,
+                los, maxTargets, outIndices, true);
+    }
+
+    private static int collectOrdered(
+            double originX, double originY, double originZ, double maxRadius,
+            TargetConditionSpec condition, List<Candidate> candidates, LosProbe los,
+            int maxTargets, int[] outIndices, boolean cylinder
+    ) {
         TargetConditionSpec cond = condition == null ? TargetConditionSpec.DEFAULT : condition;
         int capacity = maxTargets > 0 ? Math.min(maxTargets, outIndices.length) : outIndices.length;
         if (capacity == 0) return 0;
@@ -138,8 +160,12 @@ public final class TargetSelector {
         for (int i = 0; i < n; i++) {
             Candidate c = candidates.get(i);
             if (!matchesCondition(c, cond)) continue;
-            double distSq = c.distanceSqToPoint(originX, originY, originZ);
-            if (distSq > maxDistSq) continue;
+            if (cylinder) {
+                if (c.minY() >= originY + maxRadius || c.maxY() <= originY - maxRadius
+                        || Math.hypot(c.centerX() - originX, c.centerZ() - originZ) > maxRadius + 1.0e-9) continue;
+            } else if (c.distanceSqToPoint(originX, originY, originZ) > maxDistSq) {
+                continue;
+            }
             // The root of a full heap is the worst retained candidate. Don't raycast for
             // candidates that cannot change the result, even if visible.
             if (count == capacity && !betterIndex(i, outIndices[0], candidates, cond, originX, originY, originZ)) {

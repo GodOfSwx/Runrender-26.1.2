@@ -218,7 +218,7 @@ public final class VfxPerfMonitor {
         lastSimplified = 0;
         lastLimited = false;
 
-        Arrays.fill(FRAME_SEQ, 0L);
+        invalidateGpuFrameBuckets();
         Arrays.fill(FRAME_EPOCH, 0L);
         Arrays.fill(FRAME_SUBMITTED, 0);
         Arrays.fill(FRAME_COMPLETED, 0);
@@ -540,6 +540,19 @@ public final class VfxPerfMonitor {
         queriesAllocated = false;
         queryHead = 0;
         queryTail = 0;
+        invalidateGpuFrameBuckets();
+    }
+
+    private static void invalidateGpuFrameBuckets() {
+        // Reset or query deletion makes these joins impossible, even for a stopped, unsaved capture.
+        // Overwritten buckets were already dropped, so only the live slots can still be pending.
+        if (CAPTURE.size() != 0) {
+            for (int slot = 0; slot < FRAME_SLOT_COUNT; slot++) {
+                if (FRAME_SEQ[slot] != 0L && FRAME_SUBMITTED[slot] > 0) {
+                    CAPTURE.cancelGpu(FRAME_SEQ[slot], FRAME_EPOCH[slot]);
+                }
+            }
+        }
         Arrays.fill(FRAME_SEQ, 0L);
     }
 

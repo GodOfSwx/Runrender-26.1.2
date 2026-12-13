@@ -848,4 +848,46 @@ final class VdfJsonReaderTest {
             assertThrows(VdfException.class, () -> VdfJsonReader.load(bad), "Expected rejection for: " + bad);
         }
     }
+
+    @Test
+    void flatBillboardAliasesHonorAuthoredDimensionsAndSpin() {
+        for (String kind : new String[]{"BILLBOARD", "PARTICLE", "BEAM"}) {
+            String json = """
+                    {"vdf_version":2,"id":"test:flat","phases":{"p":{"elements":[
+                      {"id":"s","kind":"%s","width":2,"height":3,"spin":{"mul":[2,{"time":"ELEMENT"}]}}
+                    ]}}}
+                    """.formatted(kind);
+            var session = SkillSession.create(VdfJsonReader.load(json));
+            session.start();
+            session.tick(0.10);
+            var frame = session.currentSnapshot().elements();
+            assertEquals(2, frame.geomWidth(0), kind);
+            assertEquals(3, frame.geomHeight(0), kind);
+            assertEquals("BEAM".equals(kind), frame.axialBeam(0));
+            assertEquals(0.20, frame.spinAngle(0), 1e-9);
+            assertThrows(VdfException.class, () -> VdfJsonReader.load(json.replace("\"width\":2", "\"width\":-1")));
+        }
+    }
+
+    @Test
+    void nestedBeamAndImplicitBillboardDefaultsAreUnchanged() {
+        var session = SkillSession.create(VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:nested","phases":{"p":{"elements":[
+                  {"id":"beam","beam":{"width":1,"length":4,"spin":2}},
+                  {"id":"dot","billboard":{"width":2,"height":3,"beam":true}},
+                  {"id":"default"}
+                ]}}}
+                """));
+        session.start();
+        var frame = session.currentSnapshot().elements();
+        assertTrue(frame.axialBeam(0));
+        assertEquals(4, frame.geomHeight(0));
+        assertEquals(2, frame.spinAngle(0));
+        assertTrue(frame.axialBeam(1));
+        assertEquals(3, frame.geomHeight(1));
+        assertFalse(frame.axialBeam(2));
+        assertEquals(0.4f, frame.geomWidth(2));
+        assertEquals(0.4f, frame.geomHeight(2));
+        assertEquals(0, frame.spinAngle(2));
+    }
 }

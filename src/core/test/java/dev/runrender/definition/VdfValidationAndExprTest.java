@@ -158,4 +158,41 @@ final class VdfValidationAndExprTest {
                 new SkillDefinition.TransitionSpec(SkillDefinition.TransitionTrigger.COMPLETE, 0.0, null, null, null));
         assertEquals("MODEL_TRANSITION", exModel.code());
     }
+
+    @Test
+    void phaseDurationAllowsAutomaticAndShortTimingsButNotNegativeValues() {
+        String template = """
+                {"vdf_version":2,"id":"test:duration","phases":{"p":{%s
+                  "elements":[{"id":"a","delay":0.25,"duration":0.5,"plane":{}}]
+                }}}
+                """;
+        for (String field : new String[]{"", "\"duration\":0,"}) {
+            assertEquals(0.75, VdfJsonReader.load(template.formatted(field)).phase("p").effectiveDuration());
+        }
+        assertEquals(0.02, VdfJsonReader.load(template.formatted("\"duration\":0.02,")).phase("p").effectiveDuration());
+        for (String value : new String[]{"-0.001", "\"1\"", "1e999"}) {
+            var ex = assertThrows(VdfException.class,
+                    () -> VdfJsonReader.load(template.formatted("\"duration\":" + value + ",")));
+            assertEquals("phases.p.duration", ex.path());
+        }
+    }
+
+    @Test
+    void eachScalarHasOneOperatorExceptForAnOptionalCurveClock() {
+        String template = """
+                {"vdf_version":2,"id":"test:operators","params":{"amp":1},"phases":{"p":{"elements":[
+                  {"id":"a","plane":{},"scale":[%s,1,1]}
+                ]}}}
+                """;
+        for (String expr : new String[]{
+                "{\"curve\":[[0,0],[1,1]],\"clock\":{\"mul\":[{\"time\":\"life\"},{\"param\":\"amp\"}]}}",
+                "{\"curve\":1,\"clock\":\"Element_Age\"}", "{\"curve\":1}", "{\"neg\":{\"abs\":3}}"}) {
+            assertDoesNotThrow(() -> VdfJsonReader.load(template.formatted(expr)), expr);
+        }
+        for (String expr : new String[]{"{}", "{\"clock\":1}", "{\"foo\":1}", "{\"param\":\"  \"}",
+                "{\"sin\":1,\"neg\":0}", "{\"abs\":1,\"clock\":0}", "{\"cos\":{\"abs\":1,\"sin\":2}}",
+                "{\"curve\":1,\"clock\":\"not_a_clock\"}", "{\"curve\":1,\"clock\":1,\"extra\":2}"}) {
+            assertThrows(VdfException.class, () -> VdfJsonReader.load(template.formatted(expr)), expr);
+        }
+    }
 }

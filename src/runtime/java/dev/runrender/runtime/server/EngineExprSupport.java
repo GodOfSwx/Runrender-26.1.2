@@ -83,18 +83,25 @@ final class EngineExprSupport {
             EngineServerState st, SkillSpec spec, SkillStageSpec stage,
             Entity caster, int comboStep, StageContext ctx, long now
     ) {
+        double charge = ctx != null ? ctx.chargeRatio() : 0.0;
+        double dMult = ctx != null ? ctx.damageMultiplier() : 1.0;
+        double sMult = ctx != null ? ctx.speedMultiplier() : 1.0;
+        double rMult = ctx != null ? ctx.radiusMultiplier() : 1.0;
+        return evalDetectorRadius(st, spec, stage, caster, comboStep, charge, dMult, sMult, rMult, now);
+    }
+
+    static double evalDetectorRadius(
+            EngineServerState st, SkillSpec spec, SkillStageSpec stage, Entity caster, int comboStep,
+            double charge, double dMult, double sMult, double rMult, long now
+    ) {
         if (stage == null) return 0.0;
         ExprValue radExpr = stage.detector().radiusExpr();
         if (radExpr.isConstant()) {
             return stage.detector().radius();
         }
-        double charge = ctx != null ? ctx.chargeRatio() : 0.0;
-        double dMult = ctx != null ? ctx.damageMultiplier() : 1.0;
-        double sMult = ctx != null ? ctx.speedMultiplier() : 1.0;
-        double rMult = ctx != null ? ctx.radiusMultiplier() : 1.0;
         populateContext(st, charge, dMult, sMult, rMult, comboStep, caster, null, 0.0, now);
         double v = evalWithStacks(st, spec != null ? spec.id() : "<unknown>",
-                "stage[" + stage.id() + "].detector.radius", radExpr, caster, null, now);
+                ".detector.radius", radExpr, caster, null, now, stage);
         return Math.clamp(v, 0.1, 48.0);
     }
 
@@ -309,6 +316,13 @@ final class EngineExprSupport {
             LivingEntity target,
             long now
     ) {
+        return evalWithStacks(st, skillId, jsonPath, expr, caster, target, now, null);
+    }
+
+    private static double evalWithStacks(
+            EngineServerState st, String skillId, String jsonPath, ExprValue expr,
+            Entity caster, LivingEntity target, long now, SkillStageSpec stage
+    ) {
         ExprEngine.Compiled compiled = expr.compiled();
         if (compiled == null) {
             return expr.constantValue();
@@ -327,6 +341,8 @@ final class EngineExprSupport {
         double value = compiled.eval(ctx);
         int fault = ctx.lastFaultMask();
         if (fault != ExprContext.FAULT_NONE) {
+            // Periodic previews must not allocate diagnostic paths on successful evaluations.
+            if (stage != null) jsonPath = "stage[" + stage.id() + "]" + jsonPath;
             String warnKey = skillId + "@" + jsonPath;
             if (st.exprWarnedKeys.add(warnKey)) {
                 LOGGER.warn("RunRender expression safety clamp in {} ({}): {} -> 0.0",

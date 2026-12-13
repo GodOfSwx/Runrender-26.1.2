@@ -2,6 +2,12 @@ package dev.runrender.runtime.client;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -78,8 +84,102 @@ final class VfxPerfMonitorTest {
 
     @AfterEach
     void tearDown() {
+        VfxPerfMonitor.discardCapture();
         VfxPerfMonitor.setEnabled(false);
         VfxPerfMonitor.resetStats();
+    }
+
+    private static long captureFrame(int passes) {
+        VfxPerfMonitor.onFramePre(null);
+        long frame = VfxPerfMonitor.currentFrameSeqForTest();
+        long epoch = VfxPerfMonitor.currentResetEpochForTest();
+        for (int i = 0; i < passes; i++) assertTrue(VfxPerfMonitor.registerGpuPass(frame, epoch, true));
+        VfxPerfMonitor.onFramePost(null);
+        return frame;
+    }
+
+    @Test
+    void resetDuringCaptureCancelsOnlyOutstandingRowsEvenAfterBucketReuse(@TempDir Path dir) throws IOException {
+        VfxPerfMonitor.setEnabled(true);
+        assertTrue(VfxPerfMonitor.startCapture());
+        long firstEpoch = VfxPerfMonitor.currentResetEpochForTest();
+        captureFrame(0);
+        long done = captureFrame(1);
+        VfxPerfMonitor.completeGpuQuerySample(done, firstEpoch, VfxPerfMonitor.GPU_PASS_MESH, 7);
+        VfxPerfMonitor.onFramePre(null);
+        long dropped = VfxPerfMonitor.currentFrameSeqForTest();
+        assertTrue(VfxPerfMonitor.registerGpuPass(dropped, firstEpoch, true));
+        assertFalse(VfxPerfMonitor.registerGpuPass(dropped, firstEpoch, false));
+        VfxPerfMonitor.onFramePost(null);
+        long partial = captureFrame(2);
+        VfxPerfMonitor.completeGpuQuerySample(partial, firstEpoch, VfxPerfMonitor.GPU_PASS_MESH, 11);
+        long pending = captureFrame(1);
+        VfxPerfMonitor.resetStats();
+        assertTrue(VfxPerfMonitor.isCaptureRecording());
+        captureFrame(1);
+        VfxPerfMonitor.resetStats();
+        VfxPerfMonitor.resetStats();
+
+        // Reuse the pending frame's aggregation slot, leaving a sequence gap in the CSV.
+        for (int i = 0; i < 62; i++) VfxPerfMonitor.beginFrameBucket();
+        long currentEpoch = VfxPerfMonitor.currentResetEpochForTest();
+        long current = captureFrame(1);
+        assertEquals(pending + 64, current);
+        VfxPerfMonitor.completeGpuQuerySample(pending, firstEpoch, VfxPerfMonitor.GPU_PASS_MESH, 99);
+        VfxPerfMonitor.completeGpuQuerySample(current, firstEpoch, VfxPerfMonitor.GPU_PASS_MESH, 99);
+        assertEquals(0, VfxPerfMonitor.gpuSampleCountForTest());
+        VfxPerfMonitor.completeGpuQuerySample(current, currentEpoch, VfxPerfMonitor.GPU_PASS_MESH, 13);
+        assertEquals(1, VfxPerfMonitor.gpuSampleCountForTest());
+        captureFrame(1); // Save without waiting for the current epoch's last query.
+
+        var rows = Files.readAllLines(VfxPerfMonitor.saveCapture(dir)).stream()
+                .map(line -> List.of(line.split(",", -1))).toList();
+        var header = rows.getFirst();
+        assertEquals(List.of("gpu_status", "gpu_pass_mask", "gpu_mesh_ns", "gpu_distortion_ns",
+                "gpu_raymarch_ns", "gpu_soft_ns"), header.subList(19, 25));
+        for (var row : rows) assertEquals(header.size(), row.size());
+        assertEquals(List.of("gpu_status", "none", "complete", "dropped", "canceled", "canceled",
+                "canceled", "complete", "pending"), rows.stream().map(row -> row.get(19)).toList());
+        assertEquals(List.of(Long.toString(partial), Long.toString(firstEpoch)), rows.get(4).subList(0, 2));
+        for (int i = 4; i <= 6; i++) assertEquals(List.of("", "", "", ""), rows.get(i).subList(21, 25));
+    }
+
+    @Test
+    void disablingPerfStopsButKeepsTheCaptureWithCanceledQueries(@TempDir Path dir) throws IOException {
+        VfxPerfMonitor.setEnabled(true);
+        assertTrue(VfxPerfMonitor.startCapture());
+        captureFrame(1);
+        VfxPerfMonitor.setEnabled(false);
+        assertFalse(VfxPerfMonitor.isCaptureRecording());
+        assertEquals(1, VfxPerfMonitor.captureSize());
+        var row = Files.readAllLines(VfxPerfMonitor.saveCapture(dir)).get(1).split(",", -1);
+        assertEquals("canceled", row[19]);
+    }
+
+    @Test
+    void releasingGpuResourcesCancelsOutstandingRowsWithoutResettingEpoch(@TempDir Path dir) throws Exception {
+        VfxPerfMonitor.setEnabled(true);
+        assertTrue(VfxPerfMonitor.startCapture());
+        long epoch = VfxPerfMonitor.currentResetEpochForTest();
+        long frame = captureFrame(1);
+        // Simulate the allocated ring on logout. No GL handles exist in this headless test.
+        var allocated = VfxPerfMonitor.class.getDeclaredField("queriesAllocated");
+        allocated.setAccessible(true);
+        assertFalse(allocated.getBoolean(null));
+        try {
+            allocated.setBoolean(null, true);
+            VfxPerfMonitor.releaseGpuResources();
+            assertFalse(allocated.getBoolean(null));
+        } finally {
+            allocated.setBoolean(null, false);
+        }
+        VfxPerfMonitor.completeGpuQuerySample(frame, epoch, VfxPerfMonitor.GPU_PASS_MESH, 99);
+        assertEquals(0, VfxPerfMonitor.gpuSampleCountForTest());
+        assertEquals(epoch, VfxPerfMonitor.currentResetEpochForTest());
+        captureFrame(1);
+        var rows = Files.readAllLines(VfxPerfMonitor.saveCapture(dir));
+        assertEquals("canceled", rows.get(1).split(",", -1)[19]);
+        assertEquals("pending", rows.get(2).split(",", -1)[19]);
     }
 
     @Test

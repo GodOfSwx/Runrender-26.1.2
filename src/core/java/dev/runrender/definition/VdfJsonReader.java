@@ -217,6 +217,7 @@ public final class VdfJsonReader {
                                         Map<String, VisualSpec.MaterialSpec> sharedMats, String path) {
         onlyKeys(obj, PHASE_KEYS, path);
         double duration = optNum(obj, "duration", 0.0, path + ".duration");
+        require(duration >= 0.0, path + ".duration", "Phase duration must be non-negative (0 = automatic)");
         JsonArray els = arr(obj, "elements", path + ".elements");
         require(!els.isEmpty(), path + ".elements", "Phase requires at least one element");
         List<ElementSpec> elements = new ArrayList<>(els.size());
@@ -717,15 +718,15 @@ public final class VdfJsonReader {
             }
             case "BEAM", "BILLBOARD", "PARTICLE" -> {
                 JsonObject bo = o.has("beam") ? obj(o, "beam", path + ".beam")
-                        : (o.has("billboard") ? obj(o, "billboard", path + ".billboard") : null);
-                String bp = o.has("beam") ? path + ".beam" : path + ".billboard";
-                if (bo != null) onlyKeys(bo, BEAM_BILLBOARD_KEYS, bp);
-                boolean axialBeam = "BEAM".equals(inferred) || o.has("beam") || (bo != null && optBool(bo, "beam", false, bp + ".beam"));
+                        : (o.has("billboard") ? obj(o, "billboard", path + ".billboard") : o);
+                String bp = bo == o ? path : path + (o.has("beam") ? ".beam" : ".billboard");
+                if (bo != o) onlyKeys(bo, BEAM_BILLBOARD_KEYS, bp);
+                boolean axialBeam = "BEAM".equals(inferred) || o.has("beam") || optBool(bo, "beam", false, bp + ".beam");
                 double defW = hasEmitter ? 0.16 : 0.4;
                 double defH = axialBeam ? 2.2 : defW;
-                double w = bo == null ? defW : optNum(bo, "width", defW, bp + ".width");
-                double h = bo == null ? defH : optNum(bo, "length", optNum(bo, "height", defH, bp + ".height"), bp + ".length");
-                ScalarExpr spin = (bo != null && bo.has("spin"))
+                double w = optNum(bo, "width", defW, bp + ".width");
+                double h = optNum(bo, "length", optNum(bo, "height", defH, bp + ".height"), bp + ".length");
+                ScalarExpr spin = bo.has("spin")
                         ? VdfExprParser.parseScalar(bo.get("spin"), bp + ".spin")
                         : ScalarExpr.constant(0.0);
                 yield new VisualSpec.Billboard(w, h, spin, axialBeam);
@@ -734,14 +735,18 @@ public final class VdfJsonReader {
         };
     }
 
-    /** Reject oversized work before conversion; do not silently narrow a JSON number to int. */
     private static int emitterInt(JsonObject o, String key, int fallback, int min, int max, String parentPath) {
+        return (int) emitterInteger(o, key, fallback, min, max, parentPath);
+    }
+
+    /** Read exact JSON integers before narrowing; seeds need all 64 bits, not a rounded double. */
+    private static long emitterInteger(JsonObject o, String key, long fallback, long min, long max, String parentPath) {
         JsonElement value = o.get(key);
         if (value == null || value.isJsonNull()) return fallback;
         String path = parentPath + "." + key;
         require(value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber(), path, "Expected integer");
         try {
-            int result = value.getAsBigDecimal().intValueExact();
+            long result = value.getAsBigDecimal().longValueExact();
             if (result >= min && result <= max) return result;
         } catch (ArithmeticException | NumberFormatException ignored) {
             // Report the same field and supported range for fractions and out-of-range integers.
@@ -791,7 +796,7 @@ public final class VdfJsonReader {
             turbulence = optNum(mo, "turbulence", 0.0, mp + ".turbulence");
             terrainTint = optNum(mo, "terrainTint", 0.0, mp + ".terrainTint");
             sizeJitter = optNum(mo, "sizeJitter", 0.0, mp + ".sizeJitter");
-            seed = optInt(mo, "seed", 1, mp + ".seed");
+            seed = emitterInteger(mo, "seed", 1L, Long.MIN_VALUE, Long.MAX_VALUE, mp);
             JsonObject vo = optObj(mo, "vortex", mp + ".vortex");
             if (vo != null) {
                 String vp = mp + ".vortex";

@@ -465,39 +465,35 @@ public final class ObjMesh {
         }
         if (i >= b) throw new IllegalArgumentException("Invalid float token");
 
-        long mantissa = 0L;
+        int mantissa = 0;
         int fracDigits = 0;
         boolean seenDot = false;
         boolean seenDigit = false;
-        int significantDigits = 0;
         for (; i < b; i++) {
             char ch = s.charAt(i);
             if (ch >= '0' && ch <= '9') {
                 seenDigit = true;
-                if (significantDigits < 15) {
-                    if (mantissa != 0L || ch != '0') significantDigits++;
-                    mantissa = mantissa * 10L + (ch - '0');
-                    if (seenDot) fracDigits++;
-                } else if (!seenDot) {
+                // Before each digit the coefficient is at most 2^24, so the next multiply fits int.
+                mantissa = mantissa * 10 + (ch - '0');
+                if (seenDot) fracDigits++;
+                if (mantissa > (1 << Float.PRECISION) || fracDigits >= POW10.length) {
+                    // The original token includes its sign. Never truncate digits or negate it again.
                     return Float.parseFloat(s.substring(a, b));
                 }
             } else if (ch == '.' && !seenDot) {
                 seenDot = true;
-            } else if ((ch == 'e' || ch == 'E') && seenDigit) {
-                return Float.parseFloat(s.substring(a, b));
             } else {
                 return Float.parseFloat(s.substring(a, b));
             }
         }
         if (!seenDigit) throw new IllegalArgumentException("Invalid float token");
-        double val = fracDigits > 0 && fracDigits < POW10.length
-                ? mantissa / POW10[fracDigits]
-                : (fracDigits == 0 ? (double) mantissa : Float.parseFloat(s.substring(a, b)));
-        return (float) (neg ? -val : val);
+        // Both operands are exact floats (5^10 < 2^24); division rounds only once.
+        float val = mantissa / POW10[fracDigits];
+        return neg ? -val : val;
     }
 
-    private static final double[] POW10 = {
-            1.0, 10.0, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15
+    private static final float[] POW10 = {
+            1f, 10f, 1e2f, 1e3f, 1e4f, 1e5f, 1e6f, 1e7f, 1e8f, 1e9f, 1e10f
     };
 
     private static float clamp01(float v) {

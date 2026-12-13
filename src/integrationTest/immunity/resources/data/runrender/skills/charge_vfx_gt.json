@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "id": "runrender:charge_vfx_gt",
+  "energy_cost": 4,
+  "cooldown_ticks": 20,
+  "charge": { "min_ticks": 0, "max_ticks": 4, "auto_release_at_max": false },
+  "stage": {
+    "motion": { "mode": "STRAIGHT", "speed_per_tick": 1, "max_range": 12, "launch_forward_offset": 0.5 }
+  },
+  "vfx": { "asset": "runrender:void_orb_drop", "charge_param": "scale", "release_signal": "release" }
+}

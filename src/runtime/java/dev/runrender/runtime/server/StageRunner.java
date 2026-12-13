@@ -352,6 +352,7 @@ final class StageRunner {
                 if (i < 0) break;
             }
             StageInstance inst = st.activeStages.get(i);
+            if (inst.pendingCancel) continue; // An earlier terminal interaction canceled it; the sweep removes it.
             try {
                 SkillStageSpec beforeStage = inst.stage();
                 double beforeDistance = inst.flightDistance();

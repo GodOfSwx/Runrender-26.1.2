@@ -37,14 +37,29 @@
     }
   },
   "$defs": {
+    "timeClock": {
+      "type": "string",
+      "description": "Case-insensitive effect, phase, element or normalized-life clock.",
+      "anyOf": [
+        { "enum": ["EFFECT", "EFFECT_TIME", "PHASE", "PHASE_TIME", "ELEMENT", "AGE", "ELEMENT_AGE", "LIFE", "PROGRESS", "LIFE_PROGRESS"] },
+        { "pattern": "^(?:[Ee][Ff][Ff][Ee][Cc][Tt]|[Pp][Hh][Aa][Ss][Ee])(?:_[Tt][Ii][Mm][Ee])?$" },
+        { "pattern": "^(?:[Ee][Ll][Ee][Mm][Ee][Nn][Tt](?:_[Aa][Gg][Ee])?|[Aa][Gg][Ee])$" },
+        { "pattern": "^(?:[Ll][Ii][Ff][Ee](?:_[Pp][Rr][Oo][Gg][Rr][Ee][Ss][Ss])?|[Pp][Rr][Oo][Gg][Rr][Ee][Ss][Ss])$" }
+      ]
+    },
     "scalarExpr": {
       "oneOf": [
         { "type": "number" },
         {
           "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "if": { "required": ["clock"] },
+          "then": { "required": ["curve"], "maxProperties": 2 },
+          "else": { "maxProperties": 1 },
           "properties": {
-            "time": { "type": "string", "enum": ["EFFECT", "EFFECT_TIME", "PHASE", "PHASE_TIME", "ELEMENT", "AGE", "ELEMENT_AGE", "LIFE", "PROGRESS", "LIFE_PROGRESS"] },
-            "param": { "type": "string" },
+            "time": { "$ref": "#/$defs/timeClock" },
+            "param": { "type": "string", "pattern": "\\S" },
             "neg": { "$ref": "#/$defs/scalarExpr" },
             "abs": { "$ref": "#/$defs/scalarExpr" },
             "sin": { "$ref": "#/$defs/scalarExpr" },
@@ -59,7 +74,7 @@
             "pow": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/scalarExpr" } },
             "clamp": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "$ref": "#/$defs/scalarExpr" } },
             "curve": { "$ref": "#/$defs/curve" },
-            "clock": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/scalarExpr" }] }
+            "clock": { "oneOf": [{ "$ref": "#/$defs/timeClock" }, { "$ref": "#/$defs/scalarExpr" }] }
           }
         }
       ]
@@ -77,7 +92,10 @@
         {
           "type": "array",
           "minItems": 1,
-          "items": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" } }
+          "items": {
+            "type": "array", "minItems": 2, "maxItems": 2,
+            "prefixItems": [{ "type": "number", "minimum": 0, "maximum": 1 }, { "type": "number" }]
+          }
         }
       ]
     },
@@ -210,6 +228,73 @@
         "elements": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/elementSpec" } },
         "next": { "$ref": "#/$defs/transitionSpec" },
         "transitions": { "type": "array", "items": { "$ref": "#/$defs/transitionSpec" } }
+      }
+    },
+    "particleSizeJitter": { "type": "number", "minimum": 0, "maximum": 0.95 },
+    "particleMeshGeometry": {
+      "type": "object",
+      "description": "Procedural shape overrides resource. With both dimensions explicit, the loader and PackLint also require tubeRadius < radius * 0.98 (TORUS) or width <= radius * 1.9 (ARC_BLADE, RING_SHELL).",
+      "if": { "required": ["shape"] },
+      "else": {
+        "required": ["resource"],
+        "properties": { "resource": { "pattern": "^[a-z0-9_.-]+:[a-z0-9_./-]+$" } }
+      },
+      "then": {
+        "oneOf": [
+          {
+            "properties": { "shape": { "pattern": "^(?:[Cc][Uu][Bb][Ee]|[Pp][Yy][Rr][Aa][Mm][Ii][Dd]|[Cc][Oo][Nn][Ee]|[Cc][Yy][Ll][Ii][Nn][Dd][Ee][Rr])$" } }
+          },
+          {
+            "properties": {
+              "shape": { "pattern": "^[Ss][Pp][Hh][Ee][Rr][Ee]$" },
+              "facets": { "minimum": 6, "maximum": 48 }
+            }
+          },
+          {
+            "properties": {
+              "shape": { "pattern": "^[Tt][Oo][Rr][Uu][Ss]$" },
+              "segments": { "minimum": 6 },
+              "tubeRadius": { "exclusiveMaximum": 15.68 }
+            },
+            "$comment": "Defaults: radius=0.75, tubeRadius=0.22. Without a tube radius, radius must exceed 0.22/0.98.",
+            "allOf": [
+              { "if": { "not": { "required": ["radius"] } },
+                "then": { "properties": { "tubeRadius": { "exclusiveMaximum": 0.735 } } } },
+              { "if": { "not": { "required": ["tubeRadius"] } },
+                "then": { "properties": { "radius": { "exclusiveMinimum": 0.22448979591836735 } } } }
+            ]
+          },
+          {
+            "properties": {
+              "shape": { "pattern": "^[Aa][Rr][Cc]_[Bb][Ll][Aa][Dd][Ee]$" },
+              "thickness": { "maximum": 2 },
+              "width": { "maximum": 30.4 }
+            },
+            "$comment": "Defaults: radius=1.1, width=0.45. arcAngleDeg overrides the numeric arcAngle alias.",
+            "allOf": [
+              { "if": { "not": { "required": ["radius"] } },
+                "then": { "properties": { "width": { "maximum": 2.09 } } } },
+              { "if": { "not": { "required": ["width"] } },
+                "then": { "properties": { "radius": { "minimum": 0.2368421052631579 } } } },
+              { "if": { "not": { "required": ["arcAngleDeg"] } },
+                "then": { "properties": { "arcAngle": { "minimum": 5, "maximum": 360 } } } }
+            ]
+          },
+          {
+            "properties": {
+              "shape": { "pattern": "^[Rr][Ii][Nn][Gg]_[Ss][Hh][Ee][Ll][Ll]$" },
+              "segments": { "minimum": 6 },
+              "width": { "maximum": 30.4 }
+            },
+            "$comment": "Defaults: radius=1, width=0.36. Without a width, radius must be at least 0.36/1.9.",
+            "allOf": [
+              { "if": { "not": { "required": ["radius"] } },
+                "then": { "properties": { "width": { "maximum": 1.9 } } } },
+              { "if": { "not": { "required": ["width"] } },
+                "then": { "properties": { "radius": { "minimum": 0.18947368421052632 } } } }
+            ]
+          }
+        ]
       }
     },
     "elementSpec": {
@@ -434,6 +519,10 @@
           "description": "Per phase: summed burst <= 4096 and summed particle capacity <= 4096. Across phases: max(32, largest phase capacity) x maximum particle trail points <= 65536. Aggregate limits are enforced by PackLint and the loader.",
           "additionalProperties": false,
           "required": ["particle"],
+          "if": { "properties": { "particle": { "required": ["sizeJitter"] } } },
+          "else": {
+            "properties": { "motion": { "properties": { "sizeJitter": { "$ref": "#/$defs/particleSizeJitter" } } } }
+          },
           "properties": {
             "burst": { "type": "integer", "minimum": 0, "maximum": 4096 },
             "rate": { "$ref": "#/$defs/scalarExpr" },
@@ -443,7 +532,10 @@
               "properties": {
                 "shape": {
                   "type": "string",
-                  "enum": ["POINT", "SPHERE", "BOX", "RING", "RING_STRATIFIED"],
+                  "anyOf": [
+                    { "enum": ["POINT", "SPHERE", "BOX", "RING", "RING_STRATIFIED"] },
+                    { "pattern": "^(?:[Pp][Oo][Ii][Nn][Tt]|[Ss][Pp][Hh][Ee][Rr][Ee]|[Bb][Oo][Xx]|[Rr][Ii][Nn][Gg](?:_[Ss][Tt][Rr][Aa][Tt][Ii][Ff][Ii][Ee][Dd])?)$" }
+                  ],
                   "description": "RING_STRATIFIED spreads burst particles into angular sectors; rate emission stays random."
                 },
                 "spread": { "$ref": "#/$defs/vec3Const" },
@@ -455,8 +547,10 @@
                 "spinSpeed": { "type": "number" },
                 "turbulence": { "type": "number", "minimum": 0 },
                 "terrainTint": { "type": "number", "minimum": 0, "maximum": 1 },
-                "sizeJitter": { "type": "number", "minimum": 0 },
-                "seed": { "type": "integer" },
+                "sizeJitter": { "type": "number", "description": "Effective range 0..0.95 unless overridden by particle.sizeJitter." },
+                "seed": {
+                  "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807, "default": 1
+                },
                 "vortex": {
                   "type": "object",
                   "additionalProperties": false,
@@ -493,17 +587,21 @@
               "properties": {
                 "capacity": { "type": "integer", "minimum": 1, "maximum": 4096, "default": 64 },
                 "lifetime": { "type": "number", "exclusiveMinimum": 0 },
-                "tiles": { "type": "integer", "minimum": 1 },
-                "sizeJitter": { "type": "number", "minimum": 0 },
-                "space": { "$ref": "#/$defs/space" },
+                "tiles": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1 },
+                "sizeJitter": { "$ref": "#/$defs/particleSizeJitter" },
+                "space": {
+                  "type": "string", "default": "WORLD",
+                  "anyOf": [{ "enum": ["LOCAL", "WORLD"] }, { "pattern": "^(?:[Ll][Oo][Cc][Aa][Ll]|[Ww][Oo][Rr][Ll][Dd])$" }]
+                },
                 "sizeOverLife": { "$ref": "#/$defs/curve" },
                 "alphaOverLife": { "$ref": "#/$defs/curve" },
                 "colorOverLife": { "$ref": "#/$defs/colorCurve" },
                 "mesh": {
                   "type": "object",
+                  "$ref": "#/$defs/particleMeshGeometry",
                   "additionalProperties": false,
                   "properties": {
-                    "shape": { "type": "string", "enum": ["CUBE", "PYRAMID", "SPHERE", "CONE", "CYLINDER", "TORUS", "ARC_BLADE", "RING_SHELL"] },
+                    "shape": { "type": "string", "examples": ["CUBE", "PYRAMID", "SPHERE", "CONE", "CYLINDER", "TORUS", "ARC_BLADE", "RING_SHELL"] },
                     "resource": { "type": "string" },
                     "facets": { "type": "integer", "minimum": 3, "maximum": 64 },
                     "radius": { "type": "number", "minimum": 0.05, "maximum": 16 },
@@ -513,13 +611,19 @@
                     "width": { "type": "number", "minimum": 0.01 },
                     "thickness": { "type": "number", "minimum": 0.01, "maximum": 4 },
                     "arcAngleDeg": { "type": "number", "minimum": 5, "maximum": 360 },
-                    "arcAngle": { "type": "number", "minimum": 5, "maximum": 360 },
+                    "arcAngle": { "type": "number" },
                     "taperStart": { "type": "number", "minimum": 0, "maximum": 1 },
                     "taperEnd": { "type": "number", "minimum": 0, "maximum": 1 },
                     "profileSegments": { "type": "integer", "minimum": 4, "maximum": 24 },
                     "closedBottom": { "type": "boolean" },
-                    "orientation": { "type": "string", "enum": ["EULER", "VELOCITY"] },
-                    "forwardAxis": { "type": "string", "enum": ["X", "+X", "Y", "+Y", "Z", "+Z"] },
+                    "orientation": {
+                      "type": "string", "default": "EULER",
+                      "anyOf": [{ "enum": ["EULER", "VELOCITY"] }, { "pattern": "^(?:[Ee][Uu][Ll][Ee][Rr]|[Vv][Ee][Ll][Oo][Cc][Ii][Tt][Yy])$" }]
+                    },
+                    "forwardAxis": {
+                      "type": "string",
+                      "anyOf": [{ "enum": ["X", "+X", "Y", "+Y", "Z", "+Z"] }, { "pattern": "^[+]?[xyz]$" }]
+                    },
                     "shading": { "type": "number", "minimum": 0, "maximum": 1 },
                     "rimStrength": { "type": "number", "minimum": 0, "maximum": 2 },
                     "flipV": { "type": "boolean" },

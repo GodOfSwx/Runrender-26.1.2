@@ -296,7 +296,7 @@ public final class SkillWheelScreen extends Screen {
     private void selectAndClose(Slot<EnginePayloads.SkillOption> slot) {
         if (!slot.available()) { note("unavailable"); return; }
         if (minecraft != null && minecraft.getConnection() != null) {
-            ClientPacketDistributor.sendToServer(new EnginePayloads.SelectSkill(slot.id()));
+            ClientPacketDistributor.sendToServer(EngineClientState.wheelSelection(slot.id()));
         }
         onClose();
     }

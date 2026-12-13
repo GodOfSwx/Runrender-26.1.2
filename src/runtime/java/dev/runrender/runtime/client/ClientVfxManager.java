@@ -17,6 +17,7 @@ import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.IdentifierArgument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
 import net.minecraft.util.context.ContextKey;
 import net.minecraft.world.phys.Vec3;
@@ -334,8 +335,11 @@ public final class ClientVfxManager {
     static void setSelectedAsset(Identifier id) {
         if (!Objects.equals(selectedAsset, id)) {
             selectedPhaseFilter = null;
+            lastFixedMarkerAnchor = null;
+            selectedAsset = id;
+            var match = selectedPlayback();
+            selectedLocalId = match == null ? -1 : Math.toIntExact(match.id());
         }
-        selectedAsset = id;
     }
     static String getSelectedPhaseFilter() { return selectedPhaseFilter; }
     static void setSelectedPhaseFilter(String p) { selectedPhaseFilter = p; }
@@ -355,23 +359,15 @@ public final class ClientVfxManager {
         return false;
     }
 
-    static VfxPlayback findLocalByAsset(Identifier id) {
-        if (id == null) return null;
-        VfxPlayback match = null;
-        for (VfxPlayback p : LOCAL.values()) {
-            if (p.asset().equals(id)) match = p;
-        }
-        return match;
-    }
-
     static String workbenchKeyName() {
         return WORKBENCH_KEY.getTranslatedKeyMessage().getString();
     }
 
-    static double wbOffX() { return wbOffX; }
-    static double wbOffY() { return wbOffY; }
-    static double wbOffZ() { return wbOffZ; }
-    static double wbYawDeg() { return wbYawDeg; }
+    // The last edit seeds an unplayed asset. A live preview always owns all four of its axes.
+    static double wbOffX() { var pb = selectedPlayback(); return pb == null ? wbOffX : pb.offsetX(); }
+    static double wbOffY() { var pb = selectedPlayback(); return pb == null ? wbOffY : pb.offsetY(); }
+    static double wbOffZ() { var pb = selectedPlayback(); return pb == null ? wbOffZ : pb.offsetZ(); }
+    static double wbYawDeg() { var pb = selectedPlayback(); return pb == null ? wbYawDeg : pb.yawOffsetDeg(); }
 
     static void setWorkbenchTransform(double dx, double dy, double dz, double yawDeg) {
         wbOffX = dx;
@@ -379,10 +375,7 @@ public final class ClientVfxManager {
         wbOffZ = dz;
         wbYawDeg = yawDeg;
         VfxPlayback pb = selectedPlayback();
-        if (pb != null) {
-            pb.setPositionOffset(dx, dy, dz);
-            pb.setYawOffsetDeg(yawDeg);
-        }
+        if (pb != null) pb.setTransform(dx, dy, dz, yawDeg);
     }
 
     static void resetWorkbenchTransform() {
@@ -397,18 +390,24 @@ public final class ClientVfxManager {
         return List.copyOf(LOCAL.values());
     }
 
+    /** Transport, transforms and marker all use the same local instance, never a different asset. */
     static VfxPlayback selectedPlayback() {
-        VfxPlayback found = LOCAL.get(selectedLocalId);
-        if (found != null) return found;
-        if (LOCAL.isEmpty()) return null;
-        VfxPlayback last = null;
-        for (VfxPlayback p : LOCAL.values()) last = p;
-        if (last != null) selectedLocalId = (int) last.id();
-        return last;
+        VfxPlayback direct = LOCAL.get(selectedLocalId);
+        if (direct != null && (selectedAsset == null || selectedAsset.equals(direct.asset()))) return direct;
+        // LOCAL is in spawn order. A reload replaces an instance under the same ID, not a new selection.
+        VfxPlayback match = null;
+        for (VfxPlayback pb : LOCAL.values()) {
+            if (selectedAsset == null || selectedAsset.equals(pb.asset())) match = pb;
+        }
+        return match;
     }
 
     static void selectLocal(int id) {
-        if (LOCAL.containsKey(id)) selectedLocalId = id;
+        var preview = LOCAL.get(id);
+        if (preview == null) return;
+        if (selectedLocalId != id) lastFixedMarkerAnchor = null;
+        selectedLocalId = id;
+        setSelectedAsset(preview.asset());
     }
 
     static boolean reloadPreview(VfxPlayback current, SkillDefinition edited) {
@@ -490,45 +489,57 @@ public final class ClientVfxManager {
         var game = Minecraft.getInstance();
         if (game.level == null || game.player == null) return null;
         if (activeWorld != game.level) clearAll();
-        if (!stackMode) {
-            stopAllLocal();
-        }
-        if (LOCAL.size() >= MAX_LOCAL) {
-            var it = LOCAL.entrySet().iterator();
-            if (it.hasNext()) {
-                it.next().getValue().stop();
-                it.remove();
-            }
-        }
+        float yaw = game.player.getYRot(), pitch = game.player.getXRot();
+        boolean useEyeAim = attachToMe && attachFromEyes;
+        Vec3 origin = playerMarkerAnchor(game.player.position(), game.player.getEyePosition(),
+                yaw, useEyeAim ? pitch : 0.0f, attachToMe, attachFromEyes).origin();
+        var placement = useEyeAim
+                ? VfxPlayback.Placement.fromYawPitch(yaw, pitch)
+                : VfxPlayback.Placement.horizontal(yaw);
+        int entityId = attachToMe ? game.player.getId() : -1;
+
+        VfxPlayback preview = spawnFromWorkbench(asset, isolatedPhase, lock, loop,
+                game.getResourceManager(), origin, placement, entityId);
+        if (preview != null) activeWorld = game.level;
+        return preview;
+    }
+
+    static VfxPlayback spawnFromWorkbench(Identifier asset, String isolatedPhase, boolean lock, boolean loop,
+                                          ResourceManager resources, Vec3 origin, VfxPlayback.Placement placement,
+                                          int entityId) {
+        // Prepare at t=0 while the current preview still owns its transform and local ID.
+        int id = nextLocalId;
+        VfxPlayback candidate;
         try {
-            SkillDefinition def = VdfAssetCatalog.loadOrReload(game.getResourceManager(), asset);
+            SkillDefinition def = VdfAssetCatalog.loadOrReload(resources, asset);
             def = def.withBoundParameters(previewOverrides(asset, def));
-            float yaw = game.player.getYRot(), pitch = game.player.getXRot();
-            boolean useEyeAim = attachToMe && attachFromEyes;
-            Vec3 origin = playerMarkerAnchor(game.player.position(), game.player.getEyePosition(),
-                    yaw, useEyeAim ? pitch : 0.0f, attachToMe, attachFromEyes).origin();
-            var placement = useEyeAim
-                    ? VfxPlayback.Placement.fromYawPitch(yaw, pitch)
-                    : VfxPlayback.Placement.horizontal(yaw);
-            int entityId = attachToMe ? game.player.getId() : -1;
-            int id = nextLocalId++;
-            VfxPlayback pb = new VfxPlayback(
+            boolean startAtPhase = isolatedPhase != null && !isolatedPhase.isBlank();
+            if (startAtPhase && !def.phases().containsKey(isolatedPhase)) {
+                throw new IllegalArgumentException("Unknown Workbench phase: " + isolatedPhase);
+            }
+            candidate = new VfxPlayback(
                     id, asset, def, lock ? isolatedPhase : null, loop,
                     entityId, attachFromEyes, origin, placement, Map.of());
-            pb.setPositionOffset(wbOffX, wbOffY, wbOffZ);
-            pb.setYawOffsetDeg(wbYawDeg);
-            if (!lock && isolatedPhase != null && !isolatedPhase.isBlank()) {
-                pb.isolatePhase(isolatedPhase, false, loop);
-            }
-            LOCAL.put(id, pb);
-            activeWorld = game.level;
-            selectedLocalId = id;
-            selectedAsset = asset;
-            return pb;
+            candidate.setTransform(wbOffX(), wbOffY(), wbOffZ(), wbYawDeg());
+            if (!lock && startAtPhase) candidate.isolatePhase(isolatedPhase, false, loop);
+            // Initial expression failures are captured by SkillSession, not thrown by its constructor.
+            candidate.throwIfFailed();
         } catch (IOException | RuntimeException ex) {
             LOGGER.error("Workbench failed to start {}", asset, ex);
             return null;
         }
+
+        if (!stackMode) {
+            stopAllLocal();
+        } else if (LOCAL.size() >= MAX_LOCAL) {
+            var it = LOCAL.values().iterator();
+            it.next().stop();
+            it.remove();
+        }
+        nextLocalId++;
+        LOCAL.put(id, candidate);
+        selectLocal(id);
+        return candidate;
     }
 
     static void handleSyncedStart(VfxPayloads.Start msg) {
@@ -567,15 +578,11 @@ public final class ClientVfxManager {
             }
             if (msg.orbit() != null) pb.configureOrbit(msg.orbit(), origin);
             pb.syncAnchor(game.level, msg.rightOffset(), msg.upOffset(), msg.forwardOffset());
-            pb.beginSynced(msg, now);
+            pb.beginSynced(msg, now, existing);
             if (existing != null) existing.stop();
             SYNCED.put(msg.instanceId(), pb);
             activeWorld = game.level;
-            if (game.player != null && now - msg.startGameTime() <= 4L) {
-                ClientCameraShake.onVfxCue(
-                        msg.asset(), msg.x(), msg.y(), msg.z(),
-                        game.player.getX(), game.player.getY(), game.player.getZ());
-            }
+            pb.playStartCueIfDue(now, game.player == null ? null : game.player.position());
         } catch (IOException | RuntimeException ex) {
             LOGGER.error("Failed to start synced VFX #{} ({})", msg.instanceId(), msg.asset(), ex);
         }
@@ -762,8 +769,8 @@ public final class ClientVfxManager {
         if (game.isPaused()) return;
         long perfStart = VfxPerfMonitor.beginSample();
         long heapStart = VfxPerfMonitor.beginHeapSample();
-        tickMap(LOCAL, game.level, true);
-        tickMap(SYNCED, game.level, false);
+        tickMap(LOCAL, game.level, true, null);
+        tickMap(SYNCED, game.level, false, game.player.position());
         VfxPerfMonitor.HeapStage.TICK.finish(heapStart);
         VfxPerfMonitor.endTick(perfStart);
         if (LOCAL.isEmpty() && SYNCED.isEmpty()) activeWorld = null;
@@ -776,13 +783,17 @@ public final class ClientVfxManager {
         return size;
     }
 
-    private static void tickMap(Map<?, VfxPlayback> map, ClientLevel level, boolean local) {
+    private static void tickMap(Map<?, VfxPlayback> map, ClientLevel level, boolean local, Vec3 listener) {
         int count = copyActive(map);
+        long now = level.getGameTime();
         for (int i = 0; i < count; i++) {
             VfxPlayback pb = activeScratch[i];
             activeScratch[i] = null;
             try {
-                if (pb.tick(level)) continue;
+                if (pb.tick(level)) {
+                    if (!local) pb.playStartCueIfDue(now, listener);
+                    continue;
+                }
                 pb.stop();
             } catch (RuntimeException failure) {
                 LOGGER.error("Removing {} RunRender effect {} ({}) after tick failure",

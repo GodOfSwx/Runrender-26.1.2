@@ -1,0 +1,18 @@
+{
+  "schema_version": 2,
+  "id": "runrender:windup_combo_gt",
+  "max_charges": 2,
+  "cooldown_ticks": 40,
+  "cast_phase": { "windup_ticks": 4, "cancelable": true },
+  "stages": [
+    { "id": "start", "motion": { "mode": "STATIONARY" } },
+    { "id": "end", "motion": { "mode": "STATIONARY" },
+      "cadence": { "mode": "PERIODIC", "duration_ticks": 10, "interval_ticks": 5 } }
+  ],
+  "combo_chain": {
+    "window_ticks": 2,
+    "step_cooldown_ticks": 0,
+    "steps": [{ "stage": "start" }, { "stage": "end", "energy_cost": 3.0 }]
+  },
+  "vfx": { "asset": "runrender:void_orb_drop" }
+}

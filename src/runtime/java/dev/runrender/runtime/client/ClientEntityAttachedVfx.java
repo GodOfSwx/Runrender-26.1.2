@@ -254,8 +254,7 @@ public final class ClientEntityAttachedVfx {
     }
 
     private static void extractWeaponTrail(ClientLevel level, WeaponTrailSlot slot, float partialTick) {
-        double liveAge = slot.prevAgeSec + (slot.ageSec - slot.prevAgeSec) * partialTick;
-        double fadeWindow = Math.max(0.24, slot.durationSec * 0.72);
+        double liveAge = slot.renderAge(partialTick);
 
         Entity entity = level.getEntity(slot.entityId);
         boolean hasLiveEdge = entity != null && entity.isAlive() && liveAge <= slot.durationSec;
@@ -264,12 +263,24 @@ public final class ClientEntityAttachedVfx {
             sampleLiveWeaponPose(entity, slot.offHand, partialTick, cueProgress, slot.length, slot.style, POSE_SCRATCH);
         }
 
-        var mainBatch = GEOMETRY.batch(null, false);
-        var coreBatch = GEOMETRY.batch(null, true);
+        submitWeaponTrail(GEOMETRY, slot, liveAge, hasLiveEdge ? POSE_SCRATCH : null);
+    }
+
+    static void submitWeaponTrail(VfxGeometry geometry, WeaponTrailSlot slot, double liveAge, double[] livePose) {
+        // Simulation already stored the full tick. Clip a read-only prefix to this frame;
+        // replace the coincident sample with the live pose, but retain it during tail fade.
+        // A float partial tick can round a substep boundary by a few ns.
+        double cutoff = livePose == null ? liveAge + 1.0e-12 : liveAge - 1.0e-8;
+        int history = slot.sampleCount;
+        while (history > 0 && slot.times[slot.oldestIndex(history - 1)] > cutoff) history--;
+        int totalPoints = history + (livePose != null ? 1 : 0);
+        if (totalPoints < 2) return;
+
+        double fadeWindow = Math.max(0.24, slot.durationSec * 0.72);
+        var mainBatch = geometry.batch(null, false);
+        var coreBatch = geometry.batch(null, true);
         int baseAlpha = Math.max(120, ARGB.alpha(slot.primaryArgb));
         int edgeAlpha = Math.max(160, ARGB.alpha(slot.edgeArgb));
-        int totalPoints = slot.sampleCount + (hasLiveEdge ? 1 : 0);
-        if (totalPoints < 2) return;
 
         double prevHx = 0, prevHy = 0, prevHz = 0, prevTx = 0, prevTy = 0, prevTz = 0;
         double prevAlpha = 0.0;
@@ -277,14 +288,14 @@ public final class ClientEntityAttachedVfx {
 
         for (int k = 0; k < totalPoints; k++) {
             double hx, hy, hz, tx, ty, tz, sampleAge;
-            if (k < slot.sampleCount) {
+            if (k < history) {
                 int idx = slot.oldestIndex(k);
                 hx = slot.hx[idx]; hy = slot.hy[idx]; hz = slot.hz[idx];
                 tx = slot.tx[idx]; ty = slot.ty[idx]; tz = slot.tz[idx];
                 sampleAge = slot.times[idx];
             } else {
-                hx = POSE_SCRATCH[0]; hy = POSE_SCRATCH[1]; hz = POSE_SCRATCH[2];
-                tx = POSE_SCRATCH[3]; ty = POSE_SCRATCH[4]; tz = POSE_SCRATCH[5];
+                hx = livePose[0]; hy = livePose[1]; hz = livePose[2];
+                tx = livePose[3]; ty = livePose[4]; tz = livePose[5];
                 sampleAge = liveAge;
             }
 
@@ -298,7 +309,7 @@ public final class ClientEntityAttachedVfx {
                 int cTip1 = withAlpha(slot.edgeArgb, (int) Math.round(edgeAlpha * tailFade));
 
                 // Main blade sweep quad (double-sided visibility via translucent untextured batch)
-                GEOMETRY.texturedQuad(mainBatch,
+                geometry.texturedQuad(mainBatch,
                         prevHx, prevHy, prevHz, 0f, 0f, cHilt0,
                         prevTx, prevTy, prevTz, 1f, 0f, cTip0,
                         tx, ty, tz, 1f, 1f, cTip1,
@@ -315,7 +326,7 @@ public final class ClientEntityAttachedVfx {
                 int coreMid1 = withAlpha(slot.primaryArgb, (int) Math.round(140 * tailFade));
                 int coreTip0 = withAlpha(0xFFFFFFFF, (int) Math.round(230 * prevAlpha));
                 int coreTip1 = withAlpha(0xFFFFFFFF, (int) Math.round(230 * tailFade));
-                GEOMETRY.texturedQuad(coreBatch,
+                geometry.texturedQuad(coreBatch,
                         pMx, pMy, pMz, 0f, 0f, coreMid0,
                         prevTx, prevTy, prevTz, 1f, 0f, coreTip0,
                         tx, ty, tz, 1f, 1f, coreTip1,
@@ -496,7 +507,10 @@ public final class ClientEntityAttachedVfx {
             Entity entity, boolean offHand, float partialTick,
             double cueProgress, double bladeLength, byte style, double[] out6
     ) {
-        Vec3 pos = entity.getPosition(partialTick);
+        // Same interpolation as Entity.getPosition, without a Vec3 per hand per frame.
+        double x = net.minecraft.util.Mth.lerp(partialTick, entity.xo, entity.getX());
+        double y = net.minecraft.util.Mth.lerp(partialTick, entity.yo, entity.getY());
+        double z = net.minecraft.util.Mth.lerp(partialTick, entity.zo, entity.getZ());
         float lookYaw = entity.getViewYRot(partialTick);
         float lookPitch = entity.getViewXRot(partialTick);
         float bodyYaw = lookYaw;
@@ -512,7 +526,7 @@ public final class ClientEntityAttachedVfx {
                 swing = Math.max(swing, vanillaSwing);
             }
         }
-        computeWeaponPose(pos.x, pos.y, pos.z, entity.getBbHeight(), bodyYaw, lookYaw, lookPitch,
+        computeWeaponPose(x, y, z, entity.getBbHeight(), bodyYaw, lookYaw, lookPitch,
                 armSign, swing, bladeLength, style, out6);
     }
 
@@ -673,7 +687,7 @@ public final class ClientEntityAttachedVfx {
         return c;
     }
 
-    private static final class WeaponTrailSlot {
+    static final class WeaponTrailSlot {
         boolean active;
         int entityId;
         boolean offHand;
@@ -691,6 +705,10 @@ public final class ClientEntityAttachedVfx {
         final double[] times = new double[TRAIL_RING_SIZE];
         int sampleHead;
         int sampleCount;
+
+        double renderAge(float fraction) {
+            return prevAgeSec + (ageSec - prevAgeSec) * fraction;
+        }
 
         void pushSample(double hxV, double hyV, double hzV, double txV, double tyV, double tzV, double tSec) {
             int idx = sampleHead;

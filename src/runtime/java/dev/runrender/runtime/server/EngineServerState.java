@@ -21,6 +21,7 @@ import dev.runrender.engine.rules.SustainTracker;
 import dev.runrender.engine.rules.TargetSelector;
 import dev.runrender.runtime.SkillAimQueries;
 import dev.runrender.runtime.network.EnginePayloads;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
@@ -98,7 +99,7 @@ final class EngineServerState {
     final Map<String, Identifier> parsedAssets = new HashMap<>();
     final Set<String> invalidAssets = new HashSet<>();
     final Map<UUID, String> selectedSkills = new HashMap<>();
-    final Map<UUID, SkillSpec> sentPreviews = new HashMap<>();
+    final Map<UUID, EngineHudSync.SentPreview> sentPreviews = new HashMap<>();
     final Map<UUID, WeakReference<ServerPlayer>> knownPlayers = new HashMap<>();
     final Map<UUID, EnginePayloads.HudSync> sentHuds = new HashMap<>();
     final Map<UUID, EnginePayloads.DockSync> sentDocks = new HashMap<>();
@@ -129,7 +130,8 @@ final class EngineServerState {
     final List<UUID> forcedMotionPruneScratch = new ArrayList<>();
     final List<DisplacementService.ForcedMotionEntry> forcedMotionStepScratch = new ArrayList<>();
     final List<StatusTracker.StatusSnapshot> statusSnapshotsScratch = new ArrayList<>();
-    final List<UUID> rechargeSyncScratch = new ArrayList<>();
+    final List<UUID> resourceSyncScratch = new ArrayList<>();
+    final Set<UUID> fullHudSyncScratch = new ObjectOpenHashSet<>();
     final List<StatusTracker.PulseEvent> statusPulsesScratch = new ArrayList<>();
     final List<StatusTracker.ExpiredEvent> statusExpiredScratch = new ArrayList<>();
     final List<StatusTracker.ExpiredEvent> shieldBrokenScratch = new ArrayList<>();
@@ -404,7 +406,8 @@ final class EngineServerState {
         sentDocks.clear();
         hudPassivesScratch.clear();
         lockedTargets.clear();
-        rechargeSyncScratch.clear();
+        resourceSyncScratch.clear();
+        fullHudSyncScratch.clear();
         statusPulsesScratch.clear();
         statusExpiredScratch.clear();
         statusVfxRenewalsScratch.clear();

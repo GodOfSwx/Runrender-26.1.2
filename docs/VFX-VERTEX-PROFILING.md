@@ -40,8 +40,12 @@ include auxiliary RunRender batches such as terrain light pools.
 Do not sum overlapping or nested timers or subtract the CPU total from wall
 time to estimate GPU time.
 
-The asynchronous GPU pass results are joined by `frame_seq` + `epoch`:
-only `complete` has values; absent, pending and dropped passes are blank.
+The asynchronous GPU pass results are joined by `frame_seq` + `epoch`. Only
+`gpu_status=complete` has timings. The other statuses leave GPU timings blank:
+`none` means no sample, `pending` means still outstanding at save time, and
+`dropped` means the query ring or frame slots ran out. A reset, turning Perf
+off, or releasing GPU queries on logout marks unresolved rows `canceled`:
+their results can no longer be joined. CPU data and pass masks are retained.
 `gpu_pass_mask` bits 0/1/2/3 denote mesh/distortion/raymarch/soft volume. This
 does not measure all Minecraft GPU work. Compare matched frame-time
 distributions; track frames at or above 25 ms separately from the steady run.

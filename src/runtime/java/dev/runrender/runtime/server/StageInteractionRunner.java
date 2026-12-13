@@ -53,13 +53,7 @@ final class StageInteractionRunner {
             for (int k = 0; k < st.stageMatchScratch.size(); k++) {
                 var match = st.stageMatchScratch.get(k);
                 maxRetrigger = Math.max(maxRetrigger, match.rule().retriggerTicks());
-                applyMatchedRule(st, moving, other, match, now);
-                StageInteractionSpec.Action act = match.rule().action();
-                if (act == StageInteractionSpec.Action.CANCEL
-                        || act == StageInteractionSpec.Action.REFLECT
-                        || act == StageInteractionSpec.Action.REDIRECT) {
-                    diverted = true;
-                }
+                if (applyMatchedRule(st, moving, other, match, now) == moving) diverted = true;
             }
             st.stageInteractions.recordInteraction(moving.activeId, other.activeId, maxRetrigger, now);
             if (diverted || moving.pendingCancel) return true;
@@ -69,7 +63,8 @@ final class StageInteractionRunner {
 
     static void resolveStepInteractions(MinecraftServer server, EngineServerState st, long now, Logger logger) {
         int count = st.activeStages.size();
-        if (count < 2) return;
+        // The terminal check can cancel the last remaining partner just before the mover exits.
+        if (count == 0 || (count == 1 && !st.activeStages.getFirst().pendingCancel)) return;
 
         StagePairIndex pairs = st.stagePairIndex;
         pairs.begin(count);
@@ -142,7 +137,8 @@ final class StageInteractionRunner {
         return ca != null && cb != null && ca.isAlliedTo(cb);
     }
 
-    private static void applyMatchedRule(
+    /** Returns the stage whose terminal event was diverted, or null for non-diverting actions. */
+    private static StageInstance applyMatchedRule(
             EngineServerState st,
             StageInstance a,
             StageInstance b,
@@ -159,8 +155,14 @@ final class StageInteractionRunner {
         spawnRuleCue(st, owner, target, rule);
 
         switch (rule.action()) {
-            case CANCEL -> target.pendingCancel = true;
-            case REFLECT, REDIRECT -> applyReflectOrRedirect(st, target, partner, rule, now);
+            case CANCEL -> {
+                target.pendingCancel = true;
+                return target;
+            }
+            case REFLECT, REDIRECT -> {
+                applyReflectOrRedirect(st, target, partner, rule, now);
+                return target; // The reflection limit cancels the same target instead.
+            }
             case AMPLIFY -> {
                 double prevSpeed = target.context.speedMultiplier();
                 target.context = target.context.withMultiplied(
@@ -196,6 +198,7 @@ final class StageInteractionRunner {
                 }
             }
         }
+        return null;
     }
 
     private static void applyReflectOrRedirect(

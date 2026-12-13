@@ -64,6 +64,7 @@ public final class VfxPlayback {
     private long catchupTargetTick = Long.MIN_VALUE;
     private long lastCatchupGameTime = Long.MIN_VALUE;
     private boolean replaySyncedInputs;
+    private boolean pendingStartCue;
     private boolean heldAtEnd;
     private VfxPayloads.Control pendingBeamState;
     private VfxPayloads.Control appliedBeamState;
@@ -163,24 +164,27 @@ public final class VfxPlayback {
     public double offsetZ() { return space.offZ; }
     public double yawOffsetDeg() { return space.yawDeg; }
 
-    public void setPositionOffset(double dx, double dy, double dz) {
+    /** Apply the whole edit before replaying a paused preview; slider events can repeat a snapped value. */
+    void setTransform(double dx, double dy, double dz, double yawDeg) {
+        boolean rotate = space.yawDeg != yawDeg;
+        if (!rotate && space.offX == dx && space.offY == dy && space.offZ == dz) return;
         space.offX = dx;
         space.offY = dy;
         space.offZ = dz;
+        if (rotate) space.setYawOffsetDeg(yawDeg);
         if (isPaused()) seekTo(session.effectTime());
+    }
+
+    public void setPositionOffset(double dx, double dy, double dz) {
+        setTransform(dx, dy, dz, space.yawDeg);
     }
 
     public void setYawOffsetDeg(double deg) {
-        space.setYawOffsetDeg(deg);
-        if (isPaused()) seekTo(session.effectTime());
+        setTransform(space.offX, space.offY, space.offZ, deg);
     }
 
     public void resetTransform() {
-        space.offX = 0.0;
-        space.offY = 0.0;
-        space.offZ = 0.0;
-        space.setYawOffsetDeg(0.0);
-        if (isPaused()) seekTo(session.effectTime());
+        setTransform(0.0, 0.0, 0.0, 0.0);
     }
 
     public List<String> availableSignals() {
@@ -194,6 +198,10 @@ public final class VfxPlayback {
         return out;
     }
 
+    void throwIfFailed() {
+        if (session.state() == SkillSession.State.FAILED) throw session.failure();
+    }
+
     public boolean tick(ClientLevel level) {
         boolean synced = serverStartTick != Long.MIN_VALUE;
         long gameTime = synced ? level.getGameTime() : 0L;
@@ -204,9 +212,7 @@ public final class VfxPlayback {
         }
         space.setLevel(level);
         space.syncWithEntity(level);
-        if (session.state() == SkillSession.State.FAILED) {
-            throw session.failure();
-        }
+        throwIfFailed();
         if (session.state() == SkillSession.State.PAUSED) {
             return true;
         }
@@ -216,9 +222,7 @@ public final class VfxPlayback {
             space.shiftTickAnchor();
             stepOneGameTickWithSubsteps(TICK_SECONDS, space.anchorEntityId >= 0);
         }
-        if (session.state() == SkillSession.State.FAILED) {
-            throw session.failure();
-        }
+        throwIfFailed();
         return synced || session.state() == SkillSession.State.RUNNING || session.state() == SkillSession.State.PAUSED;
     }
 
@@ -254,8 +258,7 @@ public final class VfxPlayback {
     }
 
     void useHandAnchor(boolean offHand) {
-        space.fromHand = true;
-        space.offHand = offHand;
+        space.useHandAnchor(offHand);
     }
 
     void configureOrbit(VfxPayloads.OrbitMotion orbit, Vec3 initialCenter) {
@@ -269,12 +272,23 @@ public final class VfxPlayback {
     }
 
     void beginSynced(VfxPayloads.Start start, long gameTime) {
+        beginSynced(start, gameTime, null);
+    }
+
+    void beginSynced(VfxPayloads.Start start, long gameTime, VfxPlayback previous) {
+        // A duplicate tracking snapshot replaces the simulation, not the one-shot impulse.
+        pendingStartCue = previous == null || previous.serverStartTick != start.startGameTime()
+                || previous.pendingStartCue;
         heldAtEnd = start.holdAtEnd();
         if (heldAtEnd) session.holdIsolatedEnd();
         serverStartTick = start.startGameTime();
         serverExpiryTick = start.expiresAtGameTime();
         simulatedServerTick = serverStartTick;
-        catchupTargetTick = lastCatchupGameTime = Long.MIN_VALUE;
+        // If the packet arrived ahead of the client clock, hide the provisional frame.
+        // Rebuild t=0 once at activation so an entity that moved while waiting is sampled there.
+        replaySyncedInputs = gameTime < serverStartTick;
+        catchupTargetTick = replaySyncedInputs ? serverStartTick : Long.MIN_VALUE;
+        lastCatchupGameTime = Long.MIN_VALUE;
         if (start.anchorPose() != null) {
             if (start.anchorPose().action() == VfxPayloads.ControlAction.WORLD_POSITION) {
                 if (space.orbitMotion != null) {
@@ -290,6 +304,14 @@ public final class VfxPlayback {
         }
         for (var input : start.history()) acceptSyncedInput(input);
         advanceSynced(gameTime);
+    }
+
+    void playStartCueIfDue(long gameTime, Vec3 listener) {
+        if (!pendingStartCue || gameTime < serverStartTick) return;
+        pendingStartCue = false;
+        if (listener == null || gameTime >= serverExpiryTick || gameTime - serverStartTick > 4L || !isRenderable()) return;
+        Vec3 origin = space.initialOrigin;
+        ClientCameraShake.onVfxCue(asset, origin.x, origin.y, origin.z, listener.x, listener.y, listener.z);
     }
 
     void acceptSyncedInput(VfxPayloads.Control input) {
@@ -320,7 +342,12 @@ public final class VfxPlayback {
         switch (input.action()) {
             case SIGNAL -> session.scheduleSignal(elapsed, new SignalPayload(input.textArg(), Map.of(),
                     toCoreVector(input.targetPoint()), toCoreVector(input.worldForward())));
-            case SET_PARAM -> session.scheduleParam(elapsed, input.textArg(), input.numericArg());
+            case SET_PARAM -> {
+                // Stage size updates can target assets with no matching parameter. Nothing
+                // enters the session timeline in that case, so there is nothing to rewind.
+                if (!definition.params().containsKey(input.textArg())) return;
+                session.scheduleParam(elapsed, input.textArg(), input.numericArg());
+            }
             case REDIRECT -> session.scheduleAnchor(elapsed + input.numericArg() * TICK_SECONDS,
                     toCoreVector(input.targetPoint()), toCoreVector(input.worldForward()));
             case STOP, ANCHOR_POSE, WORLD_POSITION, EXTEND -> throw new IllegalArgumentException("Unexpected timed VFX input");
@@ -494,8 +521,7 @@ public final class VfxPlayback {
         }
         var updated = new VfxPlayback(id, asset, edited, null, looping, space.anchorEntityId, space.fromEyes,
                 origin, placement, Map.of());
-        updated.setPositionOffset(offsetX(), offsetY(), offsetZ());
-        updated.setYawOffsetDeg(yawOffsetDeg());
+        updated.setTransform(offsetX(), offsetY(), offsetZ(), yawOffsetDeg());
         updated.space.setLevel(space.terrainLevel);
         if (!updated.session.restorePreviewFrom(session, SUBSTEP_SECONDS)) return null;
         updated.captureInitialSubSnapshots();
@@ -511,6 +537,7 @@ public final class VfxPlayback {
     }
 
     public void stop() {
+        pendingStartCue = false;
         session.stop();
     }
 
@@ -999,7 +1026,7 @@ public final class VfxPlayback {
         int limit = geometry.remainingVolumeQuads(useSoftVolume);
         if (volumeSlicer == null) {
             volumeSlicer = new VolumeSlicer();
-            volumeQuads = new VolumeSlicer.QuadOutput(raymarchAvailable ? 129 : 2048);
+            volumeQuads = VolumeSlicer.QuadOutput.cameraRelative(raymarchAvailable ? 129 : 2048);
         }
         if (raymarchAvailable) {
             // Keep overflow cheap even if every volume after the quota uses slices.
@@ -1021,13 +1048,13 @@ public final class VfxPlayback {
             int c2 = color(volumeQuads.va(v + 2), volumeQuads.vr(v + 2), volumeQuads.vg(v + 2), volumeQuads.vb(v + 2));
             int c3 = color(volumeQuads.va(v + 3), volumeQuads.vr(v + 3), volumeQuads.vg(v + 3), volumeQuads.vb(v + 3));
             if (useSoftVolume) {
-                geometry.softVolumeQuad(
+                geometry.softVolumeQuadRelative(
                         volumeQuads.vx(v),     volumeQuads.vy(v),     volumeQuads.vz(v),     c0,
                         volumeQuads.vx(v + 1), volumeQuads.vy(v + 1), volumeQuads.vz(v + 1), c1,
                         volumeQuads.vx(v + 2), volumeQuads.vy(v + 2), volumeQuads.vz(v + 2), c2,
                         volumeQuads.vx(v + 3), volumeQuads.vy(v + 3), volumeQuads.vz(v + 3), c3);
             } else {
-                geometry.volumeQuad(smokeBatch,
+                geometry.volumeQuadRelative(smokeBatch,
                         volumeQuads.vx(v),     volumeQuads.vy(v),     volumeQuads.vz(v),     c0,
                         volumeQuads.vx(v + 1), volumeQuads.vy(v + 1), volumeQuads.vz(v + 1), c1,
                         volumeQuads.vx(v + 2), volumeQuads.vy(v + 2), volumeQuads.vz(v + 2), c2,
@@ -1322,22 +1349,31 @@ public final class VfxPlayback {
             if (anchorEntityId < 0 || level == null || handoffFrozen || serverPose) return;
             Entity target = level.getEntity(anchorEntityId);
             if (target == null) return;
+            syncEntityAnchor(target);
+        }
+
+        void useHandAnchor(boolean offHand) {
+            this.fromHand = true;
+            this.offHand = offHand;
+        }
+
+        void syncEntityAnchor(Entity target) {
             if (fromHand) {
-                ClientEntityAttachedVfx.sampleLiveWeaponPose(
-                        target, offHand, 1.0f, 0.0, 1.0, EnginePayloads.TRAIL_THRUST, handPoseScratch);
-                double hx = handPoseScratch[0], hy = handPoseScratch[1], hz = handPoseScratch[2];
-                double dx = handPoseScratch[3] - hx, dy = handPoseScratch[4] - hy, dz = handPoseScratch[5] - hz;
-                double dLen = Math.hypot(Math.hypot(dx, dy), dz);
-                if (dLen > 1e-5) {
-                    syncLivePose(hx, hy, hz, Placement.facing(new Vec3(dx / dLen, dy / dLen, dz / dLen)));
-                } else {
-                    syncLivePoseYawPitch(hx, hy, hz, target.getYRot(), target.getXRot());
-                }
+                sampleHandAnchor(target, 1.0F);
+                syncLivePoseYawPitch(handPoseScratch[0], handPoseScratch[1], handPoseScratch[2],
+                        target.getViewYRot(1.0F), target.getViewXRot(1.0F));
                 return;
             }
             float yaw = fromEyes ? target.getYRot() : (Float.isNaN(fixedEntityYaw) ? target.getYRot() : fixedEntityYaw);
             float pitch = fromEyes ? target.getXRot() : 0.0f;
             syncLivePoseYawPitch(target.getX(), fromEyes ? target.getEyeY() : target.getY(), target.getZ(), yaw, pitch);
+        }
+
+        // The thrust pose uses the entity's view yaw/pitch for its forward axis. Use those
+        // angles directly at both sample rates, including when looking straight up or down.
+        private void sampleHandAnchor(Entity target, float fraction) {
+            ClientEntityAttachedVfx.sampleLiveWeaponPose(
+                    target, offHand, fraction, 0.0, 1.0, EnginePayloads.TRAIL_THRUST, handPoseScratch);
         }
 
         void useServerPose(Vec3 origin, Placement placement) {
@@ -1467,6 +1503,16 @@ public final class VfxPlayback {
             if (anchorEntityId < 0 || handoffFrozen || serverPose || terrainLevel == null || !hasTickHistory) return;
             Entity target = terrainLevel.getEntity(anchorEntityId);
             if (target == null) return;
+            applyEntityAnchor(snapshot, tickAlpha, fraction, target);
+        }
+
+        void applyEntityAnchor(RenderSnapshot snapshot, double tickAlpha, float fraction, Entity target) {
+            if (fromHand) {
+                sampleHandAnchor(target, fraction);
+                applyLiveEntityPoseToSnapshot(snapshot, tickAlpha, handPoseScratch[0], handPoseScratch[1],
+                        handPoseScratch[2], target.getViewYRot(fraction), target.getViewXRot(fraction));
+                return;
+            }
             double liveX = net.minecraft.util.Mth.lerp(fraction, target.xo, target.getX());
             double liveY = net.minecraft.util.Mth.lerp(fraction, target.yo, target.getY())
                     + (fromEyes ? target.getEyeHeight() : 0.0);

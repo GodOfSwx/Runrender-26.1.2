@@ -1,0 +1,47 @@
+{
+  "valid": [
+    {"particle":{"lifetime":1}},
+    {"particle":{"lifetime":1,"tiles":8,"sizeJitter":0.95}},
+    {"motion":{"sizeJitter":0.95},"particle":{"lifetime":1,"tiles":1}},
+    {"motion":{"sizeJitter":-1},"particle":{"lifetime":1,"sizeJitter":0}},
+    {"motion":{"sizeJitter":1},"particle":{"lifetime":1,"sizeJitter":0.5}},
+    {"particle":{"lifetime":1,"mesh":{"resource":"test:models/rock.obj","orientation":"velocity","forwardAxis":"+x"}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"cube","resource":"ignored by shape"}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"SpHeRe","facets":6}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"SPHERE","facets":48}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"CONE","facets":3}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"CYLINDER","facets":64}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"TORUS","segments":6,"tubeSegments":4}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"torus","radius":0.05,"tubeRadius":0.01}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"Arc_Blade","segments":4,"thickness":2,"arcAngle":5}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"ARC_BLADE","arcAngleDeg":360,"arcAngle":0,"width":2.09}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"RING_SHELL","segments":6,"profileSegments":24,"width":1.9,"thickness":4}}}
+  ],
+  "invalid": [
+    {"particle":{"lifetime":1,"tiles":0}},
+    {"particle":{"lifetime":1,"tiles":9}},
+    {"particle":{"lifetime":1,"sizeJitter":0.951}},
+    {"motion":{"sizeJitter":0.951},"particle":{"lifetime":1}},
+    {"motion":{"sizeJitter":"1"},"particle":{"lifetime":1,"sizeJitter":0}},
+    {"particle":{"lifetime":1,"mesh":{}}},
+    {"particle":{"lifetime":1,"mesh":{"resource":"missing_namespace"}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"UNKNOWN","resource":"demo:ok"}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"SPHERE","facets":5}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"sphere","facets":49}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"CONE","facets":2}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"TORUS","segments":5}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"TORUS","tubeRadius":0.735}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"TORUS","radius":0.2}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"ARC_BLADE","thickness":2.001}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"ARC_BLADE","arcAngleDeg":0,"arcAngle":90}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"ARC_BLADE","width":2.1}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"RING_SHELL","segments":5}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"RING_SHELL","width":2}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"RING_SHELL","radius":0.1}}}
+  ],
+  "loaderOnlyInvalid": [
+    {"particle":{"lifetime":1,"mesh":{"shape":"TORUS","radius":1,"tubeRadius":0.98}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"ARC_BLADE","radius":1,"width":2}}},
+    {"particle":{"lifetime":1,"mesh":{"shape":"RING_SHELL","radius":1,"width":2}}}
+  ]
+}

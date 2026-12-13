@@ -15,11 +15,23 @@ public final class VolumeSlicer {
 
     /** Reusable quad output holding quadCount * 4 vertices laid out in quad corner order (0, 1, 2, 3). */
     public static final class QuadOutput {
+        private final boolean cameraRelative;
         private int quadCap;
         private int quadCount;
         private float[] x, y, z, r, g, b, a;
 
+        /** World-space float positions for callers inspecting the slice lattice. */
         public QuadOutput(int initialQuads) {
+            this(initialQuads, false);
+        }
+
+        /** Positions relative to the camera passed to sliceInto or sliceOverflow. Do not subtract it again. */
+        public static QuadOutput cameraRelative(int initialQuads) {
+            return new QuadOutput(initialQuads, true);
+        }
+
+        private QuadOutput(int initialQuads, boolean cameraRelative) {
+            this.cameraRelative = cameraRelative;
             allocate(Math.max(256, initialQuads));
         }
 
@@ -157,6 +169,13 @@ public final class VolumeSlicer {
         double fwdX = cx - camX;
         double fwdY = cy - camY;
         double fwdZ = cz - camZ;
+        // Translate the center in double precision before adding lattice offsets and
+        // narrowing to float. At the world border a world-space float spans two blocks.
+        if (out.cameraRelative) {
+            cx = fwdX;
+            cy = fwdY;
+            cz = fwdZ;
+        }
         double dist = Math.hypot(Math.hypot(fwdX, fwdY), fwdZ);
         if (dist < 1e-5) {
             fwdX = 0.0; fwdY = 0.0; fwdZ = 1.0;

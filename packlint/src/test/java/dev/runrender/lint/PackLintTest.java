@@ -308,4 +308,30 @@ class PackLintTest {
         put("assets/demo/models/block.json", "{}");
         assertTrue(check(1).contains("No RunRender JSON resources"));
     }
+
+    @Test void warnsOnlyForAnUnavoidableZeroTimeLoopAtDefaultStart() throws IOException {
+        String file = "assets/demo/vdf/flare.vdf.json";
+        String template = """
+                {"vdf_version":2,"id":"demo:flare","initial_phase":"show","phases":{
+                  "show":{"elements":[{"id":"a","plane":{}}],"transitions":[%s]},
+                  "next":{"elements":[{"id":"b","plane":{}}],"next":{"on":"TIME","at":0,"to":"show"}},
+                  "end":{"elements":[{"id":"c","plane":{}}]}
+                }}
+                """;
+        String loop = "{\"on\":\"TIME\",\"at\":0,\"to\":\"next\"}";
+        String exit = "{\"on\":\"TIME\",\"at\":0,\"to\":\"end\"}";
+        String signal = "{\"on\":\"SIGNAL\",\"signal\":\"go\",\"to\":\"end\"}";
+        String later = "{\"on\":\"TIME\",\"at\":0.1,\"to\":\"next\"}";
+        for (String transitions : new String[]{loop, loop + "," + exit, later + "," + loop,
+                loop.replace("next", "show")}) {
+            put(file, template.formatted(transitions));
+            String result = check(0);
+            assertTrue(result.contains("$.phases.show [WARNING]"), result);
+            assertTrue(result.contains("1 warning(s)"), result);
+        }
+        for (String transitions : new String[]{"", later, exit + "," + loop, loop + "," + signal, signal}) {
+            put(file, template.formatted(transitions));
+            assertTrue(check(0).contains("0 warning(s)"), transitions);
+        }
+    }
 }

@@ -19,6 +19,9 @@ public final class TrailBuffer {
     private double[] x, y, z;
     private float[] width, r, g, b, a;
     private int[] lookupByPoolIndex;
+    // Only simulator snapshots need timing. Untimed/manual and presentation buffers stay lean.
+    private double snapshotTime = Double.NaN;
+    private double[] born, expiredThrough;
 
     public TrailBuffer(int initialStrips, int initialPoints) {
         this.stripCap = Math.max(16, initialStrips);
@@ -43,7 +46,20 @@ public final class TrailBuffer {
         Arrays.fill(this.lookupByPoolIndex, -1);
     }
 
+    public void beginSnapshot(double time) {
+        clear();
+        snapshotTime = time;
+    }
+
+    private void ensureTiming() {
+        if (born == null) {
+            born = new double[pointCap];
+            expiredThrough = new double[stripCap];
+        }
+    }
+
     public void clear() {
+        snapshotTime = Double.NaN;
         for (int i = 0; i < stripCount; i++) {
             int p = stripPoolIndex[i];
             if (p >= 0 && p < lookupByPoolIndex.length) {
@@ -72,6 +88,7 @@ public final class TrailBuffer {
         stripTexture = Arrays.copyOf(stripTexture, n);
         stripStart = Arrays.copyOf(stripStart, n);
         stripLength = Arrays.copyOf(stripLength, n);
+        if (expiredThrough != null) expiredThrough = Arrays.copyOf(expiredThrough, n);
         stripCap = n;
     }
 
@@ -86,10 +103,16 @@ public final class TrailBuffer {
         g = Arrays.copyOf(g, n);
         b = Arrays.copyOf(b, n);
         a = Arrays.copyOf(a, n);
+        if (born != null) born = Arrays.copyOf(born, n);
         pointCap = n;
     }
 
     public int beginStrip(int poolIndex, int epoch, int phaseVisit, boolean additive, String texture) {
+        return beginStrip(poolIndex, epoch, phaseVisit, additive, texture, Double.NEGATIVE_INFINITY);
+    }
+
+    public int beginStrip(int poolIndex, int epoch, int phaseVisit, boolean additive, String texture,
+                          double expiredAt) {
         int s = stripCount;
         ensureStripCapacity(s + 1);
         stripCount = s + 1;
@@ -100,6 +123,10 @@ public final class TrailBuffer {
         stripTexture[s] = texture;
         stripStart[s] = pointCount;
         stripLength[s] = 0;
+        if (!Double.isNaN(snapshotTime)) {
+            ensureTiming();
+            expiredThrough[s] = expiredAt;
+        }
         if (poolIndex >= 0) {
             ensurePoolLookup(poolIndex);
             lookupByPoolIndex[poolIndex] = s;
@@ -108,6 +135,11 @@ public final class TrailBuffer {
     }
 
     public void appendPoint(int stripIndex, double px, double py, double pz, float w, float red, float green, float blue, float alpha) {
+        appendPoint(stripIndex, px, py, pz, w, red, green, blue, alpha, snapshotTime);
+    }
+
+    public void appendPoint(int stripIndex, double px, double py, double pz, float w, float red, float green,
+                            float blue, float alpha, double at) {
         int p = pointCount;
         ensurePointCapacity(p + 1);
         pointCount = p + 1;
@@ -119,6 +151,7 @@ public final class TrailBuffer {
         g[p] = green;
         b[p] = blue;
         a[p] = alpha;
+        if (born != null) born[p] = at;
         stripLength[stripIndex]++;
     }
 
@@ -134,12 +167,17 @@ public final class TrailBuffer {
     }
 
     public void copyFrom(TrailBuffer src) {
-        clear();
+        beginSnapshot(src.snapshotTime);
         if (src.stripCount == 0 || src.pointCount == 0) return;
         ensureStripCapacity(src.stripCount);
         ensurePointCapacity(src.pointCount);
         this.stripCount = src.stripCount;
         this.pointCount = src.pointCount;
+        if (!Double.isNaN(snapshotTime)) {
+            ensureTiming();
+            System.arraycopy(src.born, 0, born, 0, pointCount);
+            System.arraycopy(src.expiredThrough, 0, expiredThrough, 0, stripCount);
+        }
         System.arraycopy(src.stripPoolIndex, 0, stripPoolIndex, 0, stripCount);
         System.arraycopy(src.stripEpoch, 0, stripEpoch, 0, stripCount);
         System.arraycopy(src.stripPhaseVisit, 0, stripPhaseVisit, 0, stripCount);
@@ -183,6 +221,10 @@ public final class TrailBuffer {
         }
         return -1;
     }
+
+    double snapshotTime() { return snapshotTime; }
+    double born(int p) { return born[p]; }
+    double expiredThrough(int strip) { return expiredThrough[strip]; }
 
     public int stripCount() { return stripCount; }
     public int pointCount() { return pointCount; }

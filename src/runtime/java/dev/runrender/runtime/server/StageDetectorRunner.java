@@ -295,9 +295,11 @@ final class StageDetectorRunner {
                 return;
             }
 
-            int count = TargetSelector.collectOrdered(inst.posX, inst.posY, inst.posZ,
-                    det.shape() == DetectorSpec.Shape.CYLINDER ? searchR * 1.42 : r,
-                    det.selector(), scratch.candidates, los, det.maxTargets(), scratch.indices);
+            int count = det.shape() == DetectorSpec.Shape.CYLINDER
+                    ? TargetSelector.collectCylinderOrdered(inst.posX, inst.posY, inst.posZ, r,
+                            det.selector(), scratch.candidates, los, det.maxTargets(), scratch.indices)
+                    : TargetSelector.collectOrdered(inst.posX, inst.posY, inst.posZ, r,
+                            det.selector(), scratch.candidates, los, det.maxTargets(), scratch.indices);
             if (count > 0 && !fx.sounds().pulseSound().isBlank()) {
                 playCue(inst.level, inst.posX, inst.posY, inst.posZ, fx.sounds().pulseSound(), SoundEvents.BREEZE_WHIRL, 0.5f, 1.1f);
             }
@@ -429,7 +431,9 @@ final class StageDetectorRunner {
         if (len <= 0.0) return;
 
         Vec3 end = muzzle.add(aim.scale(len));
-        AABB sweepBox = new AABB(muzzle, end).inflate(ca.hitRadius() + 0.35);
+        double hitRadius = ca.hitRadius() * inst.context.radiusMultiplier();
+        // Keep the original candidate padding, but never query a narrower box than the amplified beam.
+        AABB sweepBox = new AABB(muzzle, end).inflate(Math.max(ca.hitRadius(), hitRadius) + 0.35);
         List<Entity> candidates = collectNearby(inst.level, sweepBox, caster, inst.casterUuid, inst.spec, inst, false);
         if (candidates.isEmpty()) return;
 
@@ -448,7 +452,7 @@ final class StageDetectorRunner {
                 LivingEntity target = (LivingEntity) candidates.get(i);
                 TargetSelector.Candidate cand = scratch.candidates.get(i);
                 if (!TargetSelector.matchesCondition(cand, det.selector())) continue;
-                AABB hitbox = target.getBoundingBox().inflate(ca.hitRadius() * inst.context.radiusMultiplier());
+                AABB hitbox = target.getBoundingBox().inflate(hitRadius);
                 if (!hitbox.contains(muzzle) && hitbox.clip(muzzle, end).isEmpty()) continue;
                 if (!CombatResolver.tryClaimHitIcd(st, target, inst, now)) continue;
 

@@ -305,6 +305,27 @@ final class SkillEngineRulesTest {
     }
 
     @Test
+    void throttlingSkipsOnlyIntermediateEnergyUpdates() {
+        var pool = new EnergyPool(new SkillSpec.EngineResourceConfig(10.0, 0.75, ""));
+        UUID exact = UUID.randomUUID();
+        UUID crossing = UUID.randomUUID();
+        UUID partial = UUID.randomUUID();
+        UUID frozen = UUID.randomUUID();
+        assertTrue(pool.trySpend(exact, 0.75, 10));
+        assertTrue(pool.trySpend(crossing, 0.50, 10));
+        assertTrue(pool.trySpend(partial, 2.25, 10));
+        assertTrue(pool.trySpend(frozen, 0.75, 10));
+        pool.freeze(frozen, 10);
+        assertEquals(List.of(exact, crossing), pool.tick(11, false));
+        assertEquals(8.5, pool.current(partial, 11));
+        assertTrue(pool.tick(11, false).isEmpty());
+        assertEquals(List.of(partial), pool.tick(12));
+        assertEquals(List.of(partial), pool.tick(13, false));
+        assertTrue(pool.tick(14).isEmpty());
+        assertEquals(9.25, pool.current(frozen, 14));
+    }
+
+    @Test
     void chargeSessionsEnforceCorrelationEarlyTapAndCooldownCommit() {
         var stage = new SkillStageSpec(
                 "main", 16, 0, "",
