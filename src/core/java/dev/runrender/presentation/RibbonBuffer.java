@@ -187,7 +187,6 @@ public final class RibbonBuffer {
     ) {
         int s = stripCount;
         ensureStripCapacity(s + 1);
-        stripCount = s + 1;
         elementSlot[s] = elSlot;
         phaseVisit[s] = visit;
         stripSeq[s] = seq;
@@ -203,7 +202,9 @@ public final class RibbonBuffer {
         texture[s] = tex;
         stripStart[s] = pointCount;
         stripLength[s] = 0;
+        // A growth rehash visits [0, stripCount). Do not include the pending strip twice.
         indexStrip(s);
+        stripCount = s + 1;
         return s;
     }
 

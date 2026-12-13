@@ -628,6 +628,11 @@ final class StageRunner {
             }
         }
         ServerPlayer sp = caster instanceof ServerPlayer pCaster ? pCaster : null;
+        // The instance ID survives the switch, but the window belongs to the outgoing stage.
+        // Clear it before initialization so an eligible successor can arm its own window.
+        if (inst.spec.recast().enabled()) {
+            st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
+        }
         if (!StageInitializer.initStage(st, inst, sp, false, p, new Vec3(inst.dirX, inst.dirY, inst.dirZ),
                 new Vec3(inst.dirX, 0.0, inst.dirZ), null, now)) {
             abortAfterPairCleanup(st, inst);

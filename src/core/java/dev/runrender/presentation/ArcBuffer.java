@@ -149,7 +149,6 @@ public final class ArcBuffer {
     ) {
         int s = stripCount;
         ensureStripCapacity(s + 1);
-        stripCount = s + 1;
         elementSlot[s] = elSlot;
         phaseVisit[s] = visit;
         arcId[s] = id;
@@ -162,7 +161,9 @@ public final class ArcBuffer {
         branchDepth[s] = (byte) Math.clamp(stripBranchDepth, 0, 7);
         nodeStart[s] = totalNodeCount;
         nodeCount[s] = 0;
+        // A growth rehash visits [0, stripCount). Do not include the pending strip twice.
         indexStrip(s);
+        stripCount = s + 1;
         return s;
     }
 
