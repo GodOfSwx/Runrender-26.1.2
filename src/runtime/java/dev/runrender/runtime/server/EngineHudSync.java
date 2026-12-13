@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.BiFunction;
 
@@ -111,7 +112,9 @@ final class EngineHudSync {
                     fullHud.add(id);
                 } else {
                     var sent = st.sentPreviews.get(id);
-                    if (sent == null || !sent.dynamic()) continue;
+                    if ((sent == null || !sent.dynamic())
+                            && !idleQuotesNeedPoll(entry.getValue(), SkillCatalog.all(),
+                                    st.status.cooldownHaste(id, now) != 0.0)) continue;
                 }
                 recipients.add(id);
             }
@@ -124,12 +127,60 @@ final class EngineHudSync {
         }
     }
 
+    // Armed recasts and active combos already have timers and take the full-HUD path.
+    // While idle, only the first combo price is relevant, not a later step or the root cost.
+    private static boolean idleCostVaries(SkillSpec skill) {
+        var chain = skill.comboChain();
+        var cost = chain.enabled() ? chain.step(0).energyCostExpr() : skill.energyCostExpr();
+        return !cost.isConstant();
+    }
+
+    static boolean idleQuotesNeedPoll(EnginePayloads.DockSync dock, Map<String, SkillSpec> skills, boolean haste) {
+        var slots = dock.activeSlots();
+        for (int i = 0; i < slots.size(); i++) {
+            var slot = slots.get(i);
+            var skill = skills.get(slot.skillId());
+            if (skill == null) continue;
+            if (idleCostVaries(skill) || !skill.cooldownExpr().isConstant()) return true;
+            // Haste can modify a fixed cooldown. Also catch the first poll after haste ends.
+            if (slot.cooldownTotalTicks() != skill.cooldownTicks() || (haste && skill.cooldownTicks() > 0)) return true;
+        }
+        return false;
+    }
+
     private static void syncPeriodic(EngineServerState st, ServerPlayer player, boolean fullHud, long now) {
         if (fullHud) {
             syncHud(st, player, "");
-        } else {
-            // Caster HP and stacks may change even at full energy with no HUD timers.
-            syncPreview(st, player, SkillCatalog.get(getSelectedSkillId(st, player.getUUID())), now);
+            return;
+        }
+        UUID id = player.getUUID();
+        var dock = st.sentDocks.get(id);
+        // Compare primitives before rebuilding any snapshots. A dock-only price change must
+        // not publish an empty-feedback HUD in response to a previous cast rejection.
+        boolean dockChanged = false;
+        var slots = dock.activeSlots();
+        for (int i = 0; i < slots.size(); i++) {
+            var slot = slots.get(i);
+            var skill = SkillCatalog.get(slot.skillId());
+            if (skill == null) continue;
+            if (slot.cooldownTotalTicks() != EngineExprSupport.evalCooldownTicks(st, skill, player, 0, now)) {
+                if (skill.id().equals(getSelectedSkillId(st, id))) {
+                    syncHud(st, player, "", now); // Selected cooldown is also part of HudSync.
+                    return;
+                }
+                dockChanged = true;
+            } else if (!dockChanged && idleCostVaries(skill)
+                    && slot.energyCost() != castEnergyCost(st, player, skill, 0, now)) {
+                dockChanged = true;
+            }
+        }
+        if (dockChanged) {
+            syncDock(st, player, SkillCatalog.orderedIds(), dock.selectedIndex(), st.combos.active(id, now),
+                    st.sustains.active(id), now);
+        }
+        var sent = st.sentPreviews.get(id);
+        if (sent != null && sent.dynamic()) {
+            syncPreview(st, player, SkillCatalog.get(getSelectedSkillId(st, id)), now);
         }
     }
 
@@ -169,7 +220,10 @@ final class EngineHudSync {
 
     static void syncHud(EngineServerState st, ServerPlayer player, String feedbackKey) {
         if (player == null || player.connection == null) return;
-        long now = player.level().getGameTime();
+        syncHud(st, player, feedbackKey, player.level().getGameTime());
+    }
+
+    private static void syncHud(EngineServerState st, ServerPlayer player, String feedbackKey, long now) {
         String skillId = getSelectedSkillId(st, player.getUUID());
         List<String> order = SkillCatalog.orderedIds();
         int idx = order.isEmpty() ? 0 : (Math.max(0, order.indexOf(skillId)) + 1);
@@ -358,16 +412,20 @@ final class EngineHudSync {
             // TOO_EARLY previews the upcoming recast cost without consuming or bypassing the delay.
             var recast = st.recasts.peek(playerId, sid, now);
             eCost = EngineExprSupport.evalRecastEnergyCost(st, s, recast.spec(), player, now);
-        } else if (s.comboChain().enabled()) {
-            eCost = EngineExprSupport.evalComboStepEnergyCost(st, s, s.comboChain().step(cStep), cStep, player, now);
         } else {
-            eCost = EngineExprSupport.evalEnergyCost(st, s, player, 0, now);
+            eCost = castEnergyCost(st, player, s, cStep, now);
         }
         boolean sustaining = activeSustain != null && sid.equals(activeSustain.skillId());
         byte mode = resolveCastMode(s);
         return new EnginePayloads.ActiveSlotHud(
                 sid, s.displayName(), mode, eCost, cdRem, cdTot,
                 avail, s.maxCharges(), recastExpires, cStep, cTotal, cExpires, sustaining);
+    }
+
+    private static double castEnergyCost(EngineServerState st, ServerPlayer player, SkillSpec skill, int step, long now) {
+        return skill.comboChain().enabled()
+                ? EngineExprSupport.evalComboStepEnergyCost(st, skill, skill.comboChain().step(step), step, player, now)
+                : EngineExprSupport.evalEnergyCost(st, skill, player, 0, now);
     }
 
     private static byte resolveCastMode(SkillSpec spec) {

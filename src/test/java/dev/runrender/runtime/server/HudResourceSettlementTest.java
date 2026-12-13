@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -89,5 +90,40 @@ final class HudResourceSettlementTest {
         assertEquals(10, state.energy.current(id, 5));
         assertEquals(List.of(progressing), recipients(6));
         assertTrue(recipients(7).isEmpty());
+    }
+
+    @Test
+    void idleQuotesIgnoreOffDockSkillsAndLaterComboPricesUntilVisible() {
+        var fixed = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:combo","energy_cost":"caster.hp",
+                 "stages":[{"id":"a","motion":{"mode":"STRAIGHT"}},{"id":"b","motion":{"mode":"STRAIGHT"}}],
+                 "combo_chain":{"steps":[{"stage":"a","energy_cost":7},{"stage":"b","energy_cost":"caster.hp"}]},
+                 "vfx":{"asset":"test:sample"}}
+                """);
+        var variable = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:other","energy_cost":2,
+                 "stages":[{"id":"a","motion":{"mode":"STRAIGHT"}},{"id":"b","motion":{"mode":"STRAIGHT"}}],
+                 "combo_chain":{"steps":[{"stage":"a","energy_cost":"caster.hp"},{"stage":"b","energy_cost":2}]},
+                 "vfx":{"asset":"test:sample"}}
+                """);
+        var catalog = Map.of(fixed.id(), fixed, variable.id(), variable);
+        assertTrue(EngineHudSync.catalogOption(fixed).dynamicEnergyCost(), "Catalog considers later steps too");
+        assertFalse(EngineHudSync.idleQuotesNeedPoll(visible(fixed), catalog, false));
+        assertTrue(EngineHudSync.idleQuotesNeedPoll(visible(variable), catalog, false));
+        assertFalse(EngineHudSync.idleQuotesNeedPoll(visible(variable), Map.of(), false), "Removed on reload");
+    }
+
+    @Test
+    void idleCooldownExpressionAloneNeedsPolling() {
+        var skill = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:cooldown","energy_cost":2,"cooldown_ticks":"caster.hp",
+                 "stage":{"motion":{"mode":"STATIONARY"}},"vfx":{"asset":"test:sample"}}
+                """);
+        assertTrue(EngineHudSync.idleQuotesNeedPoll(visible(skill), Map.of(skill.id(), skill), false));
+    }
+
+    private EnginePayloads.DockSync visible(SkillSpec skill) {
+        var slot = EngineHudSync.activeSlot(state, id, null, skill, null, null, 0);
+        return new EnginePayloads.DockSync(List.of(slot), 0, 0, 2, List.of(), 0);
     }
 }

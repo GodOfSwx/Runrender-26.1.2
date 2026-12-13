@@ -1,0 +1,12 @@
+{
+  "schema_version": 2,
+  "id": "runrender:zz_idle_quote_gt",
+  "energy_cost": "caster.hp * 6 - caster.stacks('runrender:discount_gt') * 2",
+  "cooldown_ticks": "caster.hp * 2",
+  "stage": {
+    "motion": { "mode": "STATIONARY", "cast_range": 4.0 },
+    "detector": { "shape": "POINT_SPHERE", "radius": 1.0 },
+    "cadence": { "mode": "PERIODIC", "duration_ticks": 20, "interval_ticks": 5 }
+  },
+  "vfx": { "asset": "runrender:arcane_lance" }
+}
