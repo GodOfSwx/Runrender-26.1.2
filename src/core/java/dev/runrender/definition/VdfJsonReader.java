@@ -54,7 +54,7 @@ public final class VdfJsonReader {
             "maxPoints", "spacing", "lifetime", "widthOverLife", "colorOverLife",
             "facing", "tileLength", "uvTileLength", "tubeSides", "sides", "style", "subdivisions", "edgeSoftness", "uvScroll", "twistRate");
     private static final Set<String> BEAM_BILLBOARD_KEYS = Set.of("width", "length", "height", "spin", "beam");
-    private static final Set<String> EMIT_KEYS = Set.of("burst", "rate", "motion", "particle");
+    private static final Set<String> EMIT_KEYS = Set.of("burst", "rate", "ratePlacement", "motion", "particle");
     private static final Set<String> MOTION_KEYS = Set.of(
             "shape", "spread", "vel", "velJitter", "accel", "drag", "radialSpeed", "spinSpeed",
             "turbulence", "terrainTint", "sizeJitter", "seed", "vortex", "bounce");
@@ -765,6 +765,12 @@ public final class VdfJsonReader {
         onlyKeys(o, EMIT_KEYS, path);
         int burst = emitterInt(o, "burst", 0, 0, VdfLimits.MAX_BURST_PER_PHASE, path);
         ScalarExpr rate = o.has("rate") ? VdfExprParser.parseScalar(o.get("rate"), path + ".rate") : ScalarExpr.constant(0.0);
+        String placement = o.has("ratePlacement") ? str(o, "ratePlacement", path + ".ratePlacement") : "ENDPOINT";
+        EmitterSpec.RatePlacement ratePlacement = switch (placement) {
+            case "ENDPOINT" -> EmitterSpec.RatePlacement.ENDPOINT;
+            case "BIRTH_TIME" -> EmitterSpec.RatePlacement.BIRTH_TIME;
+            default -> throw new VdfException("DEF_EMIT", path + ".ratePlacement", "Expected ENDPOINT or BIRTH_TIME");
+        };
         JsonObject mo = optObj(o, "motion", path + ".motion");
         if (mo != null) onlyKeys(mo, MOTION_KEYS, path + ".motion");
         String mp = path + ".motion";
@@ -900,7 +906,7 @@ public final class VdfJsonReader {
         }
         return new EmitterSpec.Spec(burst, rate, spShape, spread, vel, jitter, accel, drag, seed, cap, pLife,
                 simSpace, sz, al, col, trail, vortex, radialSpeed, spinSpeed, turbulence, bounce, pMesh,
-                terrainTint, tiles, sizeJitter);
+                terrainTint, tiles, sizeJitter, ratePlacement);
     }
 
     private static String parseMeshResourceId(JsonObject mo, String mp, String errorCode) {

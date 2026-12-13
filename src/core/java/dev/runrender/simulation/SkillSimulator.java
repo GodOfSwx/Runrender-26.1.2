@@ -47,6 +47,7 @@ public final class SkillSimulator {
     private final ArcGenerator arcs = new ArcGenerator();
     private final ReusableEvalContext evalCtx = new ReusableEvalContext();
     private final ReusableEvalContext subCtx = new ReusableEvalContext();
+    private final RateOrigins rateOrigins = new RateOrigins();
 
     private final double[] tmpPos = new double[3];
     private final double[] tmpOffset = new double[3];
@@ -249,8 +250,17 @@ public final class SkillSimulator {
                 EmitterSpec.Spec em = el.emitter();
                 double rate = em.rate().eval(evalCtx, errorTag);
                 double uniScale = (Math.abs(tmpScale[0]) + Math.abs(tmpScale[1]) + Math.abs(tmpScale[2])) / 3.0;
+                // Ground-follow needs a resolved surface (or a gap), not an interpolated
+                // height. Terrain-texture hits also decide whether to consume UV RNG draws.
+                RateOrigins sampler = null;
+                if (em.ratePlacement() == EmitterSpec.RatePlacement.BIRTH_TIME && !ground.enabled()
+                        && (em.mesh() == null || !em.mesh().terrainTexture())) {
+                    sampler = rateOrigins;
+                    sampler.element = el;
+                    sampler.endAge = Math.min(ratePhaseTime - el.startDelay(), el.duration());
+                }
                 particles.emitForElement(emitterSlot, phaseVisit, em, mat,
-                        tmpPos[0], tmpPos[1], tmpPos[2], uniScale, rr, gg, bb, aa, rate, emitDt, space);
+                        tmpPos[0], tmpPos[1], tmpPos[2], uniScale, rr, gg, bb, aa, rate, emitDt, space, sampler);
             }
             if (!isActive) {
                 // Spawned particles can outlive the element. Its visual and anchor cannot.
@@ -343,6 +353,24 @@ public final class SkillSimulator {
         out.arcs().clear();
         particles.exportTo(out.particles(), out.trails());
         ribbons.exportTo(out.ribbons());
+    }
+
+    /** Synchronous scratch sampler: use the current transform, never bridge two anchor poses. */
+    private final class RateOrigins implements ParticleSimulator.BirthSampler {
+        private SkillDefinition.ElementSpec element;
+        private double endAge;
+
+        @Override
+        public void sample(double lag, double[] out) {
+            double age = Math.max(0.0, endAge - lag);
+            double progress = age / element.duration();
+            element.path().sampleInto(progress, out, subBasis);
+            // The rate window may close at an exact transition slightly beyond the head clock.
+            double delta = age - evalCtx.elementAge;
+            subCtx.set(evalCtx.effectTime + delta, evalCtx.phaseTime + delta, age, progress,
+                    evalCtx.paramNames, evalCtx.paramValues, evalCtx.paramCount);
+            resolveWorldPointWithOffset(element, out, subOffset, subCtx, element.id());
+        }
     }
 
     private void pushRibbonSubsamples(

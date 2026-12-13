@@ -533,6 +533,11 @@
           "properties": {
             "burst": { "type": "integer", "minimum": 0, "maximum": 4096 },
             "rate": { "$ref": "#/$defs/scalarExpr" },
+            "ratePlacement": {
+              "enum": ["ENDPOINT", "BIRTH_TIME"],
+              "default": "ENDPOINT",
+              "description": "BIRTH_TIME samples path and offset at each rate crossing using the current anchor. Placement only: no pre-aging. Burst, ground-follow emitters and particle meshes with terrainTexture retain endpoint placement."
+            },
             "motion": {
               "type": "object",
               "additionalProperties": false,

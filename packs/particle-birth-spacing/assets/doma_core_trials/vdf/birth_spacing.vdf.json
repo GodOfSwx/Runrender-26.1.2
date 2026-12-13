@@ -1,0 +1,51 @@
+{
+  "vdf_version": 2,
+  "id": "doma_core_trials:birth_spacing",
+  "initial_phase": "compare",
+  "paths": {
+    "sweep": { "kind": "LINEAR", "space": "LOCAL", "from": [-3.84, 0, 0], "to": [3.84, 0, 0] }
+  },
+  "materials": {
+    "teal": { "blend": "ADDITIVE", "color": [0.2, 0.9, 0.75, 0.85] }
+  },
+  "phases": {
+    "compare": {
+      "duration": 0.85,
+      "elements": [
+        {
+          "id": "legacy_top",
+          "kind": "EMITTER",
+          "path": "sweep",
+          "offset": [0, 0.4, 0],
+          "duration": 0.32,
+          "material": "teal",
+          "emit": {
+            "rate": 240,
+            "motion": { "shape": "POINT", "vel": [0, 0, 0], "velJitter": [0, 0, 0] },
+            "particle": {
+              "capacity": 96, "lifetime": 0.5, "sizeOverLife": 0.08,
+              "alphaOverLife": [[0, 1], [0.75, 1], [1, 0]]
+            }
+          }
+        },
+        {
+          "id": "birth_time_bottom",
+          "kind": "EMITTER",
+          "path": "sweep",
+          "offset": [0, -0.4, 0],
+          "duration": 0.32,
+          "material": "teal",
+          "emit": {
+            "rate": 240,
+            "ratePlacement": "BIRTH_TIME",
+            "motion": { "shape": "POINT", "vel": [0, 0, 0], "velJitter": [0, 0, 0] },
+            "particle": {
+              "capacity": 96, "lifetime": 0.5, "sizeOverLife": 0.08,
+              "alphaOverLife": [[0, 1], [0.75, 1], [1, 0]]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
