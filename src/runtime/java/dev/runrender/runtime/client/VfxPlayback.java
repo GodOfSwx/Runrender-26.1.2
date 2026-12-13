@@ -149,7 +149,10 @@ public final class VfxPlayback {
     public String currentPhase() { return session.currentPhaseId(); }
     public double phaseTime() { return session.phaseTime(); }
     public double phaseDuration() { return session.phaseDuration(); }
-    double phaseTimelineDuration() { return session.phaseTimelineDuration(); }
+    double timelineDuration() { return session.effectTimelineDuration(); }
+    double timelineTime() {
+        return Math.min(session.isPhaseLocked() ? session.phaseTime() : session.effectTime(), timelineDuration());
+    }
     public double effectTime() { return session.effectTime(); }
     int sessionTickCount() { return session.tickCount(); }
     public SkillSession.State state() { return session.state(); }
@@ -546,8 +549,9 @@ public final class VfxPlayback {
         if (wasPaused) session.setPaused(true);
     }
 
-    void scrubPhase(double fraction) {
-        seekTo(session.effectTimeAtPhaseFraction(fraction));
+    void scrubTimeline(double fraction) {
+        seekTo(session.effectTimeAtEffectFraction(fraction));
+        session.setPaused(true); // Also pause when seeking back from a completed preview.
     }
 
     VfxPlayback reloadedPreview(SkillDefinition edited) {

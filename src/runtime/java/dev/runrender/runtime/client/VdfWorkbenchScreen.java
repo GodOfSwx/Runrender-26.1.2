@@ -1,6 +1,7 @@
 package dev.runrender.runtime.client;
 
 import dev.runrender.model.SkillDefinition;
+import dev.runrender.playback.SkillSession;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.*;
@@ -242,7 +243,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
     private boolean isSelectedRunningUnpaused() {
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
-        return pb != null && !pb.isPaused();
+        return pb != null && pb.state() == SkillSession.State.RUNNING;
     }
 
     private void openParameters() {
@@ -268,7 +269,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
         instantBtn.setMessage(Component.literal(ClientVfxManager.isSingleClickPlay() ? "Chạm phát" : "Nhấp đúp"));
         stackBtn.setMessage(Component.literal(ClientVfxManager.isStackMode() ? "Chồng" : "1 VFX"));
-        boolean playing = pb != null && !pb.isPaused();
+        boolean playing = pb != null && pb.state() == SkillSession.State.RUNNING;
         playBtn.setMessage(Component.literal(layout.compactTransport()
                 ? (playing ? "⏸" : "▶") : (playing ? "⏸ Dừng" : "▶ Chạy")));
         playBtn.active = sel != null;
@@ -389,7 +390,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
     private void playOrPauseSelected() {
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
-        if (pb != null) {
+        if (pb != null && pb.state() != SkillSession.State.COMPLETED) {
             pb.setPaused(!pb.isPaused());
         } else {
             playSelected();
@@ -629,8 +630,8 @@ public final class VdfWorkbenchScreen extends Screen {
 
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
         int tx = layout.scrubberX(), tw = layout.scrubberTrackWidth(), ty = layout.row2Y() + layout.controlHeight() / 2;
-        double curT = pb != null ? pb.phaseTime() : 0.0;
-        double totT = pb != null ? pb.phaseTimelineDuration() : 1.0;
+        double curT = pb != null ? pb.timelineTime() : 0.0;
+        double totT = pb != null ? pb.timelineDuration() : 1.0;
         int fw = totT > 0.0 ? (int) Math.round(tw * Math.clamp(curT / totT, 0.0, 1.0)) : 0;
         g.fill(tx, ty - 2, tx + tw, ty + 2, 0xFF233246);
         if (fw > 0) g.fill(tx, ty - 2, tx + fw, ty + 2, 0xFF66B2FF);
@@ -682,7 +683,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 finishScrub();
                 scrubPlayback = ClientVfxManager.selectedPlayback();
                 if (scrubPlayback != null) {
-                    resumeAfterScrub = !scrubPlayback.isPaused();
+                    resumeAfterScrub = scrubPlayback.state() == SkillSession.State.RUNNING;
                     scrubPlayback.setPaused(true);
                     scrubAt(mx);
                 }
@@ -730,7 +731,7 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private void scrubAt(double mouseX) {
-        scrubPlayback.scrubPhase((mouseX - layout.scrubberX()) / layout.scrubberTrackWidth());
+        scrubPlayback.scrubTimeline((mouseX - layout.scrubberX()) / layout.scrubberTrackWidth());
     }
 
     private void finishScrub() {

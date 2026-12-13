@@ -5,6 +5,7 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.logging.LogUtils;
 import dev.runrender.model.SkillDefinition;
+import dev.runrender.playback.SkillSession;
 import dev.runrender.runtime.RunRenderMod;
 import dev.runrender.runtime.network.VfxPayloads;
 import dev.runrender.runtime.server.SkillCatalog;
@@ -801,8 +802,10 @@ public final class ClientVfxManager {
         if (game.isPaused()) return;
         long perfStart = VfxPerfMonitor.beginSample();
         long heapStart = VfxPerfMonitor.beginHeapSample();
-        tickMap(LOCAL, game.level, true, null);
-        tickMap(SYNCED, game.level, false, game.player.position());
+        VfxPlayback timelinePreview = game.screen instanceof VdfWorkbenchScreen || game.screen instanceof VdfParameterScreen
+                ? selectedPlayback() : null;
+        tickMap(LOCAL, game.level, true, null, timelinePreview);
+        tickMap(SYNCED, game.level, false, game.player.position(), null);
         VfxPerfMonitor.HeapStage.TICK.finish(heapStart);
         VfxPerfMonitor.endTick(perfStart);
         if (LOCAL.isEmpty() && SYNCED.isEmpty()) activeWorld = null;
@@ -815,17 +818,21 @@ public final class ClientVfxManager {
         return size;
     }
 
-    private static void tickMap(Map<?, VfxPlayback> map, ClientLevel level, boolean local, Vec3 listener) {
+    private static void tickMap(Map<?, VfxPlayback> map, ClientLevel level, boolean local, Vec3 listener,
+                                VfxPlayback timelinePreview) {
         int count = copyActive(map);
         long now = level.getGameTime();
         for (int i = 0; i < count; i++) {
             VfxPlayback pb = activeScratch[i];
             activeScratch[i] = null;
             try {
+                // A completed selected preview remains seekable while its editor is open.
+                if (pb == timelinePreview && pb.state() == SkillSession.State.COMPLETED) continue;
                 if (pb.tick(level)) {
                     if (!local) pb.playStartCueIfDue(now, listener);
                     continue;
                 }
+                if (pb == timelinePreview && pb.state() == SkillSession.State.COMPLETED) continue;
                 pb.stop();
             } catch (RuntimeException failure) {
                 LOGGER.error("Removing {} RunRender effect {} ({}) after tick failure",
