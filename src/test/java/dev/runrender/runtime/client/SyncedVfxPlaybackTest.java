@@ -721,6 +721,76 @@ final class SyncedVfxPlaybackTest {
         assertTrue(hold.sessionTickCount() <= 20 * VfxPlayback.SUBSTEPS_PER_TICK);
     }
 
+    private static VfxPlayback orbitWithHandoff(List<VfxPayloads.Control> history, long now) {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:orbit_handoff","initial_phase":"spin","phases":{
+                  "spin":{"duration":2,"elements":[{"id":"orb","duration":2,"plane":{"width":1,"height":1}}],
+                    "transitions":[{"on":"SIGNAL","signal":"land","to":"fixed"}]},
+                  "fixed":{"duration":2,"elements":[{"id":"marker","duration":2,
+                    "path":{"kind":"POINT","space":"LOCAL","offset":[0,0,2]},
+                    "plane":{"width":1,"height":1}}]}
+                }}
+                """);
+        var center = new Vec3(10, 64, 10);
+        var orbit = new VfxPayloads.OrbitMotion(2, 2, 360, 0, 1.5, 2);
+        var start = new VfxPayloads.Start(1, Identifier.parse(def.id()), "", false, 100, 180,
+                VfxPayloads.ANCHOR_WORLD, -1, center.x, center.y, center.z, 0, 0,
+                Map.of(), history, 0, false, null, 0, 0, orbit);
+        var pb = new VfxPlayback(1, start.asset(), def, null, false, -1, false, center,
+                VfxPlayback.Placement.horizontal(0), start.params());
+        pb.configureOrbit(orbit, center);
+        pb.syncAnchor(null, 0);
+        pb.beginSynced(start, now);
+        return pb;
+    }
+
+    private static void assertFixedPose(VfxPlayback pb, VfxPayloads.Control pose) {
+        assertEquals("fixed", pb.currentPhase());
+        assertEquals(pose.targetPoint(), pb.worldAnchorPosition());
+        // Extract a marker two blocks ahead to check the handed-off direction, not just the origin.
+        var expected = pose.targetPoint().add(pose.worldForward().scale(2));
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        for (float fraction : new float[]{0, 1 / 6F, 0.5F, 1}) {
+            var bounds = vertexBounds(pb.extract(camera, fraction, false).batch(null, false));
+            assertEquals(expected.x, bounds.avgX(), 1e-5);
+            assertEquals(expected.z, bounds.avgZ(), 1e-5);
+        }
+    }
+
+    @Test
+    void orbitStopsDrivingThePoseWhenASignalMovesToAFixedStage() {
+        var pb = orbitWithHandoff(List.of(), 104);
+        // At a quarter turn the server hands off the current point and tangent to the new stage.
+        var land = VfxPayloads.Control.signal(1, 105, "land", new Vec3(8, 65.5, 10), new Vec3(0, 0, -1));
+        pb.acceptSyncedInput(land);
+        pb.advanceSynced(105);
+        assertEquals(land.targetPoint(), pb.worldAnchorPosition());
+        pb.advanceSynced(106);
+        assertFixedPose(pb, land);
+        assertEquals(0.05, pb.phaseTime(), 1e-9);
+    }
+
+    @Test
+    void recordedOrbitHandoffSurvivesRewindAndCanBeRedirectedAgain() {
+        var land = VfxPayloads.Control.signal(1, 105, "land", new Vec3(8, 65.5, 10), new Vec3(0, 0, -1));
+        var late = orbitWithHandoff(List.of(land), 108);
+        assertFixedPose(late, land);
+        late.seekTo(0);
+        assertEquals("spin", late.currentPhase());
+        assertEquals(new Vec3(10, 65.5, 12), late.worldAnchorPosition());
+        late.seekTo(0.4);
+        assertFixedPose(late, land);
+
+        var redirect = new VfxPayloads.Control(1, VfxPayloads.ControlAction.REDIRECT, 106, "", 0.5,
+                new Vec3(7, 65.5, 9), new Vec3(1, 0, 0));
+        late.acceptSyncedInput(redirect);
+        late.advanceSynced(108);
+        assertFixedPose(late, redirect);
+        assertEquals(0.15, late.phaseTime(), 1e-9);
+    }
+
     @Test
     void orbitAnchoredPlaybackInterpolatesAroundCenterWithoutTickPackets() {
         var def = VdfJsonReader.load("""

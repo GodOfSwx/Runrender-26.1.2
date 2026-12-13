@@ -4,17 +4,22 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.VisualSpec;
+import net.minecraft.client.renderer.SubmitNodeStorage;
+import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent;
 import org.joml.Quaternionf;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -52,7 +57,7 @@ final class MeshDissolveRuntimeTest {
         geometry.begin(camera());
         double[] localYToWorldX = {0, -1, 0, 1, 0, 0, 0, 0, 1};
         geometry.meshDissolveFallback(mesh, null, 20, 0, 0, 1, 2, 1, localYToWorldX, 0,
-                0xffffffff, 0.75, 0.4, 0, 0, 0.75f);
+                0xffffffff, 0.75, 0.4, false, 0, 0, 0.75f);
         var batch = geometry.batch(null, false);
         assertSame(RenderTypes.debugQuads(), batch.renderType());
         Bounds capture = capture(batch);
@@ -63,7 +68,7 @@ final class MeshDissolveRuntimeTest {
 
         geometry.begin(camera());
         geometry.meshDissolveFallback(mesh, null, 20, 0, 0, 1, 2, 1, localYToWorldX, 0,
-                0xffffffff, 0.75, 0.4, 0, 0, 1f);
+                0xffffffff, 0.75, 0.4, false, 0, 0, 1f);
         assertEquals(0, geometry.meshQuads);
     }
 
@@ -80,11 +85,87 @@ final class MeshDissolveRuntimeTest {
         VfxGeometry geometry = new VfxGeometry(123);
         geometry.begin(camera());
         geometry.meshDissolveFallback(flat, null, 0, 7, 0, 1, 2, 1, IDENTITY, 0,
-                0xffffffff, 0.75, 0.4, 0, 0, 0.5f);
+                0xffffffff, 0.75, 0.4, false, 0, 0, 0.5f);
         Bounds captured = capture(geometry.batch(null, false));
         assertEquals(4, captured.count);
         assertEquals(3.0f, captured.minY, 1e-6f);
         assertEquals(128, captured.minAlpha);
+    }
+
+    @Test
+    void vanillaAdditiveCurveStartsLikeOrdinaryMeshThenFadesAndClears() {
+        ObjMeshCache.putForTest(INLINE_MESH_ID, false, ObjMesh.parse(INLINE_OBJ, null, false));
+        String json = """
+                {"vdf_version":2,"id":"test:glow","phases":{"main":{"duration":2,"elements":[
+                  {"id":"glow","duration":2,"material":{"blend":"ADDITIVE","color":[0.2,0.5,0.8,1]},
+                   "mesh":{"resource":"runrender:models/vfx/inline_crystal.obj","rimStrength":0.6,
+                           "dissolveOverLife":[[0,0],[0.5,1],[1,1]]}}
+                ]}}}
+                """;
+        var camera = camera();
+        camera.pos = new Vec3(0, 0, -5);
+        var plain = playback("glow", VdfJsonReader.load(json.replace("[[0,0],[0.5,1],[1,1]]", "0")));
+        var reference = capture(plain.extract(camera, 1, false).meshBatch(null, true));
+        assertEquals(4, reference.count);
+        assertTrue(reference.minAlpha > 0 && reference.minAlpha < 255, "Rim attenuates face-on additive alpha");
+
+        var effect = playback("glow", VdfJsonReader.load(json));
+        var initial = effect.extract(camera, 1, false);
+        var start = capture(initial.meshBatch(null, true));
+        assertEquals(4, start.count, "An animated dissolve must preserve additive routing even at progress zero");
+        assertEquals(0, capture(initial.batch(null, false)).count);
+        assertEquals(reference.firstTint, start.firstTint, "Use the same additive rim shading");
+        for (int i = 0; i < 10; i++) assertTrue(effect.tick(null));
+        var gpu = effect.extract(camera, 1, true);
+        assertTrue(gpu.gpuMeshDraw(0).additive);
+        assertEquals(0.5f, gpu.gpuMeshDraw(0).dissolve, 1e-6f);
+        var mid = capture(effect.extract(camera, 1, false).meshBatch(null, true));
+        assertEquals(4, mid.count);
+        assertEquals(reference.minY, mid.minY, 1e-6f);
+        assertEquals((reference.minY + reference.maxY) / 2, mid.maxY, 1e-6f);
+        assertEquals(0.5 * reference.minAlpha, mid.minAlpha, 1.0);
+        for (int i = 0; i < 10; i++) assertTrue(effect.tick(null));
+        assertFalse(effect.extract(camera, 1, false).hasGeometry());
+        assertFalse(effect.extract(camera, 1, true).hasGeometry());
+    }
+
+    @Test
+    void sameTextureDissolvesSubmitTranslucentBeforeAdditive() {
+        ObjMeshCache.putForTest(INLINE_MESH_ID, false, ObjMesh.parse(INLINE_OBJ, null, false));
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:layers","phases":{"main":{"duration":1,"elements":[
+                  {"id":"light","material":{"blend":"ADDITIVE","texture":"test:glow.png"},
+                   "mesh":{"resource":"runrender:models/vfx/inline_crystal.obj","dissolveOverLife":0.5}},
+                  {"id":"glass","material":{"blend":"ALPHA","texture":"test:glow.png"},
+                   "mesh":{"resource":"runrender:models/vfx/inline_crystal.obj","dissolveOverLife":0.5}}
+                ]}}}
+                """);
+        var texture = Identifier.parse("test:glow.png");
+        var effect = playback("layers", def);
+        var camera = camera();
+        camera.pos = new Vec3(0, 0, -5);
+        var gpu = effect.extract(camera, 1, true);
+        assertEquals(2, gpu.gpuMeshDrawCount());
+        assertTrue(gpu.gpuMeshDraw(0).additive);
+        assertFalse(gpu.gpuMeshDraw(1).additive);
+
+        var vanilla = effect.extract(camera, 1, false);
+        assertEquals(2, vanilla.texturedQuads());
+        var order = new ArrayList<RenderType>();
+        var collector = new SubmitNodeStorage() {
+            @Override public void submitCustomGeometry(PoseStack pose, RenderType type, CustomGeometryRenderer renderer) {
+                order.add(type);
+            }
+        };
+        vanilla.submit(new SubmitCustomGeometryEvent(null, collector, new PoseStack(), List.of()));
+        var glass = vanilla.batch(texture, false);
+        var light = vanilla.meshBatch(texture, true);
+        assertEquals(List.of(glass.renderType(), light.renderType()), order);
+        assertEquals(4, capture(glass).count);
+        assertEquals(128, capture(glass).minAlpha);
+        var additive = capture(light);
+        assertEquals(4, additive.count);
+        assertTrue(additive.minAlpha > 0 && additive.minAlpha < 128, "Apply the additive rim after fading");
     }
 
     @Test
@@ -247,6 +328,7 @@ final class MeshDissolveRuntimeTest {
     private static final class Bounds implements VertexConsumer {
         int count;
         int minAlpha = 255;
+        int firstTint;
         float minX = Float.POSITIVE_INFINITY, maxX = Float.NEGATIVE_INFINITY;
         float minY = Float.POSITIVE_INFINITY, maxY = Float.NEGATIVE_INFINITY;
 
@@ -263,6 +345,7 @@ final class MeshDissolveRuntimeTest {
             return this;
         }
         @Override public VertexConsumer setColor(int argb) {
+            if (count == 1) firstTint = argb;
             minAlpha = Math.min(minAlpha, ARGB.alpha(argb));
             return this;
         }

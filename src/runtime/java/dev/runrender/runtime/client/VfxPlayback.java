@@ -564,7 +564,9 @@ public final class VfxPlayback {
             double subDt = (s == SUBSTEPS_PER_TICK - 1)
                     ? Math.max(0.0, tickDuration - baseSubDt * (SUBSTEPS_PER_TICK - 1))
                     : baseSubDt;
-            if (syncSubstepPose) {
+            // A world handoff owns the pose from this substep onward. Keep the orbit
+            // configured so a rewind can still reconstruct the motion before the handoff.
+            if (syncSubstepPose && !space.handoffFrozen) {
                 double subFrac = (double) (s + 1) / SUBSTEPS_PER_TICK;
                 if (space.orbitMotion != null) {
                     space.applyOrbitSubstep((space.orbitTickOffset + subFrac) * TICK_SECONDS, subFrac);
@@ -726,7 +728,7 @@ public final class VfxPlayback {
                 } else if (dissolveSpec != null) {
                     geometry.meshDissolveFallback(objMesh, texture, fb.x(i), fb.y(i), fb.z(i),
                             fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i), fb.rawBasis(), i * 9,
-                            argb, fb.geomWidth(i), fb.geomHeight(i), scrollU, scrollV, dissolve);
+                            argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i), scrollU, scrollV, dissolve);
                 } else {
                     boolean translucent = !fb.additive(i) && net.minecraft.util.ARGB.alpha(argb) < GpuMeshCache.TRANSLUCENT_ALPHA_THRESHOLD;
                     var batch = geometry.meshBatch(texture, fb.additive(i), translucent);

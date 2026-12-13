@@ -727,7 +727,11 @@ public final class VfxGeometry {
             double[] basis, int offset,
             double lifeProgress, double timeSec
     ) {
-        if (spec == null || (frame != null && !frame.tryRaymarchVolume())) return false;
+        if (spec == null) return false;
+        double lifeDensity = spec.densityOverLife().sample(lifeProgress);
+        // An already invisible envelope is handled without drawing; false requests slices.
+        if (lifeDensity <= 1e-4) return true;
+        if (frame != null && !frame.tryRaymarchVolume()) return false;
         if (raymarchVolumeCount == raymarchVolumeDraws.length) {
             int oldLen = raymarchVolumeDraws.length;
             raymarchVolumeDraws = Arrays.copyOf(raymarchVolumeDraws, oldLen * 2);
@@ -747,6 +751,7 @@ public final class VfxGeometry {
             d.basis[k] = (float) basis[offset + k];
         }
         d.lifeProgress = lifeProgress;
+        d.lifeDensity = lifeDensity;
         d.timeSec = timeSec;
         volumeQuads += VfxFrameBudget.RAYMARCH_QUADS;
         return true;
@@ -765,7 +770,7 @@ public final class VfxGeometry {
         float relX, relY, relZ;
         double sx, sy, sz;
         final float[] basis = new float[9];
-        double lifeProgress;
+        double lifeProgress, lifeDensity;
         double timeSec;
     }
 
@@ -1560,21 +1565,22 @@ public final class VfxGeometry {
                 baseB * lit + spec + rimBoost * (0.5f + 0.5f * baseB));
     }
 
-    /** Vanilla translucent path for dissolve. Scale local Y around the baked OBJ foot, not its origin. */
+    /** Fade around the baked OBJ foot. Keep the authored blend for both batching and rim shading. */
     void meshDissolveFallback(ObjMesh mesh, Identifier texture, double x, double y, double z,
                               double sx, double sy, double sz, double[] basis, int offset, int tintArgb,
-                              double shading, double rimStrength, float uvOffsetU, float uvOffsetV, float dissolve) {
+                              double shading, double rimStrength, boolean additive,
+                              float uvOffsetU, float uvOffsetV, float dissolve) {
         double visible = 1.0 - Math.clamp(dissolve, 0.0f, 1.0f);
         int alpha = (int) Math.round(ARGB.alpha(tintArgb) * visible);
         if (alpha == 0) return;
         // With no meaningful vertical extent the GPU only fades; match that on the fallback.
         double nextSy = mesh.inverseHeight() > 0 ? sy * visible : sy;
         double localShift = (sy - nextSy) * mesh.minY();
-        mesh(batch(texture, false), mesh,
+        mesh(batch(texture, additive), mesh,
                 x + basis[offset + 3] * localShift, y + basis[offset + 4] * localShift,
                 z + basis[offset + 5] * localShift,
                 sx, nextSy, sz, basis, offset, (tintArgb & 0x00ffffff) | (alpha << 24),
-                shading, rimStrength, false, uvOffsetU, uvOffsetV);
+                shading, rimStrength, additive, uvOffsetU, uvOffsetV);
     }
 
     void gpuMesh(
