@@ -2,6 +2,7 @@ package dev.runrender.runtime.server;
 
 import com.mojang.authlib.GameProfile;
 import dev.runrender.engine.definition.SkillJsonReader;
+import dev.runrender.engine.model.SkillSpec;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -25,6 +26,8 @@ public final class TerminalInteractionGameTest {
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::target);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:terminal_cancel_cleanup"),
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::cleanup);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_pair_retirement"),
+                () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::retirement);
     }
 
     private static FakePlayer caster(GameTestHelper test) {
@@ -118,6 +121,7 @@ public final class TerminalInteractionGameTest {
                 StageRunner.stepAll(test.getLevel().getServer(), st, now);
                 test.assertTrue(field.pendingCancel && field.stageIndex == 0, "Canceled stage must not take its own route");
                 test.assertTrue(st.activeStages.isEmpty(), "No singleton is left behind, reverse=" + reverse);
+                test.assertTrue(st.stageInteractions.isEmpty(), "No suppression left after terminal cancellation");
                 test.assertTrue(!VfxServerRuntime.stop(field.vfxInstanceId), "Canceled VFX already stopped");
             } finally {
                 VfxServerRuntime.stop(mover.vfxInstanceId);
@@ -125,5 +129,57 @@ public final class TerminalInteractionGameTest {
             }
         }
         test.succeed();
+    }
+
+    private static void retirement(GameTestHelper test) {
+        var player = caster(test);
+        var server = test.getLevel().getServer();
+        var st = new EngineServerState();
+        long now = test.getLevel().getGameTime();
+        var early = field(2, false);
+        var late = field(4, false);
+        var switching = field(3, true);
+        try {
+            for (int i = 0; i < 64; i++) {
+                var spec = i == 0 ? switching : i < 32 ? late : early;
+                test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now), "Field launched");
+            }
+            var first = st.activeStages.getFirst();
+            var second = st.activeStages.get(1);
+            var last = st.activeStages.getLast();
+            StageRunner.stepAll(server, st, now + 1);
+            test.assertTrue(!st.stageInteractions.canInteract(first.activeId, last.activeId, now + 1),
+                    "Overlapping fields suppress duplicate interactions");
+            double damage = first.context.damageMultiplier();
+            StageRunner.stepAll(server, st, now + 2);
+            test.assertValueEqual(32, st.activeStages.size(), "Half the fields expired together");
+            test.assertTrue(st.stageInteractions.canInteract(last.activeId, first.activeId, now + 2)
+                    && !st.stageInteractions.canInteract(second.activeId, first.activeId, now + 2),
+                    "Retire only pairs incident to expired IDs");
+            test.assertValueEqual(damage, first.context.damageMultiplier(), "Survivors did not re-apply");
+            StageRunner.stepAll(server, st, now + 3);
+            test.assertTrue(first.stageIndex == 1 && first.context.damageMultiplier() > damage
+                    && !st.stageInteractions.canInteract(first.activeId, second.activeId, now + 3),
+                    "Same-ID transition re-enters and records fresh suppression in this tick");
+            StageRunner.stepAll(server, st, now + 4);
+            test.assertTrue(st.stageInteractions.isEmpty(), "Final cleanup retained no pairs");
+        } finally {
+            for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+        }
+        test.succeed();
+    }
+
+    private static SkillSpec field(int duration, boolean transition) {
+        return SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:field_%d","stages":[
+                 {"id":"live","max_active_per_server":64,"stage_tags":["field"],
+                  "motion":{"mode":"STATIONARY","cast_range":0},
+                  "cadence":{"mode":"PERIODIC","duration_ticks":%d,"interval_ticks":1},
+                  "interactions":[{"relation":"SELF","action":"AMPLIFY","damage_multiplier":1.005,
+                                   "target_tags":["field"]}],"transitions":%s},
+                 {"id":"next","stage_tags":["field"],"motion":{"mode":"STATIONARY"},
+                  "cadence":{"mode":"PERIODIC","duration_ticks":2,"interval_ticks":1}}],
+                 "vfx":{"asset":"runrender:void_orb_drop"}}
+                """.formatted(duration, duration, transition ? "{\"on_expire\":\"next\"}" : "{}"));
     }
 }

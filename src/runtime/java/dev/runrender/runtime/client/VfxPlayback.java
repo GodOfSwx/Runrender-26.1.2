@@ -373,9 +373,10 @@ public final class VfxPlayback {
         }
         long targetTick = Math.max(catchupTargetTick, Math.max(simulatedServerTick, gameTime));
         if (pendingWorldPosition != null && pendingWorldPosition.gameTime() <= targetTick) {
-            applyWorldPosition(pendingWorldPosition);
-            if (targetTick == simulatedServerTick && !replaySyncedInputs) {
-                space.captureBothTickAnchors();
+            boolean moved = applyWorldPosition(pendingWorldPosition);
+            if (moved && targetTick == simulatedServerTick && !replaySyncedInputs && !session.isTrailingDrain()) {
+                // No step remains to publish this correction. Duplicates must keep the previous interpolation.
+                refreshAnchorFrame();
             }
             pendingWorldPosition = null;
         }
@@ -407,9 +408,9 @@ public final class VfxPlayback {
         lastCatchupGameTime = simulatedServerTick < targetTick ? gameTime : Long.MIN_VALUE;
     }
 
-    private void applyWorldPosition(VfxPayloads.Control move) {
+    private boolean applyWorldPosition(VfxPayloads.Control move) {
         worldPositionTick = move.gameTime();
-        space.useWorldPosition(move.targetPoint());
+        return space.useWorldPosition(move.targetPoint());
     }
 
     private void applyPendingBeamState(boolean alreadySimulated) {
@@ -417,11 +418,15 @@ public final class VfxPlayback {
         applyBeamState(pendingBeamState);
         pendingBeamState = null;
         if (alreadySimulated || hadServerPose != space.serverPose) {
-            // Match the anchor baseline to the refreshed geometry for every render fraction.
-            space.captureBothTickAnchors();
-            session.refreshSnapshot();
-            captureInitialSubSnapshots();
+            refreshAnchorFrame();
         }
+    }
+
+    private void refreshAnchorFrame() {
+        // Match the anchor baseline to the refreshed geometry for every render fraction.
+        space.captureBothTickAnchors();
+        session.refreshSnapshot();
+        captureInitialSubSnapshots();
     }
 
     private void applyBeamState(VfxPayloads.Control pose) {
@@ -1366,9 +1371,12 @@ public final class VfxPlayback {
             syncLivePose(origin.x, origin.y, origin.z, placement);
         }
 
-        void useWorldPosition(Vec3 origin) {
+        boolean useWorldPosition(Vec3 origin) {
             serverWorldMotion = true;
-            if (!handoffFrozen) syncLivePose(origin.x, origin.y, origin.z, initialPlacement);
+            if (handoffFrozen) return false;
+            double oldX = liveOx, oldY = liveOy, oldZ = liveOz;
+            syncLivePose(origin.x, origin.y, origin.z, initialPlacement);
+            return liveOx != oldX || liveOy != oldY || liveOz != oldZ;
         }
 
         void syncLivePoseYawPitch(double x, double y, double z, float yawDeg, float pitchDeg) {

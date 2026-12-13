@@ -106,7 +106,14 @@ final class StageInteractionRunner {
             }
         }
 
-        // Apply deferred cancellations and interaction-driven stage transitions safely after pair sweep.
+        try {
+            applyDeferredInteractions(st, now);
+        } finally {
+            st.flushRetiredStagePairs();
+        }
+    }
+
+    private static void applyDeferredInteractions(EngineServerState st, long now) {
         for (int i = st.activeStages.size() - 1; i >= 0; i--) {
             if (i >= st.activeStages.size()) {
                 i = st.activeStages.size() - 1;
@@ -115,7 +122,7 @@ final class StageInteractionRunner {
             StageInstance inst = st.activeStages.get(i);
             if (inst.pendingCancel) {
                 StageRunner.removeSameElement(st.activeStages, i, inst);
-                st.stageInteractions.clearStage(inst.activeId);
+                st.retireStagePairs(inst.activeId);
                 st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
                 VfxServerRuntime.stop(inst.vfxInstanceId);
                 continue;

@@ -381,7 +381,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "maxPoints": { "type": "integer", "minimum": 2 },
+            "maxPoints": {
+              "type": "integer", "minimum": 2, "maximum": 8192, "default": 64,
+              "description": "The loader also limits the complete VDF to 65536 preallocated ribbon point slots. Enhanced ribbons keep the separate maximum of 128."
+            },
             "spacing": { "type": "number", "exclusiveMinimum": 0 },
             "lifetime": { "type": "number", "exclusiveMinimum": 0 },
             "widthOverLife": { "$ref": "#/$defs/curve" },

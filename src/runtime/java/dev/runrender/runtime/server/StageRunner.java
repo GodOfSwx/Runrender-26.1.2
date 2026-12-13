@@ -346,6 +346,20 @@ final class StageRunner {
     static void stepAll(MinecraftServer server, EngineServerState st, long now) {
         drainPendingSalvos(st, now);
         st.dueStageClones.clear();
+        try {
+            stepActiveStages(server, st, now);
+        } finally {
+            st.flushRetiredStagePairs();
+        }
+        try {
+            StageInteractionRunner.resolveStepInteractions(server, st, now, LOGGER);
+            StageCloneService.emitDue(st, now);
+        } finally {
+            st.dueStageClones.clear();
+        }
+    }
+
+    private static void stepActiveStages(MinecraftServer server, EngineServerState st, long now) {
         for (int i = st.activeStages.size() - 1; i >= 0; i--) {
             if (i >= st.activeStages.size()) {
                 i = st.activeStages.size() - 1;
@@ -358,7 +372,7 @@ final class StageRunner {
                 double beforeDistance = inst.flightDistance();
                 inst.capturePrevPos();
                 if (!StageMotionStepper.stepSingle(server, st, inst, i, now)) {
-                    st.stageInteractions.clearStage(inst.activeId);
+                    st.retireStagePairs(inst.activeId);
                     st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
                 } else if (beforeStage.cloneSelf().maxClones() > 0 && inst.stage() == beforeStage
                         && !inst.context.cloneDescendant() && inst.emittedClones < beforeStage.cloneSelf().maxClones()
@@ -373,17 +387,11 @@ final class StageRunner {
                         inst != null ? inst.activeId : -1L, ex);
                 removeSameElement(st.activeStages, i, inst);
                 if (inst != null) {
-                    st.stageInteractions.clearStage(inst.activeId);
+                    st.retireStagePairs(inst.activeId);
                     if (inst.spec != null) st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
                     VfxServerRuntime.stop(inst.vfxInstanceId);
                 }
             }
-        }
-        try {
-            StageInteractionRunner.resolveStepInteractions(server, st, now, LOGGER);
-            StageCloneService.emitDue(st, now);
-        } finally {
-            st.dueStageClones.clear();
         }
     }
 

@@ -21,6 +21,7 @@ import dev.runrender.engine.rules.SustainTracker;
 import dev.runrender.engine.rules.TargetSelector;
 import dev.runrender.runtime.SkillAimQueries;
 import dev.runrender.runtime.network.EnginePayloads;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.LongPredicate;
 
 /**
  * All mutable server-side skill simulation state owned by a single {@link net.minecraft.server.MinecraftServer}
@@ -120,6 +122,9 @@ final class EngineServerState {
     final List<StageInstance> activeStages = new ArrayList<>();
     final StagePairIndex stagePairIndex = new StagePairIndex();
     final StageInteractionResolver.PairTracker stageInteractions = new StageInteractionResolver.PairTracker();
+    private final LongOpenHashSet retiredStageIds = new LongOpenHashSet();
+    private final LongPredicate retiredStage = retiredStageIds::contains;
+    private long lastRetiredStageId;
     final List<StageInteractionResolver.MatchedInteraction> stageMatchScratch = new ArrayList<>();
     final List<LivingEntity> nearbyCountScratch = new ArrayList<>();
     final List<PendingSalvo> pendingSalvos = new ArrayList<>();
@@ -362,11 +367,29 @@ final class EngineServerState {
         return nextActiveInstanceId++;
     }
 
+    // Only permanent departures can wait: a transition reuses the ID and can interact again this tick.
+    void retireStagePairs(long id) {
+        if (stageInteractions.isEmpty()) return;
+        lastRetiredStageId = id;
+        retiredStageIds.add(id);
+    }
+
+    void flushRetiredStagePairs() {
+        if (retiredStageIds.isEmpty()) return;
+        try {
+            if (retiredStageIds.size() == 1) stageInteractions.clearStage(lastRetiredStageId);
+            else stageInteractions.clearStages(retiredStage);
+        } finally {
+            retiredStageIds.clear();
+        }
+    }
+
     void resetAll() {
         clearTrace();
         casterEchoes.clear();
         activeStages.clear();
         stageInteractions.clearAll();
+        retiredStageIds.clear();
         stageMatchScratch.clear();
         pendingSalvos.clear();
         dueStageClones.clear();

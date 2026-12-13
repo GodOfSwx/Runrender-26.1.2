@@ -87,8 +87,10 @@ final class ServerLifecycleRegressionTest {
         st.activeStages.add(new StageInstance(1L, null, null, null, 0.0, 0L, 1L));
         st.activeStages.add(new StageInstance(2L, null, null, null, 0.0, 0L, 2L));
 
+        st.stageInteractions.recordInteraction(1, 2, 0, 9);
         assertDoesNotThrow(() -> EngineServerRuntime.stepActiveStages(null, st, 10L));
         assertTrue(st.activeStages.isEmpty());
+        assertTrue(st.stageInteractions.isEmpty());
     }
 
     @Test

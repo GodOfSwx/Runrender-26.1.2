@@ -147,6 +147,102 @@ final class SyncedVfxPlaybackTest {
     }
 
     @Test
+    void sameClockWorldCorrectionRefreshesTheFrameAndTheNextInterpolationBaseline() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:moving","phases":{"move":{"duration":4,"elements":[
+                  {"id":"body","duration":4,"plane":{"width":1,"height":1}},
+                  {"id":"dust","duration":4,"material":{"texture":"test:dust.png","blend":"ALPHA"},
+                   "emit":{"burst":2,"particle":{"capacity":8,"lifetime":1,"space":"WORLD"}}}
+                ]}}}
+                """);
+        var start = VfxPayloads.Control.worldPosition(1, 100, new Vec3(1, 10, 3));
+        var move = VfxPayloads.Control.worldPosition(1, 101, new Vec3(2, 11, 5));
+        var fix = VfxPayloads.Control.worldPosition(1, 101, new Vec3(6, 12, 7));
+        var next = VfxPayloads.Control.worldPosition(1, 102, new Vec3(8, 14, 13));
+        var live = playback(def);
+        live.beginSynced(wire(VfxPayloads.Start.STREAM_CODEC, movingStart(start)), 100);
+        live.acceptSyncedInput(move);
+        live.advanceSynced(101);
+        assertWorldMarker(live, 0.5F, 1.5, 4);
+        int steps = live.sessionTickCount();
+        live.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, fix));
+        live.acceptSyncedInput(start); // stale, even before the pending fix is applied
+        live.advanceSynced(101);
+        assertEquals(steps, live.sessionTickCount());
+        assertEquals(0.05, live.effectTime(), 1e-9);
+        assertEquals(fix.targetPoint(), live.worldAnchorPosition());
+
+        var late = playback(def);
+        late.beginSynced(wire(VfxPayloads.Start.STREAM_CODEC, movingStart(fix)), 101);
+        for (float fraction : new float[]{0, 0.5F, 1}) {
+            assertWorldMarker(live, fraction, 6, 7);
+            assertWorldMarker(late, fraction, 6, 7);
+        }
+        assertEquals(2, live.geometry().particles);
+        var dust = vertexBounds(live.geometry().batch(Identifier.parse("test:dust.png"), false));
+        assertEquals(1, dust.avgX(), 1e-5);
+        assertEquals(3, dust.avgZ(), 1e-5);
+
+        live.acceptSyncedInput(next);
+        live.advanceSynced(101);
+        assertWorldMarker(live, 1, 6, 7);
+        live.advanceSynced(102);
+        assertWorldMarker(live, 0, 6, 7);
+        assertWorldMarker(live, 0.5F, 7, 10);
+        assertWorldMarker(live, 1, 8, 13);
+        live.acceptSyncedInput(next);
+        live.advanceSynced(102);
+        assertWorldMarker(live, 0.5F, 7, 10); // duplicate must not flatten an interpolated frame
+    }
+
+    @Test
+    void worldCorrectionDoesNotFlattenAlreadyDrainingWorldParticles() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:moving","phases":{"move":{"duration":0.05,"elements":[
+                  {"id":"dust","duration":0.05,"material":{"texture":"test:dust.png","blend":"ALPHA"},
+                   "emit":{"burst":1,"motion":{"vel":[4,0,0]},"particle":{"lifetime":1,"space":"WORLD"}}}
+                ]}}}
+                """);
+        var pb = playback(def);
+        pb.beginSynced(movingStart(VfxPayloads.Control.worldPosition(1, 100, new Vec3(1, 10, 3))), 102);
+        pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 102, new Vec3(8, 14, 13)));
+        pb.advanceSynced(102);
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        for (float fraction : new float[]{0, 0.5F, 1}) {
+            var geometry = pb.extract(camera, fraction, false);
+            var dust = vertexBounds(geometry.batch(Identifier.parse("test:dust.png"), false));
+            assertEquals(1.2 + 0.2 * fraction, dust.avgX(), 1e-5);
+        }
+    }
+
+    @Test
+    void sameClockWorldMoveCannotResampleAFixedSignalHandoff() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:moving","initial_phase":"move","phases":{
+                  "move":{"duration":1,"elements":[{"id":"body","plane":{"width":1,"height":1}}],
+                    "transitions":[{"on":"SIGNAL","signal":"land","to":"fixed"}]},
+                  "fixed":{"duration":1,"elements":[{"id":"marker","duration":1,
+                    "path":{"kind":"LINEAR","space":"LOCAL","from":[0,0,0],"to":[0,0,4]},
+                    "plane":{"width":1,"height":1}}]}
+                }}
+                """);
+        var pb = playback(def);
+        pb.beginSynced(movingStart(VfxPayloads.Control.worldPosition(1, 100, new Vec3(1, 10, 3))), 100);
+        var target = new Vec3(4, 2, 7);
+        pb.acceptSyncedInput(VfxPayloads.Control.signal(1, 101, "land", target, new Vec3(1, 0, 0)));
+        pb.advanceSynced(102);
+        assertWorldMarker(pb, 0.5F, 4.1, 7);
+        pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 102, new Vec3(8, 14, 13)));
+        pb.advanceSynced(102);
+        assertEquals(target, pb.worldAnchorPosition());
+        assertWorldMarker(pb, 0, 4, 7);
+        assertWorldMarker(pb, 0.5F, 4.1, 7);
+        assertWorldMarker(pb, 1, 4.2, 7);
+    }
+
+    @Test
     void liveAndLateBeamUseTheSameMuzzleAndLengthParameter() {
         var def = beamDefinition();
         var muzzle = new Vec3(3, 5, 7);
