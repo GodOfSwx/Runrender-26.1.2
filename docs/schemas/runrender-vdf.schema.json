@@ -409,6 +409,10 @@
               "description": "The loader also limits the complete VDF to 65536 preallocated ribbon point slots. Enhanced ribbons keep the separate maximum of 128."
             },
             "spacing": { "type": "number", "exclusiveMinimum": 0 },
+            "sampling": {
+              "type": "string", "enum": ["THRESHOLD", "DISTANCE"], "default": "THRESHOLD",
+              "description": "THRESHOLD keeps qualifying observed endpoints. DISTANCE places points every spacing along the observed polyline. More than 16 crossings on one segment starts a new strip instead."
+            },
             "lifetime": { "type": "number", "exclusiveMinimum": 0 },
             "widthOverLife": { "$ref": "#/$defs/curve" },
             "colorOverLife": { "$ref": "#/$defs/colorCurve" },

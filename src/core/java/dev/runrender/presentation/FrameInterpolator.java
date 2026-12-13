@@ -276,6 +276,7 @@ public final class FrameInterpolator {
 
             int outStrip = out.beginStrip(slot, visit, seq, curr.additive(s), curr.texture(s),
                     facingMode, tubeSides, curr.tileLength(s));
+            if (curr.distanceSampled(s)) out.markDistanceSampled(outStrip);
             int subdivisions = curr.subdivisions(s);
             if (subdivisions > 0) {
                 out.configureStyle(outStrip, curr.style(s), subdivisions, curr.edgeSoftness(s),
@@ -301,6 +302,15 @@ public final class FrameInterpolator {
                 }
                 int added = len - retained;
                 double advance = added * t;
+                if (curr.distanceSampled(s) && retained == 0) {
+                    // The first retained point may already be several intervals beyond the old
+                    // tip. Budget that whole distance, not one interval, for its interpolation.
+                    int gap = curr.pointSampleSeq(start) - prev.pointSampleSeq(prevHeadIdx);
+                    if (gap > 1) {
+                        double steps = (gap - 1.0 + added) * t;
+                        advance = steps <= gap ? steps / gap : steps - (gap - 1.0);
+                    }
+                }
                 int visible = (int) Math.ceil(advance);
                 // When the ring wraps, retire old points as their replacements
                 // become visible. Pure drain (added == 0) never resurrects points.

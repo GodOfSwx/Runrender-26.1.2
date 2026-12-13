@@ -51,7 +51,7 @@ public final class VdfJsonReader {
     private static final Set<String> DISTORTION_KEYS = Set.of(
             "minRadius", "maxRadius", "thicknessRatio", "strength", "facets", "facing");
     private static final Set<String> RIBBON_KEYS = Set.of(
-            "maxPoints", "spacing", "lifetime", "widthOverLife", "colorOverLife",
+            "maxPoints", "spacing", "sampling", "lifetime", "widthOverLife", "colorOverLife",
             "facing", "tileLength", "uvTileLength", "tubeSides", "sides", "style", "subdivisions", "edgeSoftness", "uvScroll", "twistRate");
     private static final Set<String> BEAM_BILLBOARD_KEYS = Set.of("width", "length", "height", "spin", "beam");
     private static final Set<String> EMIT_KEYS = Set.of("burst", "rate", "ratePlacement", "motion", "particle");
@@ -688,6 +688,12 @@ public final class VdfJsonReader {
                 onlyKeys(ro, RIBBON_KEYS, rp);
                 int maxPts = (int) exactInteger(ro, "maxPoints", 64, 2, VdfLimits.MAX_RIBBON_POINTS,
                         rp, "DEF_RIBBON");
+                String mode = ro.has("sampling") ? str(ro, "sampling", rp + ".sampling") : "THRESHOLD";
+                VisualSpec.Ribbon.Sampling sampling = switch (mode) {
+                    case "THRESHOLD" -> VisualSpec.Ribbon.Sampling.THRESHOLD;
+                    case "DISTANCE" -> VisualSpec.Ribbon.Sampling.DISTANCE;
+                    default -> throw new VdfException("DEF_RIBBON", rp + ".sampling", "Expected THRESHOLD or DISTANCE");
+                };
                 double spacing = optNum(ro, "spacing", 0.025, rp + ".spacing");
                 double life = optNum(ro, "lifetime", 1.0, rp + ".lifetime");
                 Curve wOverLife = VdfExprParser.parseCurve(ro.get("widthOverLife"), rp + ".widthOverLife");
@@ -716,7 +722,7 @@ public final class VdfJsonReader {
                 yield new VisualSpec.Ribbon(maxPts, spacing, life, wOverLife, cOverLife, facing, tileLength, tubeSides,
                         style, subdivisions, softness,
                         optNum(ro, "uvScroll", 0.0, rp + ".uvScroll"),
-                        optNum(ro, "twistRate", 0.0, rp + ".twistRate"));
+                        optNum(ro, "twistRate", 0.0, rp + ".twistRate"), sampling);
             }
             case "BEAM", "BILLBOARD", "PARTICLE" -> {
                 JsonObject bo = o.has("beam") ? obj(o, "beam", path + ".beam")
