@@ -88,13 +88,18 @@ public final class BallisticMotionMath {
             return;
         }
         double t = maxRad / angle;
-        // Slerp-like normalized linear blend for small per-tick angles; accurate for <= 180 deg via orthogonal axis.
+        // Near 180 degrees avoid dividing the slerp weights by a vanishing sine.
         double rx, ry, rz;
         if (dot < -0.9999) {
-            double ax = Math.abs(ux) < 0.9 ? 1.0 : 0.0;
-            double ay = Math.abs(ux) < 0.9 ? 0.0 : 1.0;
-            double az = 0.0;
-            // Orthogonalize axis against u
+            // Keep the target's turn plane unless it is numerically indistinguishable
+            // from the exact antipode, where either turn direction is equally good.
+            double ax = gx - dot * ux, ay = gy - dot * uy, az = gz - dot * uz;
+            if (ax * ax + ay * ay + az * az <= 1.0e-24) {
+                ax = Math.abs(ux) < 0.9 ? 1.0 : 0.0;
+                ay = Math.abs(ux) < 0.9 ? 0.0 : 1.0;
+                az = 0.0;
+            }
+            // Orthogonalize the fallback or remove residual roundoff before normalization.
             double pr = ax * ux + ay * uy + az * uz;
             ax -= pr * ux;
             ay -= pr * uy;
@@ -210,6 +215,7 @@ public final class BallisticMotionMath {
     /**
      * Advances an {@link dev.runrender.engine.model.SkillMotionSpec.ArcBezier} projectile from
      * normalized curve parameter {@code s0} to {@code s1}, checking sub-stepped collisions and hover crossings.
+     * The supplied current point is the curve position at {@code s0}.
      */
     public static void stepArcSegment(
             double curX, double curY, double curZ,
@@ -227,28 +233,53 @@ public final class BallisticMotionMath {
         evalArcBezier(ox, oy, oz, tx, ty, tz, arcHeight, Math.clamp(s1, 0.0, 1.0), posScratch);
         double endX = posScratch[0], endY = posScratch[1], endZ = posScratch[2];
         double vx = endX - curX, vy = endY - curY, vz = endZ - curZ;
-        // Subdivide Bezier parameter directly when curved so mid-tick peak curvature tracks terrain closely.
-        double chord = Math.hypot(Math.hypot(vx, vy), vz);
-        int subSteps = Math.max(1, (int) Math.ceil(chord / SUBSTEP_MAX_LENGTH));
+        // A short chord can hide an entire rise and fall. XZ is linear, and the two
+        // equal upper controls make Y' monotone, so endpoint slopes bound each leg.
+        double top = Math.max(oy, ty) + arcHeight * (4.0 / 3.0);
+        double rise = top - oy, fall = top - ty;
+        double horizontal = Math.hypot(tx - ox, tz - oz);
+        double start = Math.clamp(s0, 0.0, 1.0), end = Math.clamp(s1, 0.0, 1.0);
+        double startSlope = arcSlope(rise, fall, start);
+        double endSlope = arcSlope(rise, fall, end);
+        double split = end;
+        if (startSlope * endSlope < 0.0) {
+            // Include the exact apex, even when both endpoints have the same height.
+            double root = Math.sqrt(rise);
+            double apex = root / (root + Math.sqrt(fall));
+            if (apex > Math.min(start, end) && apex < Math.max(start, end)) split = apex;
+        }
         out.reset(curX, curY, curZ, vx, vy, vz);
         double sx0 = curX, sy0 = curY, sz0 = curZ;
         double totalMoved = 0.0;
-        for (int k = 1; k <= subSteps; k++) {
-            double sk = s0 + (s1 - s0) * ((double) k / subSteps);
-            evalArcBezier(ox, oy, oz, tx, ty, tz, arcHeight, Math.clamp(sk, 0.0, 1.0), posScratch);
-            double sx1 = posScratch[0], sy1 = posScratch[1], sz1 = posScratch[2];
-            Outcome subOutcome = evaluateSubstep(
-                    sx0, sy0, sz0, sx1, sy1, sz1, hitRadius, ground, groundProbe, sweepProbe, hitScratch, out);
-            totalMoved += out.segmentTravelled;
-            if (subOutcome != Outcome.CONTINUE) {
-                out.segmentTravelled = totalMoved;
-                return;
+        int legs = split == end ? 1 : 2;
+        for (int leg = 0; leg < legs; leg++) {
+            double from = leg == 0 ? start : split;
+            double to = leg == 0 ? split : end;
+            double slope = legs == 1 ? Math.max(Math.abs(startSlope), Math.abs(endSlope))
+                    : Math.abs(leg == 0 ? startSlope : endSlope);
+            double bound = Math.abs(to - from) * Math.hypot(horizontal, slope);
+            int subSteps = Math.max(1, (int) Math.ceil(bound / SUBSTEP_MAX_LENGTH));
+            for (int k = 0; k < subSteps; k++) {
+                double sk = k + 1 == subSteps ? to : from + (to - from) * ((k + 1.0) / subSteps);
+                evalArcBezier(ox, oy, oz, tx, ty, tz, arcHeight, sk, posScratch);
+                double sx1 = posScratch[0], sy1 = posScratch[1], sz1 = posScratch[2];
+                Outcome subOutcome = evaluateSubstep(
+                        sx0, sy0, sz0, sx1, sy1, sz1, hitRadius, ground, groundProbe, sweepProbe, hitScratch, out);
+                totalMoved += out.segmentTravelled;
+                if (subOutcome != Outcome.CONTINUE) {
+                    out.segmentTravelled = totalMoved;
+                    return;
+                }
+                sx0 = sx1; sy0 = sy1; sz0 = sz1;
             }
-            sx0 = sx1; sy0 = sy1; sz0 = sz1;
         }
         out.outcome = s1 >= 1.0 - 1.0e-9 ? Outcome.EXPIRED : Outcome.CONTINUE;
         out.x = sx0; out.y = sy0; out.z = sz0;
         out.segmentTravelled = totalMoved;
+    }
+
+    private static double arcSlope(double rise, double fall, double s) {
+        return 3.0 * (rise * (1.0 - s) * (1.0 - s) - fall * s * s);
     }
 
     /**

@@ -1,8 +1,11 @@
 package dev.runrender.engine;
 
 import dev.runrender.engine.model.RecastSpec;
+import dev.runrender.engine.model.StatModifiersSpec;
+import dev.runrender.engine.model.StatusSpec;
 import dev.runrender.engine.rules.RecastTracker;
 import dev.runrender.engine.rules.SkillChargeTracker;
+import dev.runrender.engine.rules.StatusTracker;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
@@ -44,6 +47,29 @@ final class ChargesAndRecastTest {
         assertEquals(caster, changed.getFirst());
         tracker.tick(146L, changed);
         assertTrue(changed.isEmpty(), "Completed charge entries must prune after final tick notification");
+    }
+
+    @Test
+    void positivePenaltyNeverShortensAnAlreadyLongCooldown() {
+        var tracker = new SkillChargeTracker();
+        UUID caster = UUID.randomUUID();
+        var statuses = new StatusTracker();
+        var slow = new StatusSpec.Entry("test:chill", StatusSpec.EffectKind.SLOW, 20, 1, 0.1, 1,
+                StatusSpec.StackRule.REFRESH, "", null, 0, null, null,
+                new StatModifiersSpec(0, 0, 0, -0.5, 0));
+        statuses.apply(caster, caster, slow, 100);
+        int cooldown = statuses.effectiveCooldownTicks(caster, 4800, 100);
+        assertEquals(9600, cooldown);
+        assertTrue(tracker.tryConsumeCharge(caster, "test:slow", 1, cooldown, 100));
+        tracker.adjustCooldown(caster, "test:slow", 1, cooldown, 10, 101);
+        assertEquals(9599, tracker.castCooldownRemainingTicks(caster, "test:slow", 1, cooldown, 101));
+        assertFalse(tracker.tryConsumeCharge(caster, "test:slow", 1, 4800, 6101));
+        assertTrue(tracker.tryConsumeCharge(caster, "test:slow", 1, 4800, 9700));
+
+        // Ordinary positive penalties still stop at the existing 300-second ceiling.
+        assertTrue(tracker.tryConsumeCharge(caster, "test:normal", 1, 5990, 10000));
+        tracker.adjustCooldown(caster, "test:normal", 1, 5990, 30, 10001);
+        assertEquals(6000, tracker.rechargeRemainingTicks(caster, "test:normal", 1, 5990, 10001));
     }
 
     @Test

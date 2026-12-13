@@ -163,6 +163,90 @@ final class BallisticMotionMathTest {
     }
 
     @Test
+    void shortArcSweepsTheRiseBeforeDescendingAndStopsAtFirstContact() {
+        var ceiling = new BallisticMotionMath.SegmentSweepProbe() {
+            boolean contacted;
+            @Override public boolean isLoaded(double x, double y, double z) { return true; }
+            @Override public void sweep(double x0, double y0, double z0, double x1, double y1, double z1,
+                                        double hitRadius, ProjectileKinematics.ProbeHit out) {
+                assertFalse(contacted, "no more sweeps after the first contact");
+                out.clear();
+                if (y0 < 0.8 && y1 >= 0.8) {
+                    contacted = true;
+                    out.hit = out.isBlock = true;
+                    out.t = (0.8 - y0) / (y1 - y0);
+                    out.x = x0 + out.t * (x1 - x0);
+                    out.y = 0.8;
+                }
+            }
+        };
+        var step = new StepResult();
+        // Speed 3 covers this entire curve in a tick, but its chord is shorter than one substep.
+        assertTrue(BallisticMotionMath.approximateArcLength(0, 0, 0, 0.2, 0, 0, 1) < 3);
+        BallisticMotionMath.stepArcSegment(0, 0, 0, 0, 0, 0, 0.2, 0, 0, 1, 0, 1, 0,
+                null, null, ceiling, new ProjectileKinematics.ProbeHit(), new double[3], step);
+        assertEquals(Outcome.BLOCK_HIT, step.outcome);
+        assertEquals(0.8, step.y);
+        assertTrue(step.x > 0 && step.x < 0.1);
+        assertTrue(step.segmentTravelled >= 0.8 && step.segmentTravelled < 0.9);
+    }
+
+    @Test
+    void arcSamplesStayBoundedEvenAtAnAsymmetricPeakAndFlatArcsStayCheap() {
+        var probe = new BallisticMotionMath.SegmentSweepProbe() {
+            int sweeps;
+            @Override public boolean isLoaded(double x, double y, double z) { return true; }
+            @Override public void sweep(double x0, double y0, double z0, double x1, double y1, double z1,
+                                        double hitRadius, ProjectileKinematics.ProbeHit out) {
+                sweeps++;
+                out.clear();
+                double length = Math.hypot(Math.hypot(x1 - x0, y1 - y0), z1 - z0);
+                assertTrue(length <= BallisticMotionMath.SUBSTEP_MAX_LENGTH + 1e-12, "sweep: " + length);
+            }
+        };
+        var step = new StepResult();
+        var hit = new ProjectileKinematics.ProbeHit();
+        double[] pos = new double[3];
+        BallisticMotionMath.stepArcSegment(0, 0, 0, 0, 0, 0, 0.2, 0, 0, 0, 0, 1, 0,
+                null, null, probe, hit, pos, step);
+        assertEquals(1, probe.sweeps);
+        assertEquals(0.2, step.segmentTravelled, 1e-12);
+
+        // Y controls (0, 4, 4, 3) give an exact maximum of 32/9 at s=2/3.
+        BallisticMotionMath.stepArcSegment(0, 0, 0, 0, 0, 0, 0, 3, 0, 0.75, 0, 1, 0,
+                null, null, probe, hit, pos, step);
+        assertEquals(Outcome.EXPIRED, step.outcome);
+        assertEquals(3, step.y);
+        assertEquals(3, step.vy);
+        assertEquals(2 * (32.0 / 9.0) - 3, step.segmentTravelled, 1e-12);
+
+        // Starting exactly at the peak must not introduce a zero-length first sweep.
+        probe.sweeps = 0;
+        BallisticMotionMath.stepArcSegment(0, 32.0 / 9.0, 0, 0, 0, 0, 0, 3, 0, 0.75, 2.0 / 3.0, 0.7, 0,
+                null, null, probe, hit, pos, step);
+        assertEquals(1, probe.sweeps);
+        assertEquals(Outcome.CONTINUE, step.outcome);
+    }
+
+    @Test
+    void almostOppositeHomingTurnsTowardTheTargetInItsActualPlane() {
+        double[] out = new double[3];
+        double angle = Math.toRadians(179.5);
+        double turn = Math.toRadians(0.1);
+        for (double side : new double[]{-1, 1}) {
+            double tx = side * Math.sin(angle), tz = Math.cos(angle);
+            BallisticMotionMath.steerDirection(0, 0, 1, tx, 0, tz, 0.1, out);
+            assertEquals(Math.cos(angle - turn), tx * out[0] + tz * out[2], 1e-12);
+            assertEquals(side * Math.sin(turn), out[0], 1e-12);
+            assertEquals(0, out[1], 1e-12);
+            assertEquals(Math.cos(turn), out[2], 1e-12);
+        }
+        BallisticMotionMath.steerDirection(0, 0, 1, 0, -0.001, -1, 15, out);
+        assertEquals(0, out[0], 1e-12);
+        assertEquals(-Math.sin(Math.toRadians(15)), out[1], 1e-12);
+    }
+
+    @Test
     void steerDirectionRespectsTurnRateLimitAndHandlesOppositeVectorsSafely() {
         double[] out = new double[3];
         // Current +Z, target +X (90 deg away), turn limit 30 deg -> cosine with +Z should be cos(30 deg)

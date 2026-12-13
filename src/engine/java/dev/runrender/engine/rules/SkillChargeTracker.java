@@ -149,7 +149,10 @@ public final class SkillChargeTracker {
         State state = syncState(caster, skillId, cap, cooldownTicks, nowTick);
         long maxEnd = nowTick + 20L * 300L;
         if (state != null) {
-            state.nextRechargeAtTick = Math.min(maxEnd, state.nextRechargeAtTick + deltaTicks);
+            // Negative haste may already have pushed the deadline beyond the penalty ceiling.
+            if (state.nextRechargeAtTick < maxEnd) {
+                state.nextRechargeAtTick = Math.min(maxEnd, state.nextRechargeAtTick + deltaTicks);
+            }
         } else {
             State penalty = new State(cap - 1, cap, Math.max(cooldownTicks, deltaTicks));
             penalty.nextRechargeAtTick = Math.min(maxEnd, nowTick + deltaTicks);
