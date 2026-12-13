@@ -20,6 +20,8 @@ import java.util.function.Consumer;
 
 @EventBusSubscriber(modid = "runrender")
 public final class CasterEchoGameTest {
+    // Concurrent fixtures extend past their template bounds at the default floor height.
+    private static final int ECHO_Y = 155;
     @SubscribeEvent
     public static void register(RegisterEvent event) {
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:caster_echo_support"),
@@ -30,10 +32,10 @@ public final class CasterEchoGameTest {
 
     private static FakePlayer caster(GameTestHelper test, String name) {
         GameplayUpgradesGameTest.forceArenaChunks(test);
-        for (int x = -1; x <= 5; x++) for (int z = -1; z <= 5; z++) test.setBlock(new BlockPos(x, 6, z), Blocks.STONE);
+        for (int x = -1; x <= 5; x++) for (int z = -1; z <= 5; z++) test.setBlock(new BlockPos(x, ECHO_Y - 1, z), Blocks.STONE);
         var p = new FakePlayer(test.getLevel(), new GameProfile(UUID.randomUUID(), name));
         p.connection.markClientLoaded();
-        p.setPos(Vec3.atBottomCenterOf(test.absolutePos(new BlockPos(2, 7, 2))));
+        p.setPos(Vec3.atBottomCenterOf(test.absolutePos(new BlockPos(2, ECHO_Y, 2))));
         return p;
     }
 
@@ -68,7 +70,7 @@ public final class CasterEchoGameTest {
     private static void strike(GameTestHelper test) {
         var p = caster(test, "EchoStriker");
         var body = cast(test, p, "echo_strike_gt");
-        var cow = test.spawnWithNoFreeWill(EntityType.COW, 2, 7, 4);
+        var cow = test.spawnWithNoFreeWill(EntityType.COW, 2, ECHO_Y, 4);
         cow.setNoGravity(true);
         cow.hurtServer(test.getLevel(), test.getLevel().damageSources().playerAttack(p), 1.0f);
         float afterMelee = cow.getHealth();

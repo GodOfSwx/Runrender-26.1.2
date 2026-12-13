@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:aim_preview_radius",
+  "max_ticks": 160,
+  "required": true,
+  "structure": "minecraft:empty"
+}

@@ -2,13 +2,16 @@ package dev.runrender.runtime.client;
 
 import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.playback.SkillSession;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionf;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -65,6 +68,114 @@ final class WorkbenchSelectionTest {
     private static VfxPlayback start(Identifier id, ResourceManager resources, String phase, boolean lock) {
         return ClientVfxManager.spawnFromWorkbench(id, phase, lock, true, resources,
                 new Vec3(2, 65, 8), VfxPlayback.Placement.horizontal(0), -1);
+    }
+
+    private static VfxPlayback pausedAfterHandoff() {
+        var playback = start(A, VdfAssetCatalogTest.singleResource("""
+                {"vdf_version":2,"id":"test:a","initial_phase":"depart","phases":{
+                  "depart":{"duration":0.1,"elements":[{"id":"orb","duration":0.1,
+                    "path":{"kind":"LINEAR","to":[0,0,8]},"plane":{}}],
+                    "next":{"on":"COMPLETE","to":"arrival","anchor":"orb"}},
+                  "arrival":{"duration":12,"elements":[{"id":"light","duration":12,"plane":{}}]}}}
+                """), null, false);
+        assertNotNull(playback);
+        playback.stepTicks(200);
+        playback.setPaused(true);
+        assertEquals("arrival", playback.currentPhase());
+        assertEquals(10, playback.effectTime(), 1e-8);
+        return playback;
+    }
+
+    // Each replay to this cursor crosses exactly one handoff. Observe it without replacing its behavior.
+    private static List<Vec3> observeReplays(VfxPlayback playback) throws ReflectiveOperationException {
+        var sessionField = VfxPlayback.class.getDeclaredField("session");
+        sessionField.setAccessible(true);
+        var session = (SkillSession) sessionField.get(playback);
+        var listenerField = SkillSession.class.getDeclaredField("anchorListener");
+        listenerField.setAccessible(true);
+        var original = (SkillSession.AnchorHandoffListener) listenerField.get(session);
+        List<Vec3> handoffs = new ArrayList<>();
+        session.setAnchorHandoffListener((from, to, anchor, x, y, z) -> {
+            handoffs.add(new Vec3(x, y, z));
+            original.onAnchorHandoff(from, to, anchor, x, y, z);
+        });
+        return handoffs;
+    }
+
+    @Test
+    void pausedTransformReplaysOnceWithFinalXyzAndYawAndExtractsAtTheSameCursor() throws Exception {
+        var playback = pausedAfterHandoff();
+        var marker = playback.editingAnchor();
+        var handoffs = observeReplays(playback);
+        double cursor = playback.phaseTime();
+        // The draft already matches the requested edit, but the selected playback does not.
+        doubleClick(B, 9);
+        ClientVfxManager.setWorkbenchTransform(1.5, 2, 3, 90);
+        singleClick(A);
+        ClientVfxManager.setWorkbenchTransform(1.5, 2, 3, 90);
+        assertEquals(1, handoffs.size());
+        assertEquals("arrival", playback.currentPhase());
+        assertEquals(cursor, playback.phaseTime(), 1e-8);
+        assertEquals(10, playback.effectTime(), 1e-8);
+        assertTrue(playback.isPaused());
+        assertSame(marker, playback.editingAnchor());
+        var expected = marker.position(1.5, 2, 3).add(-8, 0, 0);
+        assertEquals(0, expected.distanceTo(handoffs.getFirst()), 1e-7);
+        assertEquals(0, expected.distanceTo(playback.worldAnchorPosition()), 1e-7);
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        var geometry = playback.extract(camera, 0.125F, false);
+        assertEquals(4, geometry.batchVertexCount());
+        assertTrue(geometry.hasDynamicLight());
+        assertEquals(expected.x, geometry.dynLightX(), 1e-7);
+        assertEquals(expected.y, geometry.dynLightY(), 1e-7);
+        assertEquals(expected.z, geometry.dynLightZ(), 1e-7);
+    }
+
+    @Test
+    void snappedSliderRepeatsAndLiveEditsNeverReplayTheTimeline() throws Exception {
+        var playback = pausedAfterHandoff();
+        var handoffs = observeReplays(playback);
+        VdfWorkbenchScreen.setAxis(0, 0);
+        VdfWorkbenchScreen.setAxis(3, 0);
+        assertEquals(0, handoffs.size());
+        VdfWorkbenchScreen.setAxis(0, 0.1);
+        VdfWorkbenchScreen.setAxis(0, 0.1);
+        assertEquals(1, handoffs.size());
+        VdfWorkbenchScreen.setAxis(3, -35);
+        VdfWorkbenchScreen.setAxis(3, -35);
+        assertEquals(2, handoffs.size());
+        assertTransform(playback, 0.1, 0, 0, -35);
+        ClientVfxManager.resetWorkbenchTransform();
+        ClientVfxManager.resetWorkbenchTransform();
+        assertEquals(3, handoffs.size());
+        assertTransform(playback, 0, 0, 0, 0);
+        playback.setPaused(false);
+        ClientVfxManager.setWorkbenchTransform(1, 2, 3, 45);
+        assertEquals(3, handoffs.size());
+        assertFalse(playback.isPaused());
+        assertTransform(playback, 1, 2, 3, 45);
+    }
+
+    @Test
+    void standaloneSettersAndResetKeepAnIsolatedPreviewOnItsCurrentLoop() {
+        var playback = start(A, VdfAssetCatalogTest.singleResource(SOURCE.formatted(A)), "show", true);
+        assertNotNull(playback);
+        playback.stepTicks(45);
+        playback.setPaused(true);
+        playback.setYawOffsetDeg(180);
+        playback.setPositionOffset(0.5, 1, 2);
+        assertTransform(playback, 0.5, 1, 2, 180);
+        playback.setYawOffsetDeg(-180);
+        assertTransform(playback, 0.5, 1, 2, -180);
+        playback.resetTransform();
+        assertTransform(playback, 0, 0, 0, 0);
+        assertTrue(playback.isPaused());
+        assertTrue(playback.isLooping());
+        assertTrue(playback.isPhaseLocked());
+        assertEquals(2.25, playback.effectTime(), 1e-8);
+        assertEquals(0.25, playback.phaseTime(), 1e-8);
     }
 
     @Test

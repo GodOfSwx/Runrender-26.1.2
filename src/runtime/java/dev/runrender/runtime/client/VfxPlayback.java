@@ -161,24 +161,27 @@ public final class VfxPlayback {
     public double offsetZ() { return space.offZ; }
     public double yawOffsetDeg() { return space.yawDeg; }
 
-    public void setPositionOffset(double dx, double dy, double dz) {
+    /** Apply the whole edit before replaying a paused preview; slider events can repeat a snapped value. */
+    void setTransform(double dx, double dy, double dz, double yawDeg) {
+        boolean rotate = space.yawDeg != yawDeg;
+        if (!rotate && space.offX == dx && space.offY == dy && space.offZ == dz) return;
         space.offX = dx;
         space.offY = dy;
         space.offZ = dz;
+        if (rotate) space.setYawOffsetDeg(yawDeg);
         if (isPaused()) seekTo(session.effectTime());
+    }
+
+    public void setPositionOffset(double dx, double dy, double dz) {
+        setTransform(dx, dy, dz, space.yawDeg);
     }
 
     public void setYawOffsetDeg(double deg) {
-        space.setYawOffsetDeg(deg);
-        if (isPaused()) seekTo(session.effectTime());
+        setTransform(space.offX, space.offY, space.offZ, deg);
     }
 
     public void resetTransform() {
-        space.offX = 0.0;
-        space.offY = 0.0;
-        space.offZ = 0.0;
-        space.setYawOffsetDeg(0.0);
-        if (isPaused()) seekTo(session.effectTime());
+        setTransform(0.0, 0.0, 0.0, 0.0);
     }
 
     public List<String> availableSignals() {
@@ -515,8 +518,7 @@ public final class VfxPlayback {
         }
         var updated = new VfxPlayback(id, asset, edited, null, looping, space.anchorEntityId, space.fromEyes,
                 origin, placement, Map.of());
-        updated.setPositionOffset(offsetX(), offsetY(), offsetZ());
-        updated.setYawOffsetDeg(yawOffsetDeg());
+        updated.setTransform(offsetX(), offsetY(), offsetZ(), yawOffsetDeg());
         updated.space.setLevel(space.terrainLevel);
         if (!updated.session.restorePreviewFrom(session, SUBSTEP_SECONDS)) return null;
         updated.captureInitialSubSnapshots();

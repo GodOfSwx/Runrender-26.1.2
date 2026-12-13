@@ -361,10 +361,7 @@ public final class ClientVfxManager {
         wbOffZ = dz;
         wbYawDeg = yawDeg;
         VfxPlayback pb = selectedPlayback();
-        if (pb != null) {
-            pb.setPositionOffset(dx, dy, dz);
-            pb.setYawOffsetDeg(yawDeg);
-        }
+        if (pb != null) pb.setTransform(dx, dy, dz, yawDeg);
     }
 
     static void resetWorkbenchTransform() {
@@ -509,8 +506,7 @@ public final class ClientVfxManager {
             candidate = new VfxPlayback(
                     id, asset, def, lock ? isolatedPhase : null, loop,
                     entityId, attachFromEyes, origin, placement, Map.of());
-            candidate.setPositionOffset(wbOffX(), wbOffY(), wbOffZ());
-            candidate.setYawOffsetDeg(wbYawDeg());
+            candidate.setTransform(wbOffX(), wbOffY(), wbOffZ(), wbYawDeg());
             if (!lock && startAtPhase) candidate.isolatePhase(isolatedPhase, false, loop);
             // Initial expression failures are captured by SkillSession, not thrown by its constructor.
             candidate.throwIfFailed();
