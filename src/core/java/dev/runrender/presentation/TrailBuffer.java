@@ -155,6 +155,30 @@ public final class TrailBuffer {
         stripLength[stripIndex]++;
     }
 
+    /** Append [first, end) to the current presentation strip, without importing simulator times. */
+    void appendUntimedPoints(int strip, TrailBuffer src, int first, int end) {
+        if (first >= end) return;
+        int length = end - first;
+        int dst = pointCount;
+        ensurePointCapacity(dst + length);
+        copyPointData(src, first, dst, length);
+        // An output buffer may previously have held a timed snapshot.
+        if (born != null) Arrays.fill(born, dst, dst + length, Double.NaN);
+        stripLength[strip] += length;
+        pointCount = dst + length;
+    }
+
+    private void copyPointData(TrailBuffer src, int first, int dst, int length) {
+        System.arraycopy(src.x, first, x, dst, length);
+        System.arraycopy(src.y, first, y, dst, length);
+        System.arraycopy(src.z, first, z, dst, length);
+        System.arraycopy(src.width, first, width, dst, length);
+        System.arraycopy(src.r, first, r, dst, length);
+        System.arraycopy(src.g, first, g, dst, length);
+        System.arraycopy(src.b, first, b, dst, length);
+        System.arraycopy(src.a, first, a, dst, length);
+    }
+
     public void discardStripIfSinglePoint(int stripIndex) {
         if (stripLength[stripIndex] < 2) {
             int p = stripPoolIndex[stripIndex];
@@ -186,14 +210,7 @@ public final class TrailBuffer {
         System.arraycopy(src.stripStart, 0, stripStart, 0, stripCount);
         System.arraycopy(src.stripLength, 0, stripLength, 0, stripCount);
 
-        System.arraycopy(src.x, 0, x, 0, pointCount);
-        System.arraycopy(src.y, 0, y, 0, pointCount);
-        System.arraycopy(src.z, 0, z, 0, pointCount);
-        System.arraycopy(src.width, 0, width, 0, pointCount);
-        System.arraycopy(src.r, 0, r, 0, pointCount);
-        System.arraycopy(src.g, 0, g, 0, pointCount);
-        System.arraycopy(src.b, 0, b, 0, pointCount);
-        System.arraycopy(src.a, 0, a, 0, pointCount);
+        copyPointData(src, 0, 0, pointCount);
         for (int s = 0; s < stripCount; s++) {
             int p = stripPoolIndex[s];
             if (p >= 0) {

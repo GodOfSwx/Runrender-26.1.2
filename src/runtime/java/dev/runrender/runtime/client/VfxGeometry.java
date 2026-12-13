@@ -1253,6 +1253,7 @@ public final class VfxGeometry {
         if (!computeStripOffsets(surfaceAligned)) return 0;
         double core = Math.clamp(coreRatio, 0.14, 0.84);
         int quads = 0;
+        int cachedRow = -1, halo0 = 0, shoulder0 = 0, spine0 = 0;
         for (int row = 0; row < stripSize - 1; row++) {
             int c0 = stripColors[row], c1 = stripColors[row + 1];
             int a0 = ARGB.alpha(c0), a1 = ARGB.alpha(c1);
@@ -1261,13 +1262,16 @@ public final class VfxGeometry {
             if (!canEmitShape(6 * 4)) break;
             int corona0 = c0 & 0xFFFFFF;
             int corona1 = c1 & 0xFFFFFF;
-            int white0 = (c0 & 0xFF000000) | 0xFFFFFF;
+            // Reuse the preceding segment endpoint only for an adjacent row. Transparent gaps can skip rows.
+            if (cachedRow != row) {
+                int white0 = (c0 & 0xFF000000) | 0xFFFFFF;
+                halo0 = withAlpha(ARGB.srgbLerp(0.06F, c0, white0), Math.round(a0 * 0.34F));
+                shoulder0 = withAlpha(ARGB.srgbLerp(0.46F, c0, white0), Math.round(a0 * 0.84F));
+                spine0 = ARGB.srgbLerp(0.92F, c0, white0);
+            }
             int white1 = (c1 & 0xFF000000) | 0xFFFFFF;
-            int halo0 = withAlpha(ARGB.srgbLerp(0.06F, c0, white0), Math.round(a0 * 0.34F));
             int halo1 = withAlpha(ARGB.srgbLerp(0.06F, c1, white1), Math.round(a1 * 0.34F));
-            int shoulder0 = withAlpha(ARGB.srgbLerp(0.46F, c0, white0), Math.round(a0 * 0.84F));
             int shoulder1 = withAlpha(ARGB.srgbLerp(0.46F, c1, white1), Math.round(a1 * 0.84F));
-            int spine0 = ARGB.srgbLerp(0.92F, c0, white0);
             int spine1 = ARGB.srgbLerp(0.92F, c1, white1);
 
             stripQuad(batch, row, row + 1, -2.4, -1.0, corona0, halo0, corona1, halo1);
@@ -1276,6 +1280,10 @@ public final class VfxGeometry {
             stripQuad(batch, row, row + 1, 0.0, core, spine0, shoulder0, spine1, shoulder1);
             stripQuad(batch, row, row + 1, core, 1.0, shoulder0, halo0, shoulder1, halo1);
             stripQuad(batch, row, row + 1, 1.0, 2.4, halo0, corona0, halo1, corona1);
+            halo0 = halo1;
+            shoulder0 = shoulder1;
+            spine0 = spine1;
+            cachedRow = row + 1;
             quads += 6;
         }
         return quads;

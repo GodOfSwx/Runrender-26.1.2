@@ -42,6 +42,41 @@ final class ArcGeometryTest {
     }
 
     @Test
+    void glowStripMatchesIsolatedSegmentsAcrossTransparentGapAndBudgetCut() {
+        // Same straight tangent for single segments and the whole strip. The two
+        // transparent rows have different RGB, so reusing a stale palette is visible.
+        int[] colors = {0xEA135579, 0x9B524622, 0x00FF0000, 0x0000FF00, 0x650C152B, 0xFFF6D372};
+        var camera = cameraAt(new Vec3(0, 0, -5));
+        var geometry = new VfxGeometry(1);
+        var batch = geometry.batch(null, true);
+        for (boolean surface : new boolean[]{false, true}) {
+            geometry.begin(camera);
+            for (int row : new int[]{0, 1, 3, 4}) {
+                geometry.beginStrip();
+                geometry.stripPoint(row, 0, 0, 0.25, colors[row]);
+                geometry.stripPoint(row + 1, 0, 0, 0.25, colors[row + 1]);
+                assertEquals(6, surface ? geometry.finishSurfaceGlowStrip(batch, 0.34)
+                        : geometry.finishGlowStrip(batch, 0.34));
+            }
+            var expected = captureVertices(batch);
+            assertEquals(4 * 24, expected.size());
+
+            for (int segments : new int[]{4, 3}) {
+                var budget = new VfxFrameBudget();
+                assertTrue(budget.tryVertices(VfxFrameBudget.MAX_VERTICES - segments * 24 - 4));
+                geometry.begin(camera, budget);
+                geometry.beginStrip();
+                for (int i = 0; i < colors.length; i++) geometry.stripPoint(i, 0, 0, 0.25, colors[i]);
+                assertEquals(segments * 6, surface ? geometry.finishSurfaceGlowStrip(batch, 0.34)
+                        : geometry.finishGlowStrip(batch, 0.34));
+                assertEquals(expected.subList(0, segments * 24), captureVertices(batch));
+                assertEquals(VfxFrameBudget.MAX_VERTICES - 4, budget.usedVertices());
+                assertEquals(segments == 3 ? 6 : 0, geometry.droppedQuads());
+            }
+        }
+    }
+
+    @Test
     void arcRendersUntexturedIntoAdditiveColorBatch() {
         String json = """
                 {

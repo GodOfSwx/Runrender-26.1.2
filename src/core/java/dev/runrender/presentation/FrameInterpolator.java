@@ -233,11 +233,11 @@ public final class FrameInterpolator {
         // Historical positions are immutable. Keep the existing stepped styling on
         // interior rows, but return exact previous attributes at the left endpoint.
         if (continuous && t == 0) {
-            for (int p = match; p < prevEnd; p++) copyTrailPoint(prev, p, out, outStrip);
+            copyTrailRange(prev, match, prevEnd, out, outStrip);
         } else {
             boolean fadeHead = continuous && fresh == end;
             int copyEnd = fadeHead ? arrived - 1 : arrived;
-            for (int p = start; p < copyEnd; p++) copyTrailPoint(curr, p, out, outStrip);
+            copyTrailRange(curr, start, copyEnd, out, outStrip);
             if (fadeHead) blendTrailPoint(prev, prevEnd - 1, curr, end - 1, t, out, outStrip);
         }
         if (partial) {
@@ -249,6 +249,15 @@ public final class FrameInterpolator {
             }
         }
         out.discardStripIfSinglePoint(outStrip);
+    }
+
+    private static void copyTrailRange(TrailBuffer src, int first, int end, TrailBuffer out, int strip) {
+        // Short ranges at birth and drain are cheaper than setting up eight array copies.
+        if (end - first <= 3) {
+            for (int p = first; p < end; p++) copyTrailPoint(src, p, out, strip);
+        } else {
+            out.appendUntimedPoints(strip, src, first, end);
+        }
     }
 
     private static void copyTrailPoint(TrailBuffer b, int p, TrailBuffer out, int strip) {
