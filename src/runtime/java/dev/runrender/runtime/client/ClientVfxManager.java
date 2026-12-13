@@ -25,6 +25,7 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.client.event.*;
+import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
 import org.slf4j.Logger;
 
 import java.io.IOException;
@@ -738,6 +739,20 @@ public final class ClientVfxManager {
         event.setYaw(event.getYaw() + ClientCameraShake.yawOffset());
         event.setPitch(event.getPitch() + ClientCameraShake.pitchOffset());
         event.setRoll(event.getRoll() + ClientCameraShake.rollOffset());
+    }
+
+    @SubscribeEvent
+    public static void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
+        if (activeWorld == null || event.getLevel() != activeWorld || SYNCED.isEmpty()) return;
+        // Former trackers can miss STOP. A later StartTracking sends a new authoritative Start.
+        int entityId = event.getEntity().getId();
+        var it = SYNCED.values().iterator();
+        while (it.hasNext()) {
+            VfxPlayback pb = it.next();
+            if (!pb.stopsWithTrackedEntity(entityId)) continue;
+            pb.stop();
+            it.remove();
+        }
     }
 
     @SubscribeEvent

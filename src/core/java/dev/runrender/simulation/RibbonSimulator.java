@@ -1,6 +1,7 @@
 package dev.runrender.simulation;
 
 import dev.runrender.model.BlendMode;
+import dev.runrender.model.VdfLimits;
 import dev.runrender.model.VisualSpec;
 import dev.runrender.presentation.RibbonBuffer;
 import dev.runrender.presentation.RibbonSpline;
@@ -43,10 +44,10 @@ public final class RibbonSimulator {
     private final float[] rgbaTmp = new float[4];
 
     public RibbonSimulator(int maxStrips, int maxPointsPerStrip) {
-        int nStrips = Math.max(8, maxStrips);
-        this.maxPoints = Math.max(8, maxPointsPerStrip);
-        this.slots = new RibbonSlot[nStrips];
-        for (int i = 0; i < nStrips; i++) {
+        var pool = VdfLimits.checkedRibbonPool(maxStrips, maxPointsPerStrip);
+        this.maxPoints = pool.pointsPerStrip();
+        this.slots = new RibbonSlot[pool.strips()];
+        for (int i = 0; i < slots.length; i++) {
             this.slots[i] = new RibbonSlot(this.maxPoints);
         }
     }

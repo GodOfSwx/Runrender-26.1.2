@@ -346,6 +346,21 @@ final class StageRunner {
     static void stepAll(MinecraftServer server, EngineServerState st, long now) {
         drainPendingSalvos(st, now);
         st.dueStageClones.clear();
+        st.beginStagePairBatch();
+        try {
+            stepActiveStages(server, st, now);
+        } finally {
+            st.endStagePairBatch();
+        }
+        try {
+            StageInteractionRunner.resolveStepInteractions(server, st, now, LOGGER);
+            StageCloneService.emitDue(st, now);
+        } finally {
+            st.dueStageClones.clear();
+        }
+    }
+
+    private static void stepActiveStages(MinecraftServer server, EngineServerState st, long now) {
         for (int i = st.activeStages.size() - 1; i >= 0; i--) {
             if (i >= st.activeStages.size()) {
                 i = st.activeStages.size() - 1;
@@ -358,7 +373,7 @@ final class StageRunner {
                 double beforeDistance = inst.flightDistance();
                 inst.capturePrevPos();
                 if (!StageMotionStepper.stepSingle(server, st, inst, i, now)) {
-                    st.stageInteractions.clearStage(inst.activeId);
+                    st.retireStagePairs(inst.activeId);
                     st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
                 } else if (beforeStage.cloneSelf().maxClones() > 0 && inst.stage() == beforeStage
                         && !inst.context.cloneDescendant() && inst.emittedClones < beforeStage.cloneSelf().maxClones()
@@ -373,17 +388,11 @@ final class StageRunner {
                         inst != null ? inst.activeId : -1L, ex);
                 removeSameElement(st.activeStages, i, inst);
                 if (inst != null) {
-                    st.stageInteractions.clearStage(inst.activeId);
+                    st.retireStagePairs(inst.activeId);
                     if (inst.spec != null) st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
                     VfxServerRuntime.stop(inst.vfxInstanceId);
                 }
             }
-        }
-        try {
-            StageInteractionRunner.resolveStepInteractions(server, st, now, LOGGER);
-            StageCloneService.emitDue(st, now);
-        } finally {
-            st.dueStageClones.clear();
         }
     }
 
@@ -510,7 +519,29 @@ final class StageRunner {
         return switchToStage(st, inst, caster, target, now);
     }
 
+    // A deferred interaction or recast can hit a guard outside the motion step's exit cleanup.
+    private static void abortGuardedTransition(EngineServerState st, StageInstance inst) {
+        st.retireStagePairs(inst.activeId);
+        abortAfterPairCleanup(st, inst);
+    }
+
+    // Pair cleanup has already been requested. Never disarm a newer cast of the same skill.
+    private static void abortAfterPairCleanup(EngineServerState st, StageInstance inst) {
+        st.activeStages.remove(inst);
+        st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
+        VfxServerRuntime.stop(inst.vfxInstanceId);
+    }
+
+    private enum TransitionResult { REJECTED, COMPLETED, ACTIVE }
+
+    // Motion callers need liveness; recast settlement needs to know whether the action ran.
     static boolean switchToStage(
+            EngineServerState st, StageInstance inst, Entity caster, StageTransitions.Target target, long now
+    ) {
+        return transition(st, inst, caster, target, now) == TransitionResult.ACTIVE;
+    }
+
+    private static TransitionResult transition(
             EngineServerState st, StageInstance inst, Entity caster, StageTransitions.Target target, long now
     ) {
         StageContext nextContext = inst.context.advance(inst.stepTriggerTargetUuid, target.excludeTriggerTarget());
@@ -524,18 +555,16 @@ final class StageRunner {
             if (st.tracing(inst)) st.trace.event(now, "denied transition: depth limit");
             LOGGER.warn("Blocked stage transition depth limit on skill '{}' activeId={} at stage '{}' (maxDepth={})",
                     inst.spec.id(), inst.activeId, inst.stage().id(), StageContext.DEFAULT_MAX_SPAWN_DEPTH);
-            st.activeStages.remove(inst);
-            VfxServerRuntime.stop(inst.vfxInstanceId);
-            return false;
+            abortGuardedTransition(st, inst);
+            return TransitionResult.REJECTED;
         }
         if (!inst.tryConsumeTransitionBudget(now, LOGGER)) {
             if (st.tracing(inst)) st.trace.event(now, "denied transition: per-tick limit");
-            st.activeStages.remove(inst);
-            VfxServerRuntime.stop(inst.vfxInstanceId);
-            return false;
+            abortGuardedTransition(st, inst);
+            return TransitionResult.REJECTED;
         }
         int nextIdx = inst.spec.indexOfStage(target.nextStageId());
-        if (nextIdx < 0) return false;
+        if (nextIdx < 0) return TransitionResult.REJECTED;
         st.stageInteractions.clearStage(inst.activeId);
         inst.context = nextContext;
         inst.stageIndex = nextIdx;
@@ -546,20 +575,28 @@ final class StageRunner {
         Vec3 baseDir = new Vec3(inst.dirX, inst.dirY, inst.dirZ);
         List<SpawnPatternCalculator.SpawnSlot> patternSlots = List.of();
         var pattern = nextStage.spawnPattern();
-        if (!pattern.countExpr().isConstant()) {
+        boolean dynamic = !pattern.countExpr().isConstant();
+        if (dynamic) {
             LivingEntity trigger = nextContext.triggerTargetId() != null
                     && inst.level.getEntity(nextContext.triggerTargetId()) instanceof LivingEntity le ? le : null;
             pattern = SpawnCountResolver.resolve(st, inst.level, caster, inst.casterUuid, inst.spec, nextStage,
                     nextContext, new Vec3(inst.posX, inst.posY, inst.posZ), trigger, inst.comboStepIndex, now);
-            int additional = pattern.effectiveCount() - (st.activeStages.contains(inst) ? 1 : 0);
+        }
+        // Admit the whole destination before reusing the first slot or queuing siblings.
+        // Fixed patterns can skip both scans when even counting every active stage and
+        // charging the reused slot twice fits. Dynamic counts also reserve pending salvos.
+        int count = pattern.effectiveCount();
+        long upperBound = (long) st.activeStages.size() + count;
+        if (dynamic || upperBound > nextStage.maxActivePerServer()
+                || (nextStage.maxActivePerCaster() > 0 && upperBound > nextStage.maxActivePerCaster())) {
+            int additional = count - (st.activeStages.contains(inst) ? 1 : 0);
             if (!hasStageCapacity(st, inst.casterUuid, inst.spec, nextStage, additional)) {
                 if (st.tracing(inst)) st.trace.event(now, "denied transition capacity: requested=" + additional);
-                st.activeStages.remove(inst);
-                VfxServerRuntime.stop(inst.vfxInstanceId);
-                return false;
+                abortAfterPairCleanup(st, inst);
+                return TransitionResult.REJECTED;
             }
         }
-        if (pattern.effectiveCount() > 1) {
+        if (count > 1) {
             patternSlots = SpawnPatternCalculator.generate(
                     pattern, baseDir.x, baseDir.y, baseDir.z, now ^ inst.activeId);
             SpawnPatternCalculator.SpawnSlot first = patternSlots.get(0);
@@ -593,9 +630,8 @@ final class StageRunner {
         ServerPlayer sp = caster instanceof ServerPlayer pCaster ? pCaster : null;
         if (!StageInitializer.initStage(st, inst, sp, false, p, new Vec3(inst.dirX, inst.dirY, inst.dirZ),
                 new Vec3(inst.dirX, 0.0, inst.dirZ), null, now)) {
-            st.activeStages.remove(inst);
-            VfxServerRuntime.stop(inst.vfxInstanceId);
-            return false;
+            abortAfterPairCleanup(st, inst);
+            return TransitionResult.REJECTED;
         }
         if (patternSlots.size() > 1) {
             for (int s = 1; s < patternSlots.size(); s++) {
@@ -613,7 +649,10 @@ final class StageRunner {
                 }
             }
         }
-        return st.activeStages.contains(inst);
+        if (st.activeStages.contains(inst)) return TransitionResult.ACTIVE;
+        // An instant sweep can finish during successful initialization. Keep its VFX tail.
+        st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
+        return TransitionResult.COMPLETED;
     }
 
     static void stopSustainedStages(EngineServerState st, UUID casterUuid, long sessionId) {
@@ -690,11 +729,11 @@ final class StageRunner {
                 recastTarget = stage.transitions().onKill();
             }
             if (recastTarget.isPresent()) {
-                boolean switched = switchToStage(st, inst, player, recastTarget, now);
-                if (!switched) st.recasts.disarmIfId(inst.casterUuid, spec.id(), activeId);
+                var result = transition(st, inst, player, recastTarget, now);
+                if (result == TransitionResult.REJECTED) st.recasts.disarmIfId(inst.casterUuid, spec.id(), activeId);
                 // A dispatched burst/displacement is already a cast even if the follow-up
                 // transition stops. Do not refund an action whose world effects ran.
-                return switched || hasRecastBurst || hasRecastDisplacement;
+                return result != TransitionResult.REJECTED || hasRecastBurst || hasRecastDisplacement;
             }
             if (rSpec.endOnRecast()) {
                 removeSameElement(st.activeStages, i, inst);

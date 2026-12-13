@@ -56,6 +56,57 @@ final class SkillPlaybackTest {
     }
 
     @Test
+    void exactBoundaryAnchorsSampleOnlyTheFinalPoseWithoutAdvancingParticlesTwice() {
+        var session = SkillSession.create(VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:handoff","phases":{"live":{"duration":1,"elements":[
+                  {"id":"trail","duration":1,"ribbon":{"spacing":0.1,"maxPoints":8,"lifetime":1},
+                   "emit":{"burst":2,"rate":20,"particle":{"capacity":16,"lifetime":1,"space":"WORLD"}}},
+                  {"id":"pulse","delay":0.05,"duration":0.5,
+                   "emit":{"burst":3,"particle":{"capacity":8,"lifetime":1,"space":"WORLD"}}}
+                ]}}}
+                """));
+        session.start();
+        var forward = new Vec3(0, 0, 1);
+        session.scheduleAnchor(0.05, new Vec3(3, 0, 0), forward);
+        session.scheduleAnchor(0.05, new Vec3(9, 0, 0), forward);
+        session.tick(0.05);
+        var frame = session.currentSnapshot();
+        assertEquals(1, session.tickCount());
+        assertEquals(0, session.previousSnapshot().elements().x(0));
+        assertEquals(9, frame.elements().x(0));
+        assertEquals(2, frame.ribbons().pointCount());
+        assertEquals(0, frame.ribbons().x(0));
+        assertEquals(9, frame.ribbons().x(1));
+        assertEquals(6, frame.particles().count()); // 2 initial, 1 from rate, 3 delayed
+        for (int i = 0; i < 6; i++) assertEquals(0, frame.particles().x(i));
+        session.tick(0.05);
+        assertEquals(2, frame.ribbons().pointCount());
+        assertEquals(7, frame.particles().count());
+        for (int i = 0; i < 6; i++) assertEquals(0, frame.particles().x(i));
+        assertEquals(9, frame.particles().x(6));
+    }
+
+    @Test
+    void transitionAtTheAnchorBoundaryAlreadyPublishesItsNewPhase() {
+        class CountingSpace implements SpaceTransform {
+            int samples;
+            @Override public void resolvePoint(CoordSpace space, double[] point, int offset) { samples++; }
+            @Override public void resolveVector(CoordSpace space, double[] vector, int offset) {}
+            @Override public void resolveBasis(CoordSpace space, double[] basis, int offset) {}
+        }
+        for (boolean hit : new boolean[]{false, true}) {
+            var space = new CountingSpace();
+            var session = SkillSession.create(VdfJsonReader.load(TIMED_EFFECT), space);
+            session.start();
+            session.scheduleAnchor(0.6, Vec3.ZERO, new Vec3(0, 0, 1));
+            if (hit) session.scheduleSignal(0.6, SignalPayload.of("hit"));
+            session.tick(0.6);
+            assertEquals(hit ? "impact" : "miss", session.currentPhaseId());
+            assertEquals(3, space.samples); // initial, terminal, then the new phase exactly once
+        }
+    }
+
+    @Test
     void scheduledHitWinsAtThePhaseBoundaryAndAnchorsTheImpact() {
         var session = SkillSession.create(VdfJsonReader.load(TIMED_EFFECT));
         session.start();

@@ -20,9 +20,9 @@ public final class SkillSession {
     private static final double EPSILON = Epsilons.TIME;
 
     private record Input(double time, SignalPayload signal, String parameter, double value,
-                         Vec3 origin, Vec3 forward, boolean liveEdit) {
+                         Vec3 origin, Vec3 forward, boolean liveEdit, boolean movingAnchor) {
         Input(double time, SignalPayload signal, String parameter, double value) {
-            this(time, signal, parameter, value, null, null, false);
+            this(time, signal, parameter, value, null, null, false, false);
         }
     }
 
@@ -38,8 +38,9 @@ public final class SkillSession {
     private final PhaseClock clock = new PhaseClock();
     private final FrameInterpolator interpolator = new FrameInterpolator();
 
-    private final RenderSnapshot prevSnapshot = RenderSnapshot.createDefault();
-    private final RenderSnapshot currSnapshot = RenderSnapshot.createDefault();
+    private final RenderSnapshot.Layout snapshotLayout;
+    private final RenderSnapshot prevSnapshot;
+    private final RenderSnapshot currSnapshot;
 
     private final String[] paramNames;
     private final double[] paramValues;
@@ -63,6 +64,9 @@ public final class SkillSession {
         this.definition = definition;
         this.space = space;
         this.simulator = new SkillSimulator(definition, space);
+        this.snapshotLayout = RenderSnapshot.Layout.forDefinition(definition);
+        this.prevSnapshot = newRenderSnapshot();
+        this.currSnapshot = newRenderSnapshot();
 
         Map<String, SkillDefinition.ParamSpec> defs = definition.params();
         this.paramNames = new String[defs.size()];
@@ -245,12 +249,16 @@ public final class SkillSession {
 
     /** Rotates a running flight path at a contact without restarting the phase or its trail. */
     public void scheduleAnchor(double effectTime, Vec3 origin, Vec3 forward) {
+        scheduleAnchor(effectTime, origin, forward, false);
+    }
+
+    public void scheduleAnchor(double effectTime, Vec3 origin, Vec3 forward, boolean movingAnchor) {
         if (origin == null || forward == null) throw new IllegalArgumentException("Missing flight pose");
-        schedule(new Input(effectTime, null, null, 0, origin, forward, false));
+        schedule(new Input(effectTime, null, null, 0, origin, forward, false, movingAnchor));
     }
 
     private void recordLiveParam(double effectTime, String name, double value) {
-        Input edit = new Input(effectTime, null, name, value, null, null, true);
+        Input edit = new Input(effectTime, null, name, value, null, null, true, false);
         // Only coalesce consecutive live edits at this exact cursor. A signal or
         // scheduled input between edits may have observed the earlier value.
         for (int i = nextInput - 1; i >= 0; i--) {
@@ -303,13 +311,17 @@ public final class SkillSession {
         tickCount++;
         int transitionsAtSameTime = 0;
         while (state == State.RUNNING) {
+            boolean anchorChanged = false;
             while (nextInput < inputs.size() && inputs.get(nextInput).time() <= clock.effectTime() + EPSILON
                     && state == State.RUNNING) {
                 Input input = inputs.get(nextInput++);
-                if (input.signal() != null) applySignal(input.signal());
-                else if (input.origin() != null) {
+                if (input.signal() != null) {
+                    if (applySignal(input.signal())) anchorChanged = false; // New phase already sampled.
+                } else if (input.origin() != null) {
                     Vec3 p = input.origin();
-                    space.anchorToWorld(p.x(), p.y(), p.z(), input.forward());
+                    if (input.movingAnchor()) space.beginWorldMotion(p, input.forward());
+                    else space.anchorToWorld(p.x(), p.y(), p.z(), input.forward());
+                    anchorChanged = true;
                 } else applyParam(input.parameter(), input.value());
             }
             if (state != State.RUNNING) return;
@@ -321,7 +333,12 @@ public final class SkillSession {
                 }
                 continue;
             }
-            if (state != State.RUNNING || clock.effectTime() >= end) return;
+            if (state != State.RUNNING || clock.effectTime() >= end) {
+                // A redirect at the endpoint has no remaining step to publish its pose.
+                // Sample once at zero elapsed time, after the original step's births and bursts.
+                if (anchorChanged) refreshSnapshot();
+                return;
+            }
             double next = end;
             if (!trailingDrainOnly && !holdIsolatedEnd) {
                 next = Math.min(next, clock.effectTime() + (automaticBoundaryTime() - clock.phaseTime()));
@@ -542,6 +559,10 @@ public final class SkillSession {
     public boolean isPhaseLocked() { return lockPhase; }
     public boolean isTrailingDrain() { return trailingDrainOnly; }
     public int tickCount() { return tickCount; }
+
+    /** Creates an independent substep or interpolation buffer sized for this session's definition. */
+    public RenderSnapshot newRenderSnapshot() { return snapshotLayout.create(); }
+
     public RenderSnapshot currentSnapshot() { return currSnapshot; }
     public RenderSnapshot previousSnapshot() { return prevSnapshot; }
 }

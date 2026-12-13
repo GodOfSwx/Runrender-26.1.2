@@ -12,7 +12,41 @@ public final class VdfLimits {
     public static final int MAX_PARTICLE_TRAIL_POINTS = 256;
     public static final int MAX_PARTICLE_TRAIL_SLOTS = 65_536;
 
+    private static final int MIN_RIBBON_STRIPS = 8;
+    private static final int MIN_RIBBON_POOL_POINTS = 8;
+    // Bound the eager ring storage independently of live draw budgets (56 primitive bytes/slot).
+    public static final int MAX_RIBBON_SLOTS = 65_536;
+    public static final int MAX_RIBBON_POINTS = MAX_RIBBON_SLOTS / MIN_RIBBON_STRIPS;
+
     private VdfLimits() {}
+
+    public record RibbonPool(int strips, int pointsPerStrip) {}
+
+    /** Residual trails can coexist across visits; the current simulator uses one width for every ring. */
+    public static RibbonPool ribbonPool(Iterable<SkillDefinition.PhaseSpec> phases) {
+        long count = 0;
+        int widest = MIN_RIBBON_POOL_POINTS;
+        for (var phase : phases) {
+            for (var element : phase.elements()) {
+                if (element.visual() instanceof VisualSpec.Ribbon ribbon) {
+                    count++;
+                    widest = Math.max(widest, ribbon.maxPoints());
+                }
+            }
+        }
+        return checkedRibbonPool(count * 2L, widest);
+    }
+
+    public static RibbonPool checkedRibbonPool(long strips, int pointsPerStrip) {
+        long allocatedStrips = Math.max(MIN_RIBBON_STRIPS, strips);
+        int allocatedPoints = Math.max(MIN_RIBBON_POOL_POINTS, pointsPerStrip);
+        if (allocatedStrips > MAX_RIBBON_SLOTS / allocatedPoints) {
+            throw new VdfException("MODEL_RIBBON", "phases",
+                    "Ribbon pool " + allocatedStrips + " x " + allocatedPoints
+                            + " exceeds " + MAX_RIBBON_SLOTS + " allocated point slots");
+        }
+        return new RibbonPool((int) allocatedStrips, allocatedPoints);
+    }
 
     public record ParticlePool(int capacity, int maxTrailPoints) {}
 

@@ -21,6 +21,11 @@ public interface SpaceTransform {
         anchorToWorld(x, y, z);
     }
 
+    /** A timed turn can hand subsequent positions to an external motion source. */
+    default void beginWorldMotion(Vec3 origin, Vec3 forward) {
+        anchorToWorld(origin.x(), origin.y(), origin.z(), forward);
+    }
+
     default void resetForReplay() {}
 
     default boolean sweepBlocks(double x, double y, double z, double endX, double endY, double endZ,

@@ -45,7 +45,8 @@ public final class ParticleSimulator {
     private final int[] activeSlots;
     private final int[] activePos;
     private final int[] burstSlots;
-    private int activeCount;
+    private int activeCount; // live particles plus trailing-only slots (even a single trail knot)
+    private int liveCount;
 
     // Per-element emitter accumulator state
     private int currentEmitterVisit = -1;
@@ -141,6 +142,7 @@ public final class ParticleSimulator {
         Arrays.fill(emitAccum, 0.0);
         Arrays.fill(activePos, -1);
         activeCount = 0;
+        liveCount = 0;
         simulationTime = 0;
         currentEmitterVisit = -1;
         nextAllocCursor = 0;
@@ -195,6 +197,7 @@ public final class ParticleSimulator {
             double nextAge = age[i] + dt;
             if (nextAge >= lifetime[i]) {
                 alive[i] = false;
+                liveCount--;
                 if (trCount[i] == 0) {
                     pEmitter[i] = null;
                     pMaterial[i] = null;
@@ -374,14 +377,14 @@ public final class ParticleSimulator {
         boolean ring = shape == EmitterSpec.SpawnShape.RING || shape == EmitterSpec.SpawnShape.RING_STRATIFIED;
         boolean stratify = burst && shape == EmitterSpec.SpawnShape.RING_STRATIFIED;
         int sectors = stratify ? Math.min(count, poolCapacity) : 0;
-        if (stratify) reserveBurstSlots(sectors);
+        // With no holes or residual tails, every slot has equal priority: the cursor
+        // already visits distinct slots for the first lap, including stratified bursts.
+        int reserved = liveCount == poolCapacity ? 0 : sectors;
+        if (reserved > 0) reserveBurstSlots(reserved);
         // A separate seed hash rotates the whole ring without consuming the particle RNG sequence.
         double phase = stratify ? toUnitPositive(ArcFractal.hash(spec.seed(), emitterSlot, phaseVisit, 367)) : 0.0;
         for (int n = 0; n < count; n++) {
-            // The first pass fills distinct slots. Only an oversized burst can
-            // reach the fallback, at which point the pool is full.
-            int slot = !stratify ? findFreeSlot()
-                    : n < sectors ? burstSlots[n] : takeCursorSlot();
+            int slot = n < reserved ? burstSlots[n] : findFreeSlot();
 
             long r = nextRng(emitterSlot);
             double u1 = toUnitSigned(r);
@@ -458,7 +461,10 @@ public final class ParticleSimulator {
                 vzLocal = spawnTmp[2];
             }
 
-            alive[slot] = true;
+            if (!alive[slot]) {
+                alive[slot] = true;
+                liveCount++;
+            }
             trackSlot(slot);
             epoch[slot]++;
             pPhaseVisit[slot] = phaseVisit;
@@ -643,8 +649,14 @@ public final class ParticleSimulator {
         // Scan the pre-burst state before writing any particles. The three tiers
         // are disjoint: unused slots, trailing-only slots, then older live particles.
         for (int tier = 0; tier < 3 && written < count; tier++) {
+            // Cumulative limits skip empty tiers and stop when the last match was found.
+            int limit = Math.min(count, switch (tier) {
+                case 0 -> poolCapacity - activeCount;
+                case 1 -> poolCapacity - liveCount;
+                default -> poolCapacity;
+            });
             int slot = nextAllocCursor;
-            for (int seen = 0; seen < poolCapacity && written < count; seen++) {
+            for (int seen = 0; seen < poolCapacity && written < limit; seen++) {
                 int priority = alive[slot] ? 2 : trCount[slot] != 0 ? 1 : 0;
                 int next = nextSlot(slot);
                 if (priority == tier) {
@@ -667,19 +679,18 @@ public final class ParticleSimulator {
     }
 
     private int findFreeSlot() {
-        for (int pass = 0; pass < poolCapacity; pass++) {
-            int idx = (nextAllocCursor + pass) % poolCapacity;
-            if (!alive[idx] && trCount[idx] == 0) {
-                nextAllocCursor = (idx + 1) % poolCapacity;
-                return idx;
+        if (liveCount == poolCapacity) return takeCursorSlot();
+
+        // Only search the highest-priority nonempty tier. A tracked, dead slot
+        // still owns a trail and must survive until all unused slots are taken.
+        boolean unused = activeCount < poolCapacity;
+        int slot = nextAllocCursor;
+        for (int seen = 0; seen < poolCapacity; seen++) {
+            if (unused ? activePos[slot] < 0 : !alive[slot]) {
+                nextAllocCursor = nextSlot(slot);
+                return slot;
             }
-        }
-        for (int pass = 0; pass < poolCapacity; pass++) {
-            int idx = (nextAllocCursor + pass) % poolCapacity;
-            if (!alive[idx]) {
-                nextAllocCursor = (idx + 1) % poolCapacity;
-                return idx;
-            }
+            slot = nextSlot(slot);
         }
         return takeCursorSlot();
     }

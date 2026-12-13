@@ -106,6 +106,7 @@ public final class VdfJsonReader {
             phases.put(pid, parsePhase(pid, entry.getValue().getAsJsonObject(), sharedPaths, sharedMaterials, "phases." + pid));
         }
         VdfLimits.particlePool(phases.values());
+        VdfLimits.ribbonPool(phases.values());
         String initialPhase = optStr(root, "initial_phase", firstPhase, "initial_phase");
         require(phases.containsKey(initialPhase), "initial_phase", "Unknown initial_phase: " + initialPhase);
 
@@ -685,7 +686,8 @@ public final class VdfJsonReader {
                 JsonObject ro = obj(o, "ribbon", path + ".ribbon");
                 String rp = path + ".ribbon";
                 onlyKeys(ro, RIBBON_KEYS, rp);
-                int maxPts = optInt(ro, "maxPoints", 64, rp + ".maxPoints");
+                int maxPts = (int) exactInteger(ro, "maxPoints", 64, 2, VdfLimits.MAX_RIBBON_POINTS,
+                        rp, "DEF_RIBBON");
                 double spacing = optNum(ro, "spacing", 0.025, rp + ".spacing");
                 double life = optNum(ro, "lifetime", 1.0, rp + ".lifetime");
                 Curve wOverLife = VdfExprParser.parseCurve(ro.get("widthOverLife"), rp + ".widthOverLife");
@@ -739,8 +741,13 @@ public final class VdfJsonReader {
         return (int) emitterInteger(o, key, fallback, min, max, parentPath);
     }
 
-    /** Read exact JSON integers before narrowing; seeds need all 64 bits, not a rounded double. */
     private static long emitterInteger(JsonObject o, String key, long fallback, long min, long max, String parentPath) {
+        return exactInteger(o, key, fallback, min, max, parentPath, "DEF_EMIT");
+    }
+
+    /** Read exact JSON integers before narrowing; seeds need all 64 bits, not a rounded double. */
+    private static long exactInteger(JsonObject o, String key, long fallback, long min, long max,
+                                     String parentPath, String errorCode) {
         JsonElement value = o.get(key);
         if (value == null || value.isJsonNull()) return fallback;
         String path = parentPath + "." + key;
@@ -751,7 +758,7 @@ public final class VdfJsonReader {
         } catch (ArithmeticException | NumberFormatException ignored) {
             // Report the same field and supported range for fractions and out-of-range integers.
         }
-        throw new VdfException("DEF_EMIT", path, "Expected integer in " + min + ".." + max);
+        throw new VdfException(errorCode, path, "Expected integer in " + min + ".." + max);
     }
 
     private static EmitterSpec.Spec parseEmitter(JsonObject o, String path) {

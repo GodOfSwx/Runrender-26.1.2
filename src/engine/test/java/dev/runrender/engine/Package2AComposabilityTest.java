@@ -297,6 +297,27 @@ final class Package2AComposabilityTest {
     }
 
     @Test
+    void batchRetirementClearsEitherEndpointWithoutRearmingSurvivors() {
+        var pairs = new StageInteractionResolver.PairTracker();
+        long a = Long.MIN_VALUE, b = 0, c = 1L << 40, d = Long.MAX_VALUE;
+        pairs.recordInteraction(a, b, 0, 100);
+        pairs.recordInteraction(c, a, 10, 100);
+        pairs.recordInteraction(b, c, 0, 100);
+        pairs.recordInteraction(d, c, 10, 100);
+        pairs.recordInteraction(42, a, 0, 100);
+        pairs.clearStages(id -> id == a || id == 42);
+
+        assertTrue(pairs.canInteract(b, a, 101));
+        assertTrue(pairs.canInteract(a, c, 101));
+        assertTrue(pairs.canInteract(42, a, 101));
+        assertFalse(pairs.canInteract(c, d, 109));
+        assertTrue(pairs.canInteract(d, c, 110));
+        assertFalse(pairs.canInteract(c, b, 1000));
+        pairs.clearStages(id -> id == c);
+        assertTrue(pairs.isEmpty());
+    }
+
+    @Test
     void chainResolverHopsThroughTaggedStageRelayWithUnifiedVisitedGraph() {
         var chain = new DetectorSpec.ChainSpec(
                 6.0, 0.5, 3, "", "", Set.of("pylon"), StageInteractionSpec.Relation.ALLY);

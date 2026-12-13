@@ -87,8 +87,35 @@ final class ServerLifecycleRegressionTest {
         st.activeStages.add(new StageInstance(1L, null, null, null, 0.0, 0L, 1L));
         st.activeStages.add(new StageInstance(2L, null, null, null, 0.0, 0L, 2L));
 
+        st.stageInteractions.recordInteraction(1, 2, 0, 9);
         assertDoesNotThrow(() -> EngineServerRuntime.stepActiveStages(null, st, 10L));
         assertTrue(st.activeStages.isEmpty());
+        assertTrue(st.stageInteractions.isEmpty());
+    }
+
+    @Test
+    void nestedPairCleanupWaitsForOuterSweepButStandaloneRetirementDoesNot() {
+        var st = new EngineServerState();
+        var pairs = st.stageInteractions;
+        pairs.recordInteraction(1, 2, 0, 10);
+        pairs.recordInteraction(3, 4, 0, 10);
+        st.beginStagePairBatch();
+        try {
+            st.retireStagePairs(1);
+            st.beginStagePairBatch();
+            try {
+                st.retireStagePairs(2);
+            } finally {
+                st.endStagePairBatch();
+            }
+            assertFalse(pairs.canInteract(1, 2, 11));
+        } finally {
+            st.endStagePairBatch();
+        }
+        assertTrue(pairs.canInteract(1, 2, 11));
+        assertFalse(pairs.canInteract(3, 4, 11));
+        st.retireStagePairs(4);
+        assertTrue(pairs.isEmpty());
     }
 
     @Test

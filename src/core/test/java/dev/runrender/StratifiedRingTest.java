@@ -58,6 +58,72 @@ final class StratifiedRingTest {
         assertTrue(Arrays.deepEquals(fragmentedBurst(30, true), fragmentedBurst(30, true)));
     }
 
+    @Test
+    void holesBeforeTailsBeforeLivePreservesSeededSlotsEpochsAndWraparound() {
+        for (String shape : new String[]{"RING", "RING_STRATIFIED"}) {
+            for (int burst : new int[]{3, 6, 7, 12, 13, 32, 35}) {
+                checkSlotOrder(shape, burst);
+            }
+        }
+    }
+
+    private static void checkSlotOrder(String shape, int burst) {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:reuse","phases":{
+                  "old":{"duration":3,"elements":[%s,%s,%s,%s,%s]},
+                  "show":{"duration":3,"elements":[%s]},
+                  "next":{"duration":3,"elements":[%s]}}}
+                """.formatted(
+                emitter("tail", "POINT", 4, 4, "0.12", true),
+                emitter("live", "POINT", 20, 20, "2", false),
+                emitter("hole", "POINT", 4, 4, "0.12", false),
+                emitter("tail2", "POINT", 2, 2, "0.12", true),
+                emitter("hole2", "POINT", 2, 2, "0.12", false),
+                emitter("ring", shape, burst, 32, "2", false),
+                emitter("next", "POINT", 1, 1, "2", false)));
+        var sim = new SkillSimulator(def, SpaceTransform.IDENTITY);
+        var out = RenderSnapshot.createDefault();
+        var keys = new String[0];
+        var values = new double[0];
+        // Every slot starts at epoch 1. Six holes, then six trailing-only slots.
+        int[] reuse = {24, 25, 26, 27, 30, 31, 0, 1, 2, 3, 28, 29};
+        // Stratified reserves distinct pre-burst slots; ordinary overwrites from the cursor.
+        int firstLive = shape.equals("RING_STRATIFIED") ? 4 : 30;
+        // The seeded height draw is identical between shapes and independent of angular sector.
+        var draws = points("RING", burst, 42, Math.max(32, burst), 0, 2);
+        int[] epochs = new int[32];
+        for (int run = 0; run < 2; run++) {
+            if (run > 0) sim.resetAll(); // resets occupancy and cursor, not spawn identity
+            for (int i = 0; i < 4; i++) {
+                sim.stepPhaseTick(def.phase("old"), 1, i * .05, i * .05, i == 0 ? 0 : .05, keys, values, 0, out);
+            }
+            for (int i = 0; i < epochs.length; i++) epochs[i]++;
+            assertEquals(20, out.particles().count());
+            assertEquals(6, out.trails().stripCount());
+            sim.stepPhaseTick(def.phase("show"), 2, 0, .15, 0, keys, values, 0, out);
+            assertEquals(Math.min(32, 20 + burst), out.particles().count());
+            assertEquals(Math.clamp(12 - burst, 0, 6), out.trails().stripCount());
+            int[] latest = new int[32];
+            Arrays.fill(latest, -1);
+            int cursor = 0;
+            for (int i = 0; i < burst; i++) {
+                int slot = i < reuse.length ? reuse[i] : (firstLive + i - reuse.length) % 32;
+                epochs[slot]++;
+                latest[slot] = i;
+                cursor = (slot + 1) % 32;
+            }
+            for (int i = 0; i < latest.length; i++) {
+                if (latest[i] < 0) continue;
+                int p = out.particles().findMatching(i, epochs[i], 2);
+                assertTrue(p >= 0, "missing slot " + i);
+                assertEquals(draws[latest[i]][1], out.particles().y(p), 0.0);
+            }
+            int next = burst < reuse.length ? reuse[burst] : cursor;
+            sim.stepPhaseTick(def.phase("next"), 3, 0, .15, 0, keys, values, 0, out);
+            assertTrue(out.particles().findMatching(next, ++epochs[next], 3) >= 0);
+        }
+    }
+
     private static double[][] fragmentedBurst(int burst, boolean trails) {
         var definition = VdfJsonReader.load("""
                 {"vdf_version":2,"id":"test:ring","phases":{

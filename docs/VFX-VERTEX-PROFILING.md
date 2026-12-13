@@ -10,6 +10,21 @@ single-material and mixed-material submission paths use this callback.
 Use the existing 1080p benchmark scene and keep FOV, view distance, shader mode,
 Light Pool, and camera fixed. Warm the scene first. Turn on `/vdf perf on`.
 
+For GPU raymarch trials, repeat the same warm-up effect and camera approach
+before each trial. Half-res switches on above 18% estimated coverage and back
+off below 12%. If no raymarch volumes draw, the last mode is retained. Within
+the same world, waiting in an empty scene or resetting perf counters does not
+reset this mode.
+This CSV does not expose full-res vs half-res; do not attribute a difference to
+VFX overlap alone if the warm-up path differed.
+
+To check the 120 FPS target, use matched 0- and 6-VFX runs along the same
+route in a representative world with loaded chunks. A frame-time p99 of
+8.33 ms or better means at least 99% of frames met the target; count frames at
+or above 25 ms separately. Record first-time chunk loading in a separate run.
+If the 0-VFX baseline already misses the target, report that baseline rather
+than attributing the whole deficit to VFX.
+
 1. Run `/vdf perf vertices off`, then `/vdf perf capture start`. Play the same
    six VFX in the Front view and run `/vdf perf capture save` after the trial.
 2. Repeat with `/vdf perf vertices on` for the same six VFX. Reverse the trial

@@ -184,6 +184,46 @@ final class VfxFrameBudgetTest {
     }
 
     @Test
+    void expiredVolumeEnvelopesDoNotUseRaymarchQuotaOrForceVisibleVolumesToSlices() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:faded","phases":{"show":{"duration":1,
+                  "elements":[{"id":"anchor","duration":1,"plane":{"width":1,"height":1}}]}}}
+                """);
+        var pb = new VfxPlayback(1L, Identifier.parse(def.id()), def, null, false, -1, false,
+                Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        var volumes = new VolumeBuffer(VfxFrameBudget.MAX_RAYMARCH_VOLUMES + 1);
+        var geometry = pb.geometry();
+        for (double faded : new double[] {0.0, 1e-4}) {
+            volumes.clear();
+            var invisible = volumeWithEnvelope(Curve.constant(faded));
+            double visibleDensity = faded == 0.0 ? Math.nextUp(1e-4) : 0.5;
+            var visible = volumeWithEnvelope(Curve.constant(visibleDensity));
+            for (int i = 0; i < VfxFrameBudget.MAX_RAYMARCH_VOLUMES; i++) {
+                volumes.add(i, 1, invisible, 0, 0, 10 + i, 1, 1, 1, BASIS, 0, 0.5, 0.4);
+            }
+            volumes.add(999, 1, visible, 0, 0, 80, 1, 1, 1, BASIS, 0, 0.5, 0.4);
+            for (boolean soft : new boolean[] {true, false}) {
+                frame.reset();
+                geometry.begin(camera, frame);
+                pb.submitVolumes(camera, volumes, true, soft);
+                assertEquals(1, geometry.raymarchVolumeCount());
+                assertSame(visible, geometry.raymarchVolumeDraw(0).spec);
+                assertEquals(visibleDensity, geometry.raymarchVolumeDraw(0).lifeDensity);
+                assertEquals(VfxFrameBudget.RAYMARCH_QUADS * 4, frame.usedVertices());
+                assertEquals(0, geometry.softVolumeQuadCount());
+                assertEquals(0, geometry.batchVertexCount());
+                assertFalse(frame.limited());
+            }
+        }
+    }
+
+    private static VisualSpec.VolumeSmoke volumeWithEnvelope(Curve envelope) {
+        return new VisualSpec.VolumeSmoke(VisualSpec.VolumeSmoke.Shape.SPHERE, 2, 3, 1.5, 0.9, 0.5, 0.2,
+                12, 9, dev.runrender.model.Vec3.ZERO, 0.3, envelope, Curve.ONE,
+                dev.runrender.model.Vec3.ONE, dev.runrender.model.Vec3.ONE);
+    }
+
+    @Test
     void specializedLimitsChargeOnlyAcceptedDrawsAndResetTogether() {
         for (int round = 0; round < 2; round++) {
             frame.reset();

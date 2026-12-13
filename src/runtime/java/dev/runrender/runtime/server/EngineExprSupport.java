@@ -64,7 +64,8 @@ final class EngineExprSupport {
         }
         populateContext(st, 0.0, 1.0, 1.0, 1.0, stepIndex, caster, null, 0.0, now);
         return Math.max(0.0, evalWithStacks(
-                st, spec.id(), "$.combo_chain.steps[" + stepIndex + "].energy_cost",
+                st, spec.id(), stepIndex == 0 ? "$.combo_chain.steps[0].energy_cost"
+                        : "$.combo_chain.steps[" + stepIndex + "].energy_cost",
                 step.energyCostExpr(), caster, null, now));
     }
 

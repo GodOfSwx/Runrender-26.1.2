@@ -280,6 +280,27 @@ class PackLintTest {
         check(0);
     }
 
+    @Test void ribbonPoolLimitReportsTheAssetAndDoesNotSilentlyClip() throws IOException {
+        String file = "assets/demo/vdf/wide.vdf.json";
+        String template = """
+                {"vdf_version":2,"id":"demo:wide","phases":{
+                  "wide":{"elements":[{"id":"a","ribbon":{"maxPoints":%d}}]},
+                  "other":{"elements":[{"id":"b","ribbon":{}},{"id":"c","ribbon":{}},
+                                       {"id":"d","ribbon":{}},{"id":"e","ribbon":{}}]}
+                }}
+                """;
+        put(file, template.formatted(6553));
+        assertTrue(check(0).contains("0 error(s)"));
+        put(file, template.formatted(6554));
+        String pool = check(1);
+        assertTrue(pool.contains(file + ":$.phases [ERROR]"), pool);
+        assertTrue(pool.contains("10 x 6554"), pool);
+        put(file, template.formatted(8193));
+        String width = check(1);
+        assertTrue(width.contains(".ribbon.maxPoints [ERROR]"), width);
+        assertTrue(width.contains("2..8192"), width);
+    }
+
     @Test void invalidVdfAndMissingReferenceAreBothReported() throws IOException {
         put("assets/demo/vdf/flare.vdf.json", "{");
         put("data/demo/skills/renamed.json", SKILL);

@@ -6,6 +6,7 @@ import dev.runrender.runtime.network.EnginePayloads;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.model.EntityModel;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
@@ -25,6 +26,8 @@ import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.renderstate.AvatarRenderStateModifier;
 import net.neoforged.neoforge.client.renderstate.RegisterRenderStateModifiersEvent;
+import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
 
 /**
  * Client cache and NeoForge 26.1.2 render-state/layer wiring for articulated entity status overlays
@@ -69,8 +72,20 @@ public final class ClientEntityStatusVisuals {
     }
 
     @SubscribeEvent
+    public static void onEntityLeaveLevel(EntityLeaveLevelEvent event) {
+        // Out-of-range clients miss status expiry. Tracking resumes with only nonzero masks.
+        if (event.getLevel() instanceof ClientLevel) ENTITY_MASKS.remove(event.getEntity().getId());
+    }
+
+    @SubscribeEvent
+    public static void onLevelUnload(LevelEvent.Unload event) {
+        // A dimension swap can replace the whole entity table without individual leave events.
+        if (event.getLevel() instanceof ClientLevel) clear();
+    }
+
+    @SubscribeEvent
     public static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
-        ENTITY_MASKS.clear();
+        clear();
         releaseTextures();
     }
 

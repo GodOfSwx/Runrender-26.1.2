@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.LongPredicate;
 
 /**
  * Pure priority resolution and duplicate-interaction tracking for stage-to-stage collisions.
@@ -50,6 +51,22 @@ public final class StageInteractionResolver {
             while (it.hasNext()) {
                 PairKey key = it.next();
                 if (key.minStageId == stageId || key.maxStageId == stageId) {
+                    it.remove();
+                }
+            }
+        }
+
+        public boolean isEmpty() {
+            return blockedUntilTick.isEmpty();
+        }
+
+        /** Remove every pair incident to a departed ID, without a full scan per departure. */
+        public void clearStages(LongPredicate removed) {
+            if (blockedUntilTick.isEmpty()) return;
+            Iterator<PairKey> it = blockedUntilTick.keySet().iterator();
+            while (it.hasNext()) {
+                PairKey key = it.next();
+                if (removed.test(key.minStageId) || removed.test(key.maxStageId)) {
                     it.remove();
                 }
             }

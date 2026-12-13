@@ -45,7 +45,7 @@ public final class VfxPlayback {
     private RibbonSpline ribbonSpline;
     private final DynamicSpace space;
     private final WorkbenchAnchor editingAnchor;
-    private final RenderSnapshot interp = RenderSnapshot.createDefault();
+    private final RenderSnapshot interp;
     private int radialEstimate = -1;
     private final RenderSnapshot[] subSnapshots = new RenderSnapshot[SUBSTEPS_PER_TICK + 1];
     // Lazy-initialized only when CPU volumetric slicing fallback actually runs (saves ~224 KiB per non-CPU-volume VFX).
@@ -66,9 +66,11 @@ public final class VfxPlayback {
     private boolean replaySyncedInputs;
     private boolean pendingStartCue;
     private boolean heldAtEnd;
+    private boolean plainEntityAttachment;
     private VfxPayloads.Control pendingBeamState;
     private VfxPayloads.Control appliedBeamState;
     private VfxPayloads.Control pendingWorldPosition;
+    private VfxPayloads.Control appliedWorldPosition;
     private long worldPositionTick = Long.MIN_VALUE;
 
     VfxPlayback(
@@ -118,8 +120,9 @@ public final class VfxPlayback {
             });
             this.session.start();
         }
+        this.interp = session.newRenderSnapshot();
         for (int i = 0; i < subSnapshots.length; i++) {
-            subSnapshots[i] = RenderSnapshot.createDefault();
+            subSnapshots[i] = session.newRenderSnapshot();
         }
         captureInitialSubSnapshots();
     }
@@ -129,6 +132,9 @@ public final class VfxPlayback {
     public SkillDefinition definition() { return definition; }
     public VfxGeometry geometry() { return geometry; }
     public boolean isEntityAnchored() { return space.anchorEntityId >= 0; }
+    boolean stopsWithTrackedEntity(int entityId) {
+        return plainEntityAttachment && space.anchorEntityId == entityId && !session.isTrailingDrain();
+    }
     double distanceSqTo(double x, double y, double z) {
         double dx = space.ox - x;
         double dy = space.oy - y;
@@ -249,7 +255,7 @@ public final class VfxPlayback {
     }
 
     void syncEntityPose(Vec3 origin, float yawDeg, float pitchDeg) {
-        if (space.anchorEntityId < 0 || space.handoffFrozen || space.serverPose) return;
+        if (space.anchorEntityId < 0 || space.handoffFrozen || space.serverPose || space.followWorld) return;
         space.syncLivePoseYawPitch(origin.x, origin.y, origin.z, yawDeg, space.fromEyes ? pitchDeg : 0.0f);
     }
 
@@ -280,6 +286,8 @@ public final class VfxPlayback {
         pendingStartCue = previous == null || previous.serverStartTick != start.startGameTime()
                 || previous.pendingStartCue;
         heldAtEnd = start.holdAtEnd();
+        plainEntityAttachment = start.anchorMode() != VfxPayloads.ANCHOR_WORLD
+                && start.anchorPose() == null && start.orbit() == null;
         if (heldAtEnd) session.holdIsolatedEnd();
         serverStartTick = start.startGameTime();
         serverExpiryTick = start.expiresAtGameTime();
@@ -294,6 +302,7 @@ public final class VfxPlayback {
                 if (space.orbitMotion != null) {
                     space.freezeOrbitCenter(start.anchorPose().targetPoint());
                 } else {
+                    space.serverWorldMotion = true;
                     applyWorldPosition(start.anchorPose());
                 }
             } else {
@@ -302,7 +311,7 @@ public final class VfxPlayback {
             space.captureBothTickAnchors();
             seekSessionWithSubsteps(0.0);
         }
-        for (var input : start.history()) acceptSyncedInput(input);
+        for (var input : start.history()) acceptSyncedInput(input, true);
         advanceSynced(gameTime);
     }
 
@@ -315,6 +324,13 @@ public final class VfxPlayback {
     }
 
     void acceptSyncedInput(VfxPayloads.Control input) {
+        acceptSyncedInput(input, false);
+    }
+
+    private void acceptSyncedInput(VfxPayloads.Control input, boolean startHistory) {
+        // A world/beam pose, redirect or targeted signal can detach this effect. Preserve it
+        // even if the entity leaves before this control is processed by the next simulation step.
+        if (input.targetPoint() != null) plainEntityAttachment = false;
         if (input.action() == VfxPayloads.ControlAction.WORLD_POSITION) {
             if (space.orbitMotion != null) {
                 if (input.gameTime() >= worldPositionTick) {
@@ -324,7 +340,7 @@ public final class VfxPlayback {
                 return;
             }
             long latest = pendingWorldPosition == null ? worldPositionTick : pendingWorldPosition.gameTime();
-            if (space.serverWorldMotion && input.gameTime() >= latest) pendingWorldPosition = input;
+            if (appliedBeamState == null && input.gameTime() >= latest) pendingWorldPosition = input;
             return;
         }
         if (input.action() == VfxPayloads.ControlAction.ANCHOR_POSE || (appliedBeamState != null
@@ -349,13 +365,22 @@ public final class VfxPlayback {
                 session.scheduleParam(elapsed, input.textArg(), input.numericArg());
             }
             case REDIRECT -> session.scheduleAnchor(elapsed + input.numericArg() * TICK_SECONDS,
-                    toCoreVector(input.targetPoint()), toCoreVector(input.worldForward()));
+                    toCoreVector(input.targetPoint()), toCoreVector(input.worldForward()), isWorldTurn(input, startHistory));
             case STOP, ANCHOR_POSE, WORLD_POSITION, EXTEND -> throw new IllegalArgumentException("Unexpected timed VFX input");
         }
         boolean atTickStart = input.action() != VfxPayloads.ControlAction.REDIRECT || input.numericArg() == 0;
         if (input.gameTime() < simulatedServerTick || input.gameTime() == simulatedServerTick && atTickStart) {
             replaySyncedInputs = true;
         }
+    }
+
+    private boolean isWorldTurn(VfxPayloads.Control turn, boolean startHistory) {
+        // Stage interactions publish a world position first, then a whole-tick turn.
+        // A tracking Start carries only the latest position, possibly several ticks later.
+        var pose = pendingWorldPosition != null ? pendingWorldPosition : appliedWorldPosition;
+        if (turn.numericArg() != 0 || pose == null) return false;
+        return (startHistory && pose.gameTime() > turn.gameTime())
+                || (pose.gameTime() == turn.gameTime() && pose.targetPoint().equals(turn.targetPoint()));
     }
 
     private static dev.runrender.model.Vec3 toCoreVector(Vec3 point) {
@@ -375,9 +400,10 @@ public final class VfxPlayback {
         }
         long targetTick = Math.max(catchupTargetTick, Math.max(simulatedServerTick, gameTime));
         if (pendingWorldPosition != null && pendingWorldPosition.gameTime() <= targetTick) {
-            applyWorldPosition(pendingWorldPosition);
-            if (targetTick == simulatedServerTick && !replaySyncedInputs) {
-                space.captureBothTickAnchors();
+            boolean moved = applyWorldPosition(pendingWorldPosition);
+            if (moved && targetTick == simulatedServerTick && !replaySyncedInputs && !session.isTrailingDrain()) {
+                // No step remains to publish this correction. Duplicates must keep the previous interpolation.
+                refreshAnchorFrame();
             }
             pendingWorldPosition = null;
         }
@@ -391,6 +417,10 @@ public final class VfxPlayback {
         for (int work = 0; work < MAX_SYNC_TICKS_PER_UPDATE && simulatedServerTick < targetTick
                 && session.state() == SkillSession.State.RUNNING; work++) {
             space.orbitTickOffset = simulatedServerTick - serverStartTick;
+            // A replay may have consumed the turn after we received the latest position.
+            if (space.followWorld && appliedWorldPosition != null && worldPositionTick == simulatedServerTick + 1) {
+                space.useWorldPosition(appliedWorldPosition.targetPoint());
+            }
             space.shiftTickAnchor();
             if (heldAtEnd && session.phaseTime() >= session.phaseDuration()) {
                 // The isolated pose is frozen; only its effect clock and timed inputs advance.
@@ -399,7 +429,7 @@ public final class VfxPlayback {
                 break;
             }
             stepOneGameTickWithSubsteps(TICK_SECONDS,
-                    space.anchorEntityId >= 0 || space.serverWorldMotion || space.orbitMotion != null,
+                    space.hasMotionSource() || space.orbitMotion != null,
                     simulatedServerTick + 1 == targetTick);
             simulatedServerTick++;
         }
@@ -409,9 +439,12 @@ public final class VfxPlayback {
         lastCatchupGameTime = simulatedServerTick < targetTick ? gameTime : Long.MIN_VALUE;
     }
 
-    private void applyWorldPosition(VfxPayloads.Control move) {
+    private boolean applyWorldPosition(VfxPayloads.Control move) {
+        appliedWorldPosition = move;
         worldPositionTick = move.gameTime();
-        space.useWorldPosition(move.targetPoint());
+        // A moving turn consumes future positions at their tick boundary, including during replay.
+        if (space.followWorld ? worldPositionTick > simulatedServerTick : !space.serverWorldMotion) return false;
+        return space.useWorldPosition(move.targetPoint());
     }
 
     private void applyPendingBeamState(boolean alreadySimulated) {
@@ -419,11 +452,15 @@ public final class VfxPlayback {
         applyBeamState(pendingBeamState);
         pendingBeamState = null;
         if (alreadySimulated || hadServerPose != space.serverPose) {
-            // Match the anchor baseline to the refreshed geometry for every render fraction.
-            space.captureBothTickAnchors();
-            session.refreshSnapshot();
-            captureInitialSubSnapshots();
+            refreshAnchorFrame();
         }
+    }
+
+    private void refreshAnchorFrame() {
+        // Match the anchor baseline to the refreshed geometry for every render fraction.
+        space.captureBothTickAnchors();
+        session.refreshSnapshot();
+        captureInitialSubSnapshots();
     }
 
     private void applyBeamState(VfxPayloads.Control pose) {
@@ -567,7 +604,9 @@ public final class VfxPlayback {
             double subDt = (s == SUBSTEPS_PER_TICK - 1)
                     ? Math.max(0.0, tickDuration - baseSubDt * (SUBSTEPS_PER_TICK - 1))
                     : baseSubDt;
-            if (syncSubstepPose) {
+            // A world handoff owns the pose from this substep onward. Keep the orbit
+            // configured so a rewind can still reconstruct the motion before the handoff.
+            if (syncSubstepPose && !space.handoffFrozen) {
                 double subFrac = (double) (s + 1) / SUBSTEPS_PER_TICK;
                 if (space.orbitMotion != null) {
                     space.applyOrbitSubstep((space.orbitTickOffset + subFrac) * TICK_SECONDS, subFrac);
@@ -733,7 +772,7 @@ public final class VfxPlayback {
                 } else if (dissolveSpec != null) {
                     geometry.meshDissolveFallback(objMesh, texture, fb.x(i), fb.y(i), fb.z(i),
                             fb.scaleX(i), fb.scaleY(i), fb.scaleZ(i), fb.rawBasis(), i * 9,
-                            argb, fb.geomWidth(i), fb.geomHeight(i), scrollU, scrollV, dissolve);
+                            argb, fb.geomWidth(i), fb.geomHeight(i), fb.additive(i), scrollU, scrollV, dissolve);
                 } else {
                     boolean translucent = !fb.additive(i) && net.minecraft.util.ARGB.alpha(argb) < GpuMeshCache.TRANSLUCENT_ALPHA_THRESHOLD;
                     var batch = geometry.meshBatch(texture, fb.additive(i), translucent);
@@ -1108,6 +1147,7 @@ public final class VfxPlayback {
         private boolean handoffFrozen;
         private boolean serverPose;
         private boolean serverWorldMotion;
+        private boolean followWorld;
         private VfxPayloads.OrbitMotion orbitMotion;
         private boolean orbitFrozenCenter;
         private double prevOrbitCenterX, prevOrbitCenterY, prevOrbitCenterZ;
@@ -1221,7 +1261,16 @@ public final class VfxPlayback {
         @Override
         public void anchorToWorld(double x, double y, double z) {
             setOrigin(x - worldOffX(), y - worldOffY(), z - worldOffZ());
+            followWorld = false;
             handoffFrozen = true;
+        }
+
+        @Override
+        public void beginWorldMotion(dev.runrender.model.Vec3 origin, dev.runrender.model.Vec3 forward) {
+            anchorToWorld(origin.x(), origin.y(), origin.z(), forward);
+            followWorld = true;
+            handoffFrozen = false;
+            captureBothTickAnchors();
         }
 
         @Override
@@ -1257,6 +1306,7 @@ public final class VfxPlayback {
                 setBasisVectors(initialPlacement.right, initialPlacement.up, initialPlacement.forward);
             }
             syncHorizontalView();
+            followWorld = false;
             handoffFrozen = false;
             captureBothTickAnchors();
         }
@@ -1346,7 +1396,7 @@ public final class VfxPlayback {
                 }
                 return;
             }
-            if (anchorEntityId < 0 || level == null || handoffFrozen || serverPose) return;
+            if (anchorEntityId < 0 || level == null || handoffFrozen || serverPose || followWorld) return;
             Entity target = level.getEntity(anchorEntityId);
             if (target == null) return;
             syncEntityAnchor(target);
@@ -1378,13 +1428,22 @@ public final class VfxPlayback {
 
         void useServerPose(Vec3 origin, Placement placement) {
             serverPose = true;
+            followWorld = false;
             handoffFrozen = false;
             syncLivePose(origin.x, origin.y, origin.z, placement);
         }
 
-        void useWorldPosition(Vec3 origin) {
-            serverWorldMotion = true;
-            if (!handoffFrozen) syncLivePose(origin.x, origin.y, origin.z, initialPlacement);
+        boolean useWorldPosition(Vec3 origin) {
+            if (handoffFrozen) return false;
+            if (followWorld) {
+                // World positions are absolute. Retain the turn's basis, not the old entity's offsets.
+                boolean moved = ox != origin.x || oy != origin.y || oz != origin.z;
+                setOrigin(origin.x, origin.y, origin.z);
+                return moved;
+            }
+            double oldX = liveOx, oldY = liveOy, oldZ = liveOz;
+            syncLivePose(origin.x, origin.y, origin.z, initialPlacement);
+            return liveOx != oldX || liveOy != oldY || liveOz != oldZ;
         }
 
         void syncLivePoseYawPitch(double x, double y, double z, float yawDeg, float pitchDeg) {
@@ -1455,8 +1514,12 @@ public final class VfxPlayback {
             writeCombinedBasis(rightX, rightY, rightZ, upX, upY, upZ, fwdX, fwdY, fwdZ, currTickBasis);
         }
 
+        private boolean hasMotionSource() {
+            return anchorEntityId >= 0 || serverWorldMotion || followWorld;
+        }
+
         void applySubstepFraction(double tickFraction) {
-            if ((anchorEntityId < 0 && !serverWorldMotion) || handoffFrozen || !hasTickHistory) return;
+            if (!hasMotionSource() || handoffFrozen || !hasTickHistory) return;
             double t = Math.clamp(tickFraction, 0.0, 1.0);
             this.ox = prevRawOx + (currRawOx - prevRawOx) * t;
             this.oy = prevRawOy + (currRawOy - prevRawOy) * t;
@@ -1500,7 +1563,7 @@ public final class VfxPlayback {
                 }
                 return;
             }
-            if (anchorEntityId < 0 || handoffFrozen || serverPose || terrainLevel == null || !hasTickHistory) return;
+            if (anchorEntityId < 0 || handoffFrozen || serverPose || followWorld || terrainLevel == null || !hasTickHistory) return;
             Entity target = terrainLevel.getEntity(anchorEntityId);
             if (target == null) return;
             applyEntityAnchor(snapshot, tickAlpha, fraction, target);

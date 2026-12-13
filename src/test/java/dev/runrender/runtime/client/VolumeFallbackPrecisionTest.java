@@ -47,6 +47,47 @@ final class VolumeFallbackPrecisionTest {
     }
 
     @Test
+    void thinTorusReachesVanillaAndOverflowQueuesWithVisibleAlpha() {
+        var ring = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:ring","phases":{"show":{"duration":2,"elements":[
+                  {"id":"ring","duration":2,"volume":{"shape":"TORUS","radius":2,"height":0.2,
+                    "density":1,"slices":5,"grid":3}}
+                ]}}}
+                """);
+        var camera = camera(0);
+        var pb = new VfxPlayback(1, Identifier.parse(ring.id()), ring, null, false, -1, false,
+                camera.pos.add(0, 0, 8), VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        ShaderPackCompat.setMode(ShaderPackCompat.Mode.FORCE_VANILLA);
+        try {
+            for (int i = 0; i < 4; i++) assertTrue(pb.tick(null));
+            var geometry = pb.extract(camera, .5f, false, new VfxFrameBudget());
+            assertEquals(0, geometry.raymarchVolumeCount());
+            assertTrue(Arrays.stream(capture(geometry, false).colors).anyMatch(c -> (c >>> 24) != 0));
+        } finally {
+            ShaderPackCompat.resetForTest();
+        }
+
+        var session = SkillSession.create(ring);
+        session.start();
+        session.tick(.2);
+        var spec = session.currentSnapshot().volumes().spec(0);
+        int gpu = VfxFrameBudget.MAX_RAYMARCH_VOLUMES;
+        var volumes = new VolumeBuffer(gpu + 1);
+        for (int i = 0; i <= gpu; i++) {
+            volumes.add(i, 1, spec, camera.pos.x, camera.pos.y, camera.pos.z + 8, 1, 1, 1, null, 0, .2, .1);
+        }
+        var g = pb.geometry();
+        for (boolean soft : new boolean[]{false, true}) {
+            g.begin(camera, new VfxFrameBudget());
+            pb.submitVolumes(camera, volumes, true, soft);
+            assertEquals(gpu, g.raymarchVolumeCount());
+            var vertices = capture(g, soft);
+            assertTrue(vertices.colors.length <= 5 * 4 * 4, "Only the unadmitted suffix is sliced");
+            assertTrue(Arrays.stream(vertices.colors).anyMatch(c -> (c >>> 24) != 0));
+        }
+    }
+
+    @Test
     void overflowAndFullSlicesShareOneCameraOriginAcrossVanillaAndSoftQueues() {
         var pb = playback(0);
         var session = SkillSession.create(SMOKE);

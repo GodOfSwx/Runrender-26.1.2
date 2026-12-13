@@ -1,0 +1,26 @@
+{
+  "schema_version": 2,
+  "id": "runrender:instant_recast_gt",
+  "cooldown_ticks": 40,
+  "energy_cost": 10,
+  "recast": { "energy_cost": 7, "min_delay_ticks": 0, "window_ticks": 40, "end_on_recast": false },
+  "stages": [
+    {
+      "id": "field",
+      "motion": { "mode": "STATIONARY", "cast_range": 0 },
+      "cadence": { "mode": "PERIODIC", "duration_ticks": 40, "interval_ticks": 5 },
+      "transitions": { "on_recast": "sweep" }
+    },
+    {
+      "id": "sweep",
+      "max_active_per_caster": 1,
+      "motion": { "mode": "CASTER_ATTACHED", "range": 2.6, "horizontal_only": true },
+      "detector": { "shape": "CONE_SWEEP", "half_angle_deg": 35, "vertical_tolerance": 2,
+        "max_targets": 1, "radial_falloff": false },
+      "cadence": { "mode": "DELAYED_CONTACT", "delay_ticks": 0 },
+      "effects": { "min_damage": 3, "max_damage": 3, "knockback_strength": 0,
+        "knockback_lift": 0, "melee_damage_source": true }
+    }
+  ],
+  "vfx": { "asset": "runrender:prism_javelin" }
+}

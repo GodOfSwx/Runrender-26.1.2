@@ -82,11 +82,15 @@ public final class VisualSpec {
         }
 
         public Ribbon {
-            if (maxPoints < 2 || !Double.isFinite(pointSpacing) || pointSpacing <= 0
+            if (maxPoints < 2 || maxPoints > VdfLimits.MAX_RIBBON_POINTS) {
+                throw new VdfException("MODEL_RIBBON", "ribbon.maxPoints",
+                        "Expected maxPoints in 2.." + VdfLimits.MAX_RIBBON_POINTS);
+            }
+            if (!Double.isFinite(pointSpacing) || pointSpacing <= 0
                     || !Double.isFinite(lifetime) || lifetime <= 0 || facing == null
                     || !Double.isFinite(tileLength) || tileLength < 0.0
                     || tubeSides < 3 || tubeSides > 24) {
-                throw new VdfException("MODEL_VISUAL", "ribbon", "Ribbon requires maxPoints >= 2, spacing > 0, lifetime > 0, tubeSides in [3,24]");
+                throw new VdfException("MODEL_VISUAL", "ribbon", "Ribbon requires spacing > 0, lifetime > 0, tubeSides in [3,24]");
             }
             if (style == null || subdivisions < 1 || subdivisions > 4
                     || !Double.isFinite(edgeSoftness) || edgeSoftness < 0.0 || edgeSoftness > 1.0) {

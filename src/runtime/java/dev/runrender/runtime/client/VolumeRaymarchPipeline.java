@@ -669,9 +669,7 @@ final class VolumeRaymarchPipeline {
         boolean setFromDraw(VfxGeometry.RaymarchVolumeDraw d) {
             VisualSpec.VolumeSmoke spec = d.spec;
             if (spec == null) return false;
-            double lifeDensity = spec.densityOverLife().sample(d.lifeProgress);
             double lifeScale = Math.max(0.01, spec.scaleOverLife().sample(d.lifeProgress));
-            if (lifeDensity <= 1e-4) return false;
 
             float rad = (float) spec.radius();
             float halfH = (float) ((spec.shape() == VisualSpec.VolumeSmoke.Shape.SPHERE
@@ -695,7 +693,7 @@ final class VolumeRaymarchPipeline {
             this.localHalfY = halfH;
             this.noiseScale = (float) spec.noiseScale();
             this.shapeId = shapeId(spec.shape());
-            this.density = (float) (spec.density() * lifeDensity);
+            this.density = (float) (spec.density() * d.lifeDensity);
             this.absorption = (float) spec.absorption();
             this.emission = (float) spec.emission();
             this.turbulence = (float) spec.turbulence();

@@ -9,7 +9,11 @@ import dev.runrender.playback.SignalPayload;
 import dev.runrender.playback.SkillSession;
 import dev.runrender.presentation.ParticleBuffer;
 import dev.runrender.runtime.network.VfxPayloads;
+import io.netty.buffer.Unpooled;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.core.RegistryAccess;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
@@ -22,6 +26,164 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.*;
 
 final class SyncedVfxPlaybackTest {
+    private static <T> T wire(StreamCodec<RegistryFriendlyByteBuf, T> codec, T message) {
+        var buf = new RegistryFriendlyByteBuf(Unpooled.buffer(), RegistryAccess.EMPTY);
+        try {
+            codec.encode(buf, message);
+            var decoded = codec.decode(buf);
+            assertEquals(0, buf.readableBytes());
+            return decoded;
+        } finally {
+            buf.release();
+        }
+    }
+
+    private static void assertWorldMarker(VfxPlayback effect, float fraction, double x, double z) {
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        var bounds = vertexBounds(effect.extract(camera, fraction, false).batch(null, false));
+        assertEquals(x, bounds.avgX(), 1e-5);
+        assertEquals(z, bounds.avgZ(), 1e-5);
+    }
+
+    @Test
+    void entityToWorldRedirectOwnsTheExactHandoffFrameForLiveAndLateTrackers() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","phases":{"flight":{"duration":2,"elements":[{
+                  "id":"marker","duration":2,"path":{"kind":"POINT","space":"LOCAL","offset":[0,0,2]},
+                  "plane":{"width":1,"height":1}}]}}}
+                """);
+        var target = new Vec3(4, 2, 7);
+        var move = VfxPayloads.Control.worldPosition(1, 102, target);
+        var turn = new VfxPayloads.Control(1, VfxPayloads.ControlAction.REDIRECT, 102, "", 0,
+                target, new Vec3(1, 0, 0));
+        var live = beam(def);
+        var start = wire(VfxPayloads.Start.STREAM_CODEC, beamStart(100, null));
+        live.syncAnchor(null, start.forwardOffset());
+        live.beginSynced(start, 101);
+        // StageInteractionRunner freezes the tracked entity at a world point before redirecting.
+        live.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, move));
+        live.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, turn));
+        live.advanceSynced(102);
+        assertWorldMarker(live, 0, 0, 4);
+
+        // The tracker snapshot carries the latest position separately from the replayable turn.
+        var joined = wire(VfxPayloads.Start.STREAM_CODEC, new VfxPayloads.Start(1, start.asset(), "", false,
+                100, 340, VfxPayloads.ANCHOR_WORLD, -1, target.x, target.y, target.z, 0, 0,
+                Map.of(), List.of(turn), start.forwardOffset(), false, move));
+        var late = new VfxPlayback(1, joined.asset(), def, null, false, -1, false, target,
+                VfxPlayback.Placement.horizontal(0), joined.params());
+        late.syncAnchor(null, joined.forwardOffset());
+        late.beginSynced(joined, 102);
+        for (var effect : List.of(live, late)) {
+            assertEquals(target, effect.worldAnchorPosition());
+            assertEquals(0.1, effect.effectTime(), 1e-9);
+            assertWorldMarker(effect, 1, 6, 7);
+            effect.advanceSynced(103);
+            assertWorldMarker(effect, 0, 6, 7);
+            assertWorldMarker(effect, 1, 6, 7);
+        }
+    }
+
+    private static final Vec3 TURN = new Vec3(4, 2, 7);
+    private static final Vec3 EAST = new Vec3(1, 0, 0);
+
+    private static VfxPlayback redirected(boolean late) {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","initial_phase":"flight","phases":{
+                  "flight":{"duration":3,"elements":[{"id":"marker","duration":3,
+                    "path":{"kind":"POINT","space":"LOCAL","offset":[0,0,2]},
+                    "plane":{"width":1,"height":1}}],
+                    "transitions":[{"on":"SIGNAL","signal":"land","to":"fixed"}]},
+                  "fixed":{"duration":2,"elements":[{"id":"end","duration":2,
+                    "path":{"kind":"POINT","space":"LOCAL","offset":[0,0,2]},
+                    "plane":{"width":1,"height":1}}]}}}
+                """);
+        var turn = new VfxPayloads.Control(1, VfxPayloads.ControlAction.REDIRECT, 102, "", 0, TURN, EAST);
+        var latest = VfxPayloads.Control.worldPosition(1, 104, new Vec3(10, 5, 9));
+        // A late Start retains the original entity offsets, latest position and historical turn.
+        var start = wire(VfxPayloads.Start.STREAM_CODEC, new VfxPayloads.Start(1, Identifier.parse(def.id()),
+                "", false, 100, 340, late ? VfxPayloads.ANCHOR_WORLD : VfxPayloads.ANCHOR_ENTITY_EYES,
+                late ? -1 : 12, late ? TURN.x : 0, late ? TURN.y : 0, late ? TURN.z : 0, 0, 0, Map.of(),
+                late ? List.of(turn) : List.of(), 2, false, late ? latest : null, 0.5, 1));
+        var pb = new VfxPlayback(1, start.asset(), def, null, false, start.anchorEntityId(), !late,
+                new Vec3(start.x(), start.y(), start.z()), VfxPlayback.Placement.horizontal(0), start.params());
+        pb.syncAnchor(null, start.rightOffset(), start.upOffset(), start.forwardOffset());
+        pb.beginSynced(start, late ? 104 : 101);
+        if (!late) {
+            pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, VfxPayloads.Control.worldPosition(1, 102, TURN)));
+            pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, turn));
+            pb.advanceSynced(102);
+            assertWorldMarker(pb, 1, 6, 7);
+            pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC,
+                    VfxPayloads.Control.worldPosition(1, 103, new Vec3(6, 3, 8))));
+            pb.advanceSynced(103);
+            assertWorldMarker(pb, 0, 6, 7);
+            assertWorldMarker(pb, 0.5f, 7, 7.5);
+            assertWorldMarker(pb, 1, 8, 8);
+            pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, latest));
+            pb.advanceSynced(104);
+            assertWorldMarker(pb, 0.5f, 10, 8.5);
+        }
+        assertEquals(latest.targetPoint(), pb.worldAnchorPosition());
+        assertWorldMarker(pb, 1, 12, 9);
+        return pb;
+    }
+
+    @Test
+    void entityRedirectFollowsAbsoluteWorldPositionsUntilAFixedSignal() {
+        var live = redirected(false);
+        var late = redirected(true);
+        for (var pb : List.of(live, late)) {
+            pb.syncEntityPose(new Vec3(90, 88, 80), 180, 30);
+            pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 103, Vec3.ZERO));
+            pb.advanceSynced(105);
+            assertWorldMarker(pb, 1, 12, 9);
+            var next = VfxPayloads.Control.worldPosition(1, 105, new Vec3(12, 7, 10));
+            pb.acceptSyncedInput(next);
+            pb.advanceSynced(105);
+            assertWorldMarker(pb, 0.5f, 14, 10);
+            pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC,
+                    VfxPayloads.Control.signal(1, 106, "land", new Vec3(16, 3, 2), new Vec3(0, 0, -1))));
+            pb.advanceSynced(106);
+            pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 107, new Vec3(30, 2, 2)));
+            pb.advanceSynced(107);
+            assertEquals("fixed", pb.currentPhase());
+            assertWorldMarker(pb, 1, 16, 0);
+        }
+    }
+
+    @Test
+    void previouslyStaticWorldTurnMovesSmoothlyAndAnUnpairedRedirectRemainsAnalytic() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","phases":{"flight":{"duration":2,"elements":[{
+                  "id":"marker","duration":2,"path":{"kind":"POINT","space":"LOCAL","offset":[0,0,2]},
+                  "plane":{"width":1,"height":1}}]}}}
+                """);
+        for (boolean paired : List.of(false, true)) {
+            var pb = playback(def);
+            pb.beginSynced(start(List.of()), 100);
+            if (paired) pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 102, TURN));
+            pb.acceptSyncedInput(new VfxPayloads.Control(1, VfxPayloads.ControlAction.REDIRECT, 102, "", 0, TURN, EAST));
+            pb.advanceSynced(102);
+            pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 103, new Vec3(8, 2, 9)));
+            pb.advanceSynced(103);
+            assertWorldMarker(pb, 0, 6, 7);
+            assertWorldMarker(pb, 0.5f, paired ? 8 : 6, paired ? 8 : 7);
+            assertWorldMarker(pb, 1, paired ? 10 : 6, paired ? 9 : 7);
+        }
+    }
+
+    @Test
+    void lateTrackerRestoresLatestWorldPositionAfterReplayingTheTurn() {
+        var pb = redirected(true);
+        pb.acceptSyncedInput(VfxPayloads.Control.signal(1, 101, "ignored", Vec3.ZERO));
+        pb.advanceSynced(104);
+        assertEquals(new Vec3(10, 5, 9), pb.worldAnchorPosition());
+        assertWorldMarker(pb, 1, 12, 9);
+    }
+
     @Test
     void aLateRicochetReplaysTheReflectedPathWithoutRestartingTheFlight() {
         var def = VdfJsonReader.load("""
@@ -80,6 +242,102 @@ final class SyncedVfxPlaybackTest {
     private static VfxPayloads.Start movingStart(VfxPayloads.Control state) {
         return new VfxPayloads.Start(1, Identifier.parse("test:moving"), "", false, 100, 180,
                 VfxPayloads.ANCHOR_WORLD, -1, 1, 10, 3, 0, 0, Map.of(), List.of(), 0, false, state);
+    }
+
+    @Test
+    void sameClockWorldCorrectionRefreshesTheFrameAndTheNextInterpolationBaseline() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:moving","phases":{"move":{"duration":4,"elements":[
+                  {"id":"body","duration":4,"plane":{"width":1,"height":1}},
+                  {"id":"dust","duration":4,"material":{"texture":"test:dust.png","blend":"ALPHA"},
+                   "emit":{"burst":2,"particle":{"capacity":8,"lifetime":1,"space":"WORLD"}}}
+                ]}}}
+                """);
+        var start = VfxPayloads.Control.worldPosition(1, 100, new Vec3(1, 10, 3));
+        var move = VfxPayloads.Control.worldPosition(1, 101, new Vec3(2, 11, 5));
+        var fix = VfxPayloads.Control.worldPosition(1, 101, new Vec3(6, 12, 7));
+        var next = VfxPayloads.Control.worldPosition(1, 102, new Vec3(8, 14, 13));
+        var live = playback(def);
+        live.beginSynced(wire(VfxPayloads.Start.STREAM_CODEC, movingStart(start)), 100);
+        live.acceptSyncedInput(move);
+        live.advanceSynced(101);
+        assertWorldMarker(live, 0.5F, 1.5, 4);
+        int steps = live.sessionTickCount();
+        live.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, fix));
+        live.acceptSyncedInput(start); // stale, even before the pending fix is applied
+        live.advanceSynced(101);
+        assertEquals(steps, live.sessionTickCount());
+        assertEquals(0.05, live.effectTime(), 1e-9);
+        assertEquals(fix.targetPoint(), live.worldAnchorPosition());
+
+        var late = playback(def);
+        late.beginSynced(wire(VfxPayloads.Start.STREAM_CODEC, movingStart(fix)), 101);
+        for (float fraction : new float[]{0, 0.5F, 1}) {
+            assertWorldMarker(live, fraction, 6, 7);
+            assertWorldMarker(late, fraction, 6, 7);
+        }
+        assertEquals(2, live.geometry().particles);
+        var dust = vertexBounds(live.geometry().batch(Identifier.parse("test:dust.png"), false));
+        assertEquals(1, dust.avgX(), 1e-5);
+        assertEquals(3, dust.avgZ(), 1e-5);
+
+        live.acceptSyncedInput(next);
+        live.advanceSynced(101);
+        assertWorldMarker(live, 1, 6, 7);
+        live.advanceSynced(102);
+        assertWorldMarker(live, 0, 6, 7);
+        assertWorldMarker(live, 0.5F, 7, 10);
+        assertWorldMarker(live, 1, 8, 13);
+        live.acceptSyncedInput(next);
+        live.advanceSynced(102);
+        assertWorldMarker(live, 0.5F, 7, 10); // duplicate must not flatten an interpolated frame
+    }
+
+    @Test
+    void worldCorrectionDoesNotFlattenAlreadyDrainingWorldParticles() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:moving","phases":{"move":{"duration":0.05,"elements":[
+                  {"id":"dust","duration":0.05,"material":{"texture":"test:dust.png","blend":"ALPHA"},
+                   "emit":{"burst":1,"motion":{"vel":[4,0,0]},"particle":{"lifetime":1,"space":"WORLD"}}}
+                ]}}}
+                """);
+        var pb = playback(def);
+        pb.beginSynced(movingStart(VfxPayloads.Control.worldPosition(1, 100, new Vec3(1, 10, 3))), 102);
+        pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 102, new Vec3(8, 14, 13)));
+        pb.advanceSynced(102);
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        for (float fraction : new float[]{0, 0.5F, 1}) {
+            var geometry = pb.extract(camera, fraction, false);
+            var dust = vertexBounds(geometry.batch(Identifier.parse("test:dust.png"), false));
+            assertEquals(1.2 + 0.2 * fraction, dust.avgX(), 1e-5);
+        }
+    }
+
+    @Test
+    void sameClockWorldMoveCannotResampleAFixedSignalHandoff() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:moving","initial_phase":"move","phases":{
+                  "move":{"duration":1,"elements":[{"id":"body","plane":{"width":1,"height":1}}],
+                    "transitions":[{"on":"SIGNAL","signal":"land","to":"fixed"}]},
+                  "fixed":{"duration":1,"elements":[{"id":"marker","duration":1,
+                    "path":{"kind":"LINEAR","space":"LOCAL","from":[0,0,0],"to":[0,0,4]},
+                    "plane":{"width":1,"height":1}}]}
+                }}
+                """);
+        var pb = playback(def);
+        pb.beginSynced(movingStart(VfxPayloads.Control.worldPosition(1, 100, new Vec3(1, 10, 3))), 100);
+        var target = new Vec3(4, 2, 7);
+        pb.acceptSyncedInput(VfxPayloads.Control.signal(1, 101, "land", target, new Vec3(1, 0, 0)));
+        pb.advanceSynced(102);
+        assertWorldMarker(pb, 0.5F, 4.1, 7);
+        pb.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 102, new Vec3(8, 14, 13)));
+        pb.advanceSynced(102);
+        assertEquals(target, pb.worldAnchorPosition());
+        assertWorldMarker(pb, 0, 4, 7);
+        assertWorldMarker(pb, 0.5F, 4.1, 7);
+        assertWorldMarker(pb, 1, 4.2, 7);
     }
 
     @Test
@@ -719,6 +977,76 @@ final class SyncedVfxPlaybackTest {
         assertEquals(0.6, hold.phaseTime(), 1e-8);
         assertEquals(10.0, hold.effectTime(), 1e-8);
         assertTrue(hold.sessionTickCount() <= 20 * VfxPlayback.SUBSTEPS_PER_TICK);
+    }
+
+    private static VfxPlayback orbitWithHandoff(List<VfxPayloads.Control> history, long now) {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:orbit_handoff","initial_phase":"spin","phases":{
+                  "spin":{"duration":2,"elements":[{"id":"orb","duration":2,"plane":{"width":1,"height":1}}],
+                    "transitions":[{"on":"SIGNAL","signal":"land","to":"fixed"}]},
+                  "fixed":{"duration":2,"elements":[{"id":"marker","duration":2,
+                    "path":{"kind":"POINT","space":"LOCAL","offset":[0,0,2]},
+                    "plane":{"width":1,"height":1}}]}
+                }}
+                """);
+        var center = new Vec3(10, 64, 10);
+        var orbit = new VfxPayloads.OrbitMotion(2, 2, 360, 0, 1.5, 2);
+        var start = new VfxPayloads.Start(1, Identifier.parse(def.id()), "", false, 100, 180,
+                VfxPayloads.ANCHOR_WORLD, -1, center.x, center.y, center.z, 0, 0,
+                Map.of(), history, 0, false, null, 0, 0, orbit);
+        var pb = new VfxPlayback(1, start.asset(), def, null, false, -1, false, center,
+                VfxPlayback.Placement.horizontal(0), start.params());
+        pb.configureOrbit(orbit, center);
+        pb.syncAnchor(null, 0);
+        pb.beginSynced(start, now);
+        return pb;
+    }
+
+    private static void assertFixedPose(VfxPlayback pb, VfxPayloads.Control pose) {
+        assertEquals("fixed", pb.currentPhase());
+        assertEquals(pose.targetPoint(), pb.worldAnchorPosition());
+        // Extract a marker two blocks ahead to check the handed-off direction, not just the origin.
+        var expected = pose.targetPoint().add(pose.worldForward().scale(2));
+        var camera = new CameraRenderState();
+        camera.pos = Vec3.ZERO;
+        camera.orientation = new Quaternionf();
+        for (float fraction : new float[]{0, 1 / 6F, 0.5F, 1}) {
+            var bounds = vertexBounds(pb.extract(camera, fraction, false).batch(null, false));
+            assertEquals(expected.x, bounds.avgX(), 1e-5);
+            assertEquals(expected.z, bounds.avgZ(), 1e-5);
+        }
+    }
+
+    @Test
+    void orbitStopsDrivingThePoseWhenASignalMovesToAFixedStage() {
+        var pb = orbitWithHandoff(List.of(), 104);
+        // At a quarter turn the server hands off the current point and tangent to the new stage.
+        var land = VfxPayloads.Control.signal(1, 105, "land", new Vec3(8, 65.5, 10), new Vec3(0, 0, -1));
+        pb.acceptSyncedInput(land);
+        pb.advanceSynced(105);
+        assertEquals(land.targetPoint(), pb.worldAnchorPosition());
+        pb.advanceSynced(106);
+        assertFixedPose(pb, land);
+        assertEquals(0.05, pb.phaseTime(), 1e-9);
+    }
+
+    @Test
+    void recordedOrbitHandoffSurvivesRewindAndCanBeRedirectedAgain() {
+        var land = VfxPayloads.Control.signal(1, 105, "land", new Vec3(8, 65.5, 10), new Vec3(0, 0, -1));
+        var late = orbitWithHandoff(List.of(land), 108);
+        assertFixedPose(late, land);
+        late.seekTo(0);
+        assertEquals("spin", late.currentPhase());
+        assertEquals(new Vec3(10, 65.5, 12), late.worldAnchorPosition());
+        late.seekTo(0.4);
+        assertFixedPose(late, land);
+
+        var redirect = new VfxPayloads.Control(1, VfxPayloads.ControlAction.REDIRECT, 106, "", 0.5,
+                new Vec3(7, 65.5, 9), new Vec3(1, 0, 0));
+        late.acceptSyncedInput(redirect);
+        late.advanceSynced(108);
+        assertFixedPose(late, redirect);
+        assertEquals(0.15, late.phaseTime(), 1e-9);
     }
 
     @Test

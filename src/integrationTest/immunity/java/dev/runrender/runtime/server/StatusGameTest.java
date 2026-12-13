@@ -21,6 +21,8 @@ import net.neoforged.neoforge.registries.RegisterEvent;
 public final class StatusGameTest {
     @SubscribeEvent
     public static void register(RegisterEvent event) {
+        register(event, "instant_recast", StatusGameTest::instantRecast);
+        register(event, "instant_recast_miss", StatusGameTest::instantRecastMiss);
         register(event, "final_dot", StatusGameTest::finalDot);
         register(event, "lethal_mark", StatusGameTest::lethalMark);
         register(event, "silenced_release", StatusGameTest::silencedRelease);
@@ -54,6 +56,74 @@ public final class StatusGameTest {
                   "effects":{"min_damage":%d,"max_damage":%d,"knockback_strength":0,"knockback_lift":0,"melee_damage_source":true}},
                  "vfx":{"asset":"runrender:prism_javelin"},%s}
                 """.formatted(damage, damage, effects), "runrender:" + id);
+    }
+
+    private static void instantRecast(GameTestHelper test) {
+        var spec = SkillCatalog.get("runrender:instant_recast_gt");
+        test.assertTrue(spec != null, "Instant recast fixture loaded");
+        var player = caster(test, 76);
+        var id = player.getUUID();
+        long now = test.getLevel().getGameTime();
+        var cow = test.spawnWithNoFreeWill(EntityType.COW, 1, 76, 2);
+        cow.setNoGravity(true);
+        try {
+            for (boolean blocked : new boolean[]{true, false}) {
+                var st = new EngineServerState();
+                st.energy.reconfigure(new SkillSpec.EngineResourceConfig(100, 0, ""));
+                CastCoordinator.handleInput(st, player, new EnginePayloads.SkillInput(
+                        spec.id(), EnginePayloads.InputAction.PRESS, 1));
+                test.assertValueEqual(90.0, st.energy.current(id, now), "First press pays for the field");
+                var field = st.activeStages.getFirst();
+                if (blocked) {
+                    // The new window owns the second field. The old one fills the sweep's caster cap.
+                    test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now), "Occupy one extra slot");
+                }
+                var armed = st.activeStages.getLast();
+                try {
+                    test.assertValueEqual(armed.activeId, st.recasts.peek(id, spec.id(), now).activeId(),
+                            "Recast window points at the latest field");
+                    float hp = cow.getHealth();
+                    CastCoordinator.handleInput(st, player, new EnginePayloads.SkillInput(
+                            spec.id(), EnginePayloads.InputAction.PRESS, 2));
+                    test.assertValueEqual(blocked ? hp : hp - 3, cow.getHealth(), "Only the accepted sweep hits");
+                    test.assertTrue(!st.recasts.isArmed(id, spec.id(), now)
+                            && !st.activeStages.contains(armed) && st.activeStages.size() == (blocked ? 1 : 0),
+                            "A denied or immediately completed stage leaves no live recast");
+                    double expected = blocked ? 90 : 83;
+                    test.assertValueEqual(expected, st.energy.current(id, now),
+                            "Refund rejection, not a successfully completed sweep");
+                    test.assertValueEqual(expected, st.sentHuds.get(id).energy(), "HUD sees the settled charge");
+                } finally {
+                    VfxServerRuntime.stop(field.vfxInstanceId);
+                    if (armed != field) VfxServerRuntime.stop(armed.vfxInstanceId);
+                }
+            }
+        } finally {
+            cow.discard();
+        }
+        test.succeed();
+    }
+
+    private static void instantRecastMiss(GameTestHelper test) {
+        var player = caster(test, 88);
+        var id = player.getUUID();
+        var st = EngineServerRuntime.state(test.getLevel().getServer());
+        long now = test.getLevel().getGameTime();
+        String skill = "runrender:instant_recast_gt";
+        double before = EngineServerRuntime.currentEnergy(id, now);
+        EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(skill, EnginePayloads.InputAction.PRESS, 1));
+        var field = st.activeStages.stream().filter(s -> id.equals(s.casterUuid)).findFirst().orElseThrow();
+        try {
+            test.assertTrue(st.recasts.isArmed(id, skill, now), "First press armed the sweep");
+            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(skill, EnginePayloads.InputAction.PRESS, 2));
+            test.assertTrue(!st.activeStages.contains(field) && !st.recasts.isArmed(id, skill, now),
+                    "No lingering stage or repeatable window");
+            test.assertValueEqual(before - 17, EngineServerRuntime.currentEnergy(id, now),
+                    "A swing into empty space is still an accepted cast");
+        } finally {
+            VfxServerRuntime.stop(field.vfxInstanceId);
+        }
+        test.succeed();
     }
 
     private static void finalDot(GameTestHelper test) {
