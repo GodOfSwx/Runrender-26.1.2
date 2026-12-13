@@ -33,6 +33,10 @@ public final class TerminalInteractionGameTest {
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::depthGuard);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_recast_guard"),
                 () -> (Consumer<GameTestHelper>) TerminalInteractionGameTest::recastGuard);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_transition_capacity"),
+                () -> (Consumer<GameTestHelper>) test -> failedTransition(test, true));
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:stage_transition_tether"),
+                () -> (Consumer<GameTestHelper>) test -> failedTransition(test, false));
     }
 
     private static FakePlayer caster(GameTestHelper test) {
@@ -249,6 +253,63 @@ public final class TerminalInteractionGameTest {
             test.assertTrue(st.stageInteractions.isEmpty(), "No orphaned pair before the next tick");
         } finally {
             for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+        }
+        test.succeed();
+    }
+
+    private static void failedTransition(GameTestHelper test, boolean capacity) {
+        var player = caster(test);
+        long now = test.getLevel().getGameTime();
+        String destination = capacity ? """
+                "motion":{"mode":"STATIONARY"},"max_active_per_caster":1,
+                "spawn_pattern":{"mode":"FAN","count":"1 + charge_ratio"}
+                """ : """
+                "motion":{"mode":"LINKED_TETHER","cast_range":1,"hit_radius":0.1,"break_range":2},
+                "detector":{"shape":"LINKED_TARGET","radius":1}
+                """;
+        var spec = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:transition","recast":{"min_delay_ticks":0,"window_ticks":60},
+                 "stages":[{"id":"live","motion":{"mode":"STATIONARY","cast_range":0},
+                  "cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":5},
+                  "transitions":{"on_recast":"next"},
+                  "interactions":[{"relation":"SELF","target_tags":["field"],
+                                   "action":"TRIGGER_TRANSITION","next_stage":"next"}]},
+                  {"id":"next","cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":5},%s}],
+                 "vfx":{"asset":"runrender:void_orb_drop"}}
+                """.formatted(destination));
+        // A full-charge two-slot fan exceeds its caster limit; the short tether aims into empty space.
+        for (boolean direct : new boolean[]{true, false}) {
+            for (boolean newerCast : new boolean[]{true, false}) {
+                if (direct && newerCast) continue; // A press dispatches only the current recast owner.
+                var st = new EngineServerState();
+                try {
+                    test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now)
+                            && StageRunner.launch(st, player, field(80, false), 1, -1, now), "Stage and field launched");
+                    var old = st.activeStages.getFirst();
+                    test.assertValueEqual(old.activeId, st.recasts.peek(player.getUUID(), spec.id(), now).activeId(),
+                            "Window belongs to the original stage");
+                    if (newerCast) {
+                        test.assertTrue(StageRunner.launch(st, player, spec, 1, -1, now,
+                                player.getEyePosition().add(8, 0, 0), new Vec3(0, 0, 1), null, null),
+                                "New cast outside the interaction owns the same skill's window");
+                    }
+                    long expected = newerCast ? st.activeStages.getLast().activeId : 0;
+                    if (direct) {
+                        test.assertTrue(!StageRunner.executeRecast(st, player, spec, old.activeId, spec.recast(), now),
+                                "Failed recast without a burst or displacement still rejects");
+                    } else {
+                        StageRunner.stepAll(test.getLevel().getServer(), st, now + 1);
+                    }
+                    test.assertTrue(old.stageIndex == 1 && !st.activeStages.contains(old)
+                            && !VfxServerRuntime.stop(old.vfxInstanceId), "Failed destination retired the old stage and VFX");
+                    test.assertTrue(st.stageInteractions.isEmpty() && st.pendingSalvos.isEmpty()
+                            && st.activeStages.size() == (newerCast ? 2 : 1), "No extra slots or orphaned suppression");
+                    test.assertValueEqual(expected, st.recasts.peek(player.getUUID(), spec.id(), now + 1).activeId(),
+                            "Only live casts own recasts, direct=" + direct + ", newer=" + newerCast);
+                } finally {
+                    for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+                }
+            }
         }
         test.succeed();
     }

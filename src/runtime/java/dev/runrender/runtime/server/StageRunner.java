@@ -521,8 +521,13 @@ final class StageRunner {
 
     // A deferred interaction or recast can hit a guard outside the motion step's exit cleanup.
     private static void abortGuardedTransition(EngineServerState st, StageInstance inst) {
-        st.activeStages.remove(inst);
         st.retireStagePairs(inst.activeId);
+        abortAfterPairCleanup(st, inst);
+    }
+
+    // Pair cleanup has already been requested. Never disarm a newer cast of the same skill.
+    private static void abortAfterPairCleanup(EngineServerState st, StageInstance inst) {
+        st.activeStages.remove(inst);
         st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
         VfxServerRuntime.stop(inst.vfxInstanceId);
     }
@@ -569,8 +574,7 @@ final class StageRunner {
             int additional = pattern.effectiveCount() - (st.activeStages.contains(inst) ? 1 : 0);
             if (!hasStageCapacity(st, inst.casterUuid, inst.spec, nextStage, additional)) {
                 if (st.tracing(inst)) st.trace.event(now, "denied transition capacity: requested=" + additional);
-                st.activeStages.remove(inst);
-                VfxServerRuntime.stop(inst.vfxInstanceId);
+                abortAfterPairCleanup(st, inst);
                 return false;
             }
         }
@@ -608,8 +612,7 @@ final class StageRunner {
         ServerPlayer sp = caster instanceof ServerPlayer pCaster ? pCaster : null;
         if (!StageInitializer.initStage(st, inst, sp, false, p, new Vec3(inst.dirX, inst.dirY, inst.dirZ),
                 new Vec3(inst.dirX, 0.0, inst.dirZ), null, now)) {
-            st.activeStages.remove(inst);
-            VfxServerRuntime.stop(inst.vfxInstanceId);
+            abortAfterPairCleanup(st, inst);
             return false;
         }
         if (patternSlots.size() > 1) {

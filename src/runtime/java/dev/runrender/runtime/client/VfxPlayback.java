@@ -63,6 +63,7 @@ public final class VfxPlayback {
     private boolean replaySyncedInputs;
     private boolean pendingStartCue;
     private boolean heldAtEnd;
+    private boolean plainEntityAttachment;
     private VfxPayloads.Control pendingBeamState;
     private VfxPayloads.Control appliedBeamState;
     private VfxPayloads.Control pendingWorldPosition;
@@ -128,6 +129,9 @@ public final class VfxPlayback {
     public SkillDefinition definition() { return definition; }
     public VfxGeometry geometry() { return geometry; }
     public boolean isEntityAnchored() { return space.anchorEntityId >= 0; }
+    boolean stopsWithTrackedEntity(int entityId) {
+        return plainEntityAttachment && space.anchorEntityId == entityId && !session.isTrailingDrain();
+    }
     double distanceSqTo(double x, double y, double z) {
         double dx = space.ox - x;
         double dy = space.oy - y;
@@ -279,6 +283,8 @@ public final class VfxPlayback {
         pendingStartCue = previous == null || previous.serverStartTick != start.startGameTime()
                 || previous.pendingStartCue;
         heldAtEnd = start.holdAtEnd();
+        plainEntityAttachment = start.anchorMode() != VfxPayloads.ANCHOR_WORLD
+                && start.anchorPose() == null && start.orbit() == null;
         if (heldAtEnd) session.holdIsolatedEnd();
         serverStartTick = start.startGameTime();
         serverExpiryTick = start.expiresAtGameTime();
@@ -319,6 +325,9 @@ public final class VfxPlayback {
     }
 
     private void acceptSyncedInput(VfxPayloads.Control input, boolean startHistory) {
+        // A world/beam pose, redirect or targeted signal can detach this effect. Preserve it
+        // even if the entity leaves before this control is processed by the next simulation step.
+        if (input.targetPoint() != null) plainEntityAttachment = false;
         if (input.action() == VfxPayloads.ControlAction.WORLD_POSITION) {
             if (space.orbitMotion != null) {
                 if (input.gameTime() >= worldPositionTick) {
