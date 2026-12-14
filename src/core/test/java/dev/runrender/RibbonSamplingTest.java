@@ -1,7 +1,10 @@
 package dev.runrender;
 
 import dev.runrender.definition.VdfJsonReader;
+import dev.runrender.model.VisualSpec;
 import dev.runrender.playback.SkillSession;
+import dev.runrender.presentation.RibbonBuffer;
+import dev.runrender.simulation.RibbonSimulator;
 import dev.runrender.presentation.RenderSnapshot;
 import org.junit.jupiter.api.Test;
 
@@ -53,6 +56,50 @@ final class RibbonSamplingTest {
                         assertTrue(r.dist(i) > r.dist(i - 1), "UV distance regressed at t=" + t);
                         assertTrue(r.pointSampleSeq(i) > r.pointSampleSeq(i - 1));
                     }
+                }
+            }
+        }
+    }
+
+    @Test
+    void thresholdSamplesKeepExactAgeAndCurrentTintAcrossWrapAndReuse() {
+        var pool = new RibbonSimulator(8, 17);
+        var out = new RibbonBuffer(8, 17);
+        float[] rgba = new float[4];
+        for (int visit = 1; visit <= 2; visit++) {
+            pool.resetAll();
+            var element = VdfJsonReader.load("""
+                    {"vdf_version":2,"id":"test:cached_ribbon","phases":{"run":{"elements":[
+                      {"id":"s","duration":1,"ribbon":{"spacing":0.01,"maxPoints":17,"lifetime":1,
+                       "facing":"TUBE","style":"FLOW","widthOverLife":[[0,%d],[1,0.02]],
+                       "colorOverLife":[[0,[0.2,0.4,0.8,1]],[1,[1,0.6,0.3,0.1]]]}}
+                    ]}}}
+                    """.formatted(visit)).phase("run").elements().getFirst();
+            var spec = (VisualSpec.Ribbon) element.visual();
+            float[] births = new float[30];
+            float now = 0;
+            for (int n = 0; n < births.length; n++) {
+                // The first two steps share the bucket for age zero.
+                float dt = n < 3 ? 1f / 1024 : 1f / 128;
+                now += dt;
+                births[n] = now;
+                pool.advanceAges(dt);
+                float tint = (n & 1) == 0 ? 0.5f : 0.75f;
+                pool.pushSample(0, visit, spec, VisualSpec.MaterialSpec.WHITE, n, 0, 0, tint, tint, tint, tint);
+                pool.exportTo(out);
+                if (n == 0) continue;
+                assertEquals(Math.min(n + 1, 17), out.pointCount());
+                for (int i = 0; i < out.pointCount(); i++) {
+                    int birth = n + 1 - out.pointCount() + i;
+                    float age = now - births[birth];
+                    assertEquals(birth, out.x(i));
+                    assertEquals(age, out.ageFraction(i));
+                    assertEquals((float) spec.widthOverLife().sample(age), out.width(i));
+                    spec.colorOverLife().sample(age, rgba, 0);
+                    assertEquals(rgba[0] * tint, out.r(i));
+                    assertEquals(rgba[1] * tint, out.g(i));
+                    assertEquals(rgba[2] * tint, out.b(i));
+                    assertEquals(rgba[3] * tint, out.a(i));
                 }
             }
         }

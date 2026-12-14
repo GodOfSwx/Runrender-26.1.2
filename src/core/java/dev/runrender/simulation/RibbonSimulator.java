@@ -6,9 +6,14 @@ import dev.runrender.model.VisualSpec;
 import dev.runrender.presentation.RibbonBuffer;
 import dev.runrender.presentation.RibbonSpline;
 
+import java.util.Arrays;
+
 /** Zero-allocation phase-isolated ribbon trail state machine supporting clean cross-phase fadeout. */
 public final class RibbonSimulator {
     private static final int MAX_CROSSINGS = 16;
+    private static final int SAMPLE_STRIDE = 7; // age, fraction, width, RGBA
+    private static final int MAX_CACHED_SAMPLES = 4096;
+    private static final int MAX_SAMPLES_PER_STRIP = 128;
 
     private static final class RibbonSlot {
         boolean active;
@@ -30,7 +35,13 @@ public final class RibbonSimulator {
         double rawX, rawY, rawZ, rawAge, remainder, arc;
         float rawNx, rawNy, rawNz;
 
-        RibbonSlot(int maxPoints) {
+        // Cache only immutable curve results. Material tint and per-point data stay live.
+        final float[] samples;
+        final int sampleMask;
+
+        RibbonSlot(int maxPoints, int buckets) {
+            samples = buckets == 0 ? null : new float[buckets * SAMPLE_STRIDE];
+            sampleMask = buckets - 1;
             this.x = new double[maxPoints];
             this.y = new double[maxPoints];
             this.z = new double[maxPoints];
@@ -48,14 +59,17 @@ public final class RibbonSimulator {
     private final int maxPoints;
     // Independent of slot reuse: an expired strip must never match a new run in the prior snapshot.
     private int nextDistanceRun;
-    private final float[] rgbaTmp = new float[4];
+    private final float[] directSample = new float[SAMPLE_STRIDE];
 
     public RibbonSimulator(int maxStrips, int maxPointsPerStrip) {
         var pool = VdfLimits.checkedRibbonPool(maxStrips, maxPointsPerStrip);
         this.maxPoints = pool.pointsPerStrip();
         this.slots = new RibbonSlot[pool.strips()];
+        // At most 4096 entries across this simulator. Tiny rings use direct sampling.
+        int buckets = Integer.highestOneBit(Math.min(Math.min(MAX_SAMPLES_PER_STRIP, maxPoints * 2),
+                MAX_CACHED_SAMPLES / slots.length));
         for (int i = 0; i < slots.length; i++) {
-            this.slots[i] = new RibbonSlot(this.maxPoints);
+            this.slots[i] = new RibbonSlot(maxPoints, maxPoints >= 16 && buckets >= 16 ? buckets : 0);
         }
     }
 
@@ -154,6 +168,7 @@ public final class RibbonSimulator {
             slot.nextSampleSeq = 0;
             slot.pendingBreak = byDistance;
         }
+        if (slot.spec != spec && slot.samples != null) Arrays.fill(slot.samples, Float.NaN);
         slot.spec = spec;
         slot.material = material;
         slot.baseR = r;
@@ -304,11 +319,12 @@ public final class RibbonSimulator {
             boolean enhanced = s.spec.usesEnhancedRender();
             int subdivisions = enhanced ? RibbonSpline.subdivisionsFor(s.spec.maxPoints(), s.spec.subdivisions()) : 0;
             double maxLife = s.spec.lifetime();
+            float[] samples = s.spec.sampling() == VisualSpec.Ribbon.Sampling.THRESHOLD ? s.samples : null;
 
             int activeSeq = Integer.MIN_VALUE;
             int strip = -1;
+            int idx = s.head;
             for (int k = 0; k < s.count; k++) {
-                int idx = (s.head + k) % maxPoints;
                 int seq = s.runSeq[idx];
                 if (strip < 0 || seq != activeSeq) {
                     if (strip >= 0) {
@@ -323,16 +339,29 @@ public final class RibbonSimulator {
                                 (float) s.spec.uvScroll(), (float) s.spec.twistRate());
                     }
                 }
-                double frac = Math.clamp(s.age[idx] / maxLife, 0.0, 1.0);
-                float width = (float) Math.max(0.002, s.spec.widthOverLife().sample(frac));
-                s.spec.colorOverLife().sample(frac, rgbaTmp, 0);
-                float rr = (float) Math.clamp(rgbaTmp[0] * s.baseR, 0.0, 1.0);
-                float gg = (float) Math.clamp(rgbaTmp[1] * s.baseG, 0.0, 1.0);
-                float bb = (float) Math.clamp(rgbaTmp[2] * s.baseB, 0.0, 1.0);
-                float aa = (float) Math.clamp(rgbaTmp[3] * s.baseA, 0.0, 1.0);
+                float age = s.age[idx];
+                float[] rgba = samples == null ? directSample : samples;
+                // The bucket is approximate. Only an exact age match can reuse the sample.
+                int bucket = (int) (age * (float) VdfLimits.REFERENCE_SUBSTEP_HZ + 0.5f) & s.sampleMask;
+                int p = samples == null ? 0 : bucket * SAMPLE_STRIDE;
+                if (samples == null || rgba[p] != age) {
+                    double frac = Math.clamp(age / maxLife, 0.0, 1.0);
+                    rgba[p] = age;
+                    rgba[p + 1] = (float) frac;
+                    rgba[p + 2] = (float) Math.max(0.002, s.spec.widthOverLife().sample(frac));
+                    s.spec.colorOverLife().sample(frac, rgba, p + 3);
+                }
+                float fraction = rgba[p + 1];
+                float width = rgba[p + 2];
+                int color = p + 3;
+                float rr = (float) Math.clamp(rgba[color] * s.baseR, 0.0, 1.0);
+                float gg = (float) Math.clamp(rgba[color + 1] * s.baseG, 0.0, 1.0);
+                float bb = (float) Math.clamp(rgba[color + 2] * s.baseB, 0.0, 1.0);
+                float aa = (float) Math.clamp(rgba[color + 3] * s.baseA, 0.0, 1.0);
                 out.appendPoint(strip, s.x[idx], s.y[idx], s.z[idx], width, rr, gg, bb, aa,
                         s.nx[idx], s.ny[idx], s.nz[idx], (float) s.arcDist[idx], s.sampleSeq[idx]);
-                if (styled) out.setLastPointAge((float) frac);
+                if (styled) out.setLastPointAge(fraction);
+                if (++idx == maxPoints) idx = 0;
             }
             if (strip >= 0) {
                 out.discardStripIfSinglePoint(strip);
