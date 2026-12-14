@@ -106,6 +106,11 @@ Core và Engine là hai thư viện JVM độc lập, **không gọi lẫn nhau*
 - Với gameplay: nếu có số đo tải, thử bỏ quét tuyến tính theo ID sau khi đã chọn top-k trong StageDetectorRunner.java:79–85,147–152,299–307,553–560; giữ thứ tự, bộ lọc và các tie. Chưa có số đo TPS. Với Ribbon, chỉ thử index slot/lần thăm sau khi profile nhiều dải cùng lúc.
 - **Thứ tự đề xuất:** (1) vòng đời beam, RING→ORBIT, DOT/ICD với GameTest; (2) thứ tự replay và lịch sử watcher với test live/seek/muộn; (3) namespace VDF, frustum/terrain và PackLint; (4) các ca GPU/reload cần client thật. Bộ chia mesh là nhánh hình ảnh riêng, có thể kiểm song song. Không gom tất cả vào một patch.
 
+## Handoff chuyển stage và kiểm client từ xa
+
+- **P1 · STATIONARY → ORBIT: vùng tác động đi theo quỹ đạo nhưng VFX cũ có thể nằm ở tâm.** StageInitializer.java:461–473 tạo neo tĩnh; StageRunner.java:613–637 gửi tín hiệu rồi init với initialCast=false. StageInitializer.java:405–432 chỉ gửi startOrbit khi initialCast; ClientVfxManager.java:591 chỉ cấu hình orbit khi nhận Start. Probe headless ghép OrbitMotionMath với SkillSession thật: FIXED_POINT bán kính 3, signal t=0,25 s, marker local origin lệch vị trí server 3 block ở 0,25/0,50/0,75 s. Áp dụng với asset trông đợi Runtime chuyển động, không phải mọi asset. Giải pháp là handoff motion và mốc giờ cho ID cũ, hoặc restart có chủ đích khi đổi mode. GameTest + hai client kiểm vị trí khi chuyển pha, vào muộn và clone; ARC/GRAVITY chỉ là đường cần rà tiếp, chưa xác nhận.
+- **Kiểm pack từ xa:** SkillVdfContractAudit.java:23–28 dùng SkillCatalog cục bộ, trong khi dedicated server chỉ gửi SkillOption cho HUD; nó không thay cho lint trên bộ data pack + resource pack thực tế. Nếu cần kiểm khi kết nối, thiết kế manifest ID/schema gọn, không đồng bộ cả luật skill sang client.
+
 ## Kiểm chứng trên mốc gốc
 
 - CI đúng SHA: [Build và NeoForge GameTest đều đạt](https://github.com/GodOfSwx/Runrender-26.1.2/actions/runs/49403619669).
