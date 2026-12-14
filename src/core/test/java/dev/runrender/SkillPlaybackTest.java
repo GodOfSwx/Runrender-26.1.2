@@ -615,4 +615,59 @@ final class SkillPlaybackTest {
         assertEquals(3, session.currentSnapshot().particles().count(),
                 "Emitter at element index >= 64 must still emit particles");
     }
+
+    @Test
+    void bufferedStepsMatchStableSnapshotsThroughSignalsBoundariesAndSeek() {
+        var definition = VdfJsonReader.load(TIMED_EFFECT);
+        for (boolean hit : new boolean[]{false, true}) {
+            var stable = SkillSession.create(definition);
+            var buffered = SkillSession.create(definition);
+            stable.start();
+            buffered.start();
+            if (hit) {
+                stable.scheduleSignal(0.35, SignalPayload.of("hit"));
+                buffered.scheduleSignal(0.35, SignalPayload.of("hit"));
+            }
+            var stableCurrent = stable.currentSnapshot();
+            var stablePrevious = stable.previousSnapshot();
+            var first = buffered.currentSnapshot();
+            var expected = stable.newRenderSnapshot();
+            var actual = buffered.newRenderSnapshot();
+            for (double dt : new double[]{0.1, 0, 0.1, 0.2, 0.2, 0.1, 0.5}) {
+                stable.tick(dt);
+                buffered.tickBuffered(dt);
+                if (stable.tickCount() == 1) assertSame(first, buffered.previousSnapshot());
+                assertSame(stableCurrent, stable.currentSnapshot());
+                assertSame(stablePrevious, stable.previousSnapshot());
+                assertEquals(stable.state(), buffered.state());
+                assertEquals(stable.currentPhaseId(), buffered.currentPhaseId());
+                assertSamePose(stable.previousSnapshot(), buffered.previousSnapshot());
+                assertSamePose(stable.currentSnapshot(), buffered.currentSnapshot());
+                stable.sample(0.5, expected);
+                buffered.sample(0.5, actual);
+                assertSamePose(expected, actual);
+            }
+            stable.seekTo(0.25, 0.05);
+            buffered.seekTo(0.25, 0.05);
+            stable.tick(0.05);
+            buffered.tickBuffered(0.05);
+            assertSamePose(stable.previousSnapshot(), buffered.previousSnapshot());
+            assertSamePose(stable.currentSnapshot(), buffered.currentSnapshot());
+        }
+    }
+
+    private static void assertSamePose(RenderSnapshot expected, RenderSnapshot actual) {
+        var a = expected.elements();
+        var b = actual.elements();
+        assertEquals(a.phaseId(), b.phaseId());
+        assertEquals(a.phaseVisit(), b.phaseVisit());
+        assertEquals(a.effectTime(), b.effectTime());
+        assertEquals(a.phaseTime(), b.phaseTime());
+        assertEquals(a.count(), b.count());
+        for (int i = 0; i < a.count(); i++) {
+            assertEquals(a.id(i), b.id(i));
+            assertEquals(a.z(i), b.z(i));
+            assertEquals(a.age(i), b.age(i));
+        }
+    }
 }

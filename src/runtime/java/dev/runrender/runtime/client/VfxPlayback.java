@@ -629,7 +629,7 @@ public final class VfxPlayback {
                 }
             }
             if (session.state() == SkillSession.State.RUNNING) {
-                session.tick(subDt);
+                session.tickBuffered(subDt);
             }
             // A historical tick only needs its last snapshot as the next tick's baseline.
             if (captureFrame || s + 1 == SUBSTEPS_PER_TICK) subSnapshots[s + 1].copyFrom(session.currentSnapshot());

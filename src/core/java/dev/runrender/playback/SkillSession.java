@@ -40,8 +40,8 @@ public final class SkillSession {
     private final FrameInterpolator interpolator = new FrameInterpolator();
 
     private final RenderSnapshot.Layout snapshotLayout;
-    private final RenderSnapshot prevSnapshot;
-    private final RenderSnapshot currSnapshot;
+    private RenderSnapshot prevSnapshot;
+    private RenderSnapshot currSnapshot;
 
     private final String[] paramNames;
     private final double[] paramValues;
@@ -311,11 +311,33 @@ public final class SkillSession {
     }
 
     public void tick(double dt) {
+        tick(dt, false);
+    }
+
+    /**
+     * Same simulation as tick, for callers that consume snapshot data before the next step.
+     * The current and previous buffers may exchange roles. Never retain either across calls.
+     */
+    public void tickBuffered(double dt) {
+        tick(dt, true);
+    }
+
+    private void tick(double dt, boolean rotate) {
         if (state != State.RUNNING || !Double.isFinite(dt) || dt < 0.0) return;
 
         double end = clock.effectTime() + dt;
         if (!Double.isFinite(end)) throw new IllegalArgumentException("Playback time overflow");
-        prevSnapshot.copyFrom(currSnapshot);
+        // Rotate only if this step will overwrite all channels in the current phase.
+        // Zero-time edits, queued inputs, boundaries and trailing drain can retain old data.
+        if (rotate && end > clock.effectTime() && !trailingDrainOnly && !holdIsolatedEnd
+                && (nextInput == inputs.size() || inputs.get(nextInput).time() > end + EPSILON)
+                && clock.phaseTime() + dt + EPSILON < automaticBoundaryTime()) {
+            RenderSnapshot scratch = prevSnapshot;
+            prevSnapshot = currSnapshot;
+            currSnapshot = scratch;
+        } else {
+            prevSnapshot.copyFrom(currSnapshot);
+        }
         tickCount++;
         int transitionsAtSameTime = 0;
         while (state == State.RUNNING) {
