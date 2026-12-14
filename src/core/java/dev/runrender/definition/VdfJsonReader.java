@@ -653,7 +653,7 @@ public final class VdfJsonReader {
                 double jitter = optNum(ao, "jitter", 0.18, ap + ".jitter");
                 double forkChance = optNum(ao, "forkChance", 0.35, ap + ".forkChance");
                 double pulseFreq = optNum(ao, "pulseFrequency", 16.0, ap + ".pulseFrequency");
-                long seed = optLong(ao, "seed", 1L, ap + ".seed");
+                long seed = exactInteger(ao, "seed", 1L, Long.MIN_VALUE, Long.MAX_VALUE, ap, "DEF_ARC");
                 boolean surfaceFollow = optBool(ao, "surfaceFollow", false, ap + ".surfaceFollow");
                 double surfaceSpan = optNum(ao, "surfaceSpan", 1.35, ap + ".surfaceSpan");
                 Vec3 surfaceColor = optVec3(ao, "surfaceColor", null, ap + ".surfaceColor");

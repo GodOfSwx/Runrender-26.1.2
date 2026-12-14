@@ -1,5 +1,7 @@
 package dev.runrender.runtime.server;
 
+import dev.runrender.contract.SkillVdfContracts;
+import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.engine.definition.SkillJsonReader;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.model.StatusSpec;
@@ -13,6 +15,8 @@ import net.minecraft.resources.Identifier;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -81,9 +85,34 @@ final class ServerServicesTest {
         assertFalse(EngineHudSync.selectSkill(st, null, "runrender:void_beam"));
         assertFalse(EngineHudSync.cycleSkill(st, null, 1));
         assertNull(EngineHudSync.resolveAssetId(st, log, "not valid asset"));
-        assertTrue(st.invalidAssets.contains("not valid asset"));
+        assertTrue(st.invalidAssets.contains("runrender:not valid asset"));
         assertNotNull(EngineHudSync.resolveAssetId(st, log, "runrender:void_beam"));
         assertNotNull(EngineHudSync.getSelectedSkillId(st, UUID.randomUUID()));
+    }
+
+    @Test
+    void bareVdfReferencesResolveToPackLintAssetWithoutChangingRegistryIds() {
+        var skill = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:bolt",
+                 "stage":{"motion":{"mode":"STRAIGHT","speed_per_tick":1.2,"max_range":14.0},
+                          "effects":{"damage":2.0}},
+                 "vfx":{"asset":"bolt"}}
+                """);
+        var vdf = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"runrender:bolt","phases":{"p":{"duration":1,"elements":[
+                 {"id":"marker","duration":1,"billboard":{"width":1,"height":1}}]}}}
+                """);
+        assertTrue(SkillVdfContracts.check(List.of(skill), Map.of("runrender:bolt", vdf)).isEmpty());
+
+        var st = new EngineServerState();
+        var vanilla = EngineHudSync.resolveRegistryId(st, null, "bolt");
+        var runtime = EngineHudSync.resolveAssetId(st, null, skill.vfx().asset());
+        assertEquals(Identifier.parse("runrender:bolt"), runtime);
+        assertSame(runtime, EngineHudSync.resolveAssetId(st, null, " runrender:bolt "));
+        assertEquals(vanilla, EngineHudSync.resolveAssetId(st, null, "minecraft:bolt"));
+        assertEquals(Identifier.parse("minecraft:bolt"), vanilla);
+        assertEquals(Identifier.parse("test:bolt"), EngineHudSync.resolveAssetId(st, null, "test:bolt"));
+        assertNull(EngineHudSync.resolveAssetId(st, null, "  "));
     }
 
     @Test
@@ -125,32 +154,28 @@ final class ServerServicesTest {
     @Test
     void detonationScratchPoolIsolatesNestedReentrancyAndResetsCleanly() {
         EngineServerState st = new EngineServerState();
-        var outerRule = new StatusSpec.DetonateRule(
-                "test:mark_outer", 1, true,
-                5.0, 0.0, 0.0, 0.0, "", java.util.List.of());
-        var innerRule = new StatusSpec.DetonateRule(
-                "test:mark_inner", 1, true,
-                2.0, 0.0, 0.0, 0.0, "", java.util.List.of());
+        String outerTrigger = "detonate:test:mark_outer";
+        String innerTrigger = "detonate:test:mark_inner";
         var outerRes = new StatusTracker.DetonateResult(
                 "test:mark_outer", 1, 5.0, 0.0, 0.0, "", -1L, java.util.List.of());
 
         EngineServerState.DetonationScratchFrame outer = st.acquireDetonationScratch();
         try {
-            outer.rules.add(outerRule);
+            outer.triggerIds.add(outerTrigger);
             outer.results.add(outerRes);
 
             EngineServerState.DetonationScratchFrame inner = st.acquireDetonationScratch();
             try {
                 assertNotSame(outer, inner);
-                assertTrue(inner.rules.isEmpty());
+                assertTrue(inner.triggerIds.isEmpty());
                 assertTrue(inner.results.isEmpty());
-                inner.rules.add(innerRule);
+                inner.triggerIds.add(innerTrigger);
             } finally {
                 st.releaseDetonationScratch();
             }
 
-            assertEquals(1, outer.rules.size());
-            assertSame(outerRule, outer.rules.getFirst());
+            assertEquals(1, outer.triggerIds.size());
+            assertEquals(outerTrigger, outer.triggerIds.getFirst());
             assertEquals(1, outer.results.size());
             assertSame(outerRes, outer.results.getFirst());
         } finally {

@@ -2,7 +2,9 @@ package dev.runrender.runtime.server;
 
 import com.mojang.authlib.GameProfile;
 import dev.runrender.engine.definition.SkillJsonReader;
+import dev.runrender.engine.model.HitOutcome;
 import dev.runrender.engine.model.SkillSpec;
+import dev.runrender.engine.model.StatusSpec;
 import dev.runrender.engine.rules.RecastTracker;
 import dev.runrender.runtime.network.EnginePayloads;
 import java.util.UUID;
@@ -28,6 +30,8 @@ public final class StatusGameTest {
         register(event, "instant_recast", StatusGameTest::instantRecast);
         register(event, "instant_recast_miss", StatusGameTest::instantRecastMiss);
         register(event, "final_dot", StatusGameTest::finalDot);
+        register(event, "dot_reapply_at_expiry", StatusGameTest::dotReapplyAtExpiry);
+        register(event, "mark_alias_cooldown", StatusGameTest::markAliasCooldown);
         register(event, "lethal_mark", StatusGameTest::lethalMark);
         register(event, "silenced_release", StatusGameTest::silencedRelease);
         register(event, "hit_outcome_triggers", StatusGameTest::hitOutcomeTriggers);
@@ -303,6 +307,82 @@ public final class StatusGameTest {
         test.runAfterDelay(21, () -> test.assertValueEqual(before - 3, target.getHealth(), "final DoT pulse"));
         test.runAfterDelay(42, () -> {
             test.assertValueEqual(before - 3, target.getHealth(), "exactly one pulse");
+            test.succeed();
+        });
+    }
+
+    private static void dotReapplyAtExpiry(GameTestHelper test) {
+        var first = caster(test, 20);
+        var second = caster(test, 20);
+        var target = test.spawnWithNoFreeWill(EntityType.COW, 1, 20, 2);
+        target.setNoGravity(true);
+        var level = test.getLevel();
+        var state = new EngineServerState();
+        var burn = new StatusSpec.Entry("burn", StatusSpec.EffectKind.DOT,
+                20, 20, 2.0, 1, StatusSpec.StackRule.REFRESH, "");
+        var strongerBurn = new StatusSpec.Entry("burn", StatusSpec.EffectKind.DOT,
+                20, 20, 3.0, 1, StatusSpec.StackRule.REFRESH, "");
+        long now = level.getGameTime();
+        float before = target.getHealth();
+        CombatResolver.applyStatusEntry(state, level, first, first.getUUID(), target, burn, now);
+
+        test.runAfterDelay(20, () -> {
+            // Force the real Runtime order: an impact reapplies before the status tick at expiry.
+            CombatResolver.applyStatusEntry(state, level, second, second.getUUID(), target, strongerBurn, now + 20);
+            CombatResolver.stepStatuses(state, now + 20);
+            test.assertValueEqual(before - 2.0f, target.getHealth(), "old burn pulses once at replacement");
+            CombatResolver.stepStatuses(state, now + 20);
+            test.assertValueEqual(before - 2.0f, target.getHealth(), "repeated tick cannot replay the old burn");
+        });
+        test.runAfterDelay(40, () -> {
+            CombatResolver.stepStatuses(state, now + 40);
+            test.assertValueEqual(before - 5.0f, target.getHealth(), "new burn has its own cadence and potency");
+            test.succeed();
+        });
+    }
+
+    private static void markAliasCooldown(GameTestHelper test) {
+        var player = caster(test, 32);
+        var target = test.spawnWithNoFreeWill(EntityType.COW, 1, 32, 2);
+        target.setNoGravity(true);
+        var level = test.getLevel();
+        var state = new EngineServerState();
+        var mark = new StatusSpec.Entry("runrender:mark", StatusSpec.EffectKind.MARK,
+                40, 20, 0.0, 1, StatusSpec.StackRule.REFRESH, "");
+        var alias = sweep("detonate_alias", 0, """
+                "detonate_marks":[{"mark_id":"mark","consume":false,"bonus_damage":2,
+                                   "trigger":"ON_DAMAGE","icd_ticks":10}]
+                """);
+        var qualified = sweep("detonate_qualified", 0, """
+                "detonate_marks":[{"mark_id":"runrender:mark","consume":true,"bonus_damage":3,
+                                   "trigger":"ON_DAMAGE","icd_ticks":10}]
+                """);
+        var id = player.getUUID();
+        var touch = HitOutcome.of(true, 0.0, false);
+        var damage = HitOutcome.of(true, 1.0, false);
+        var hitPos = target.getBoundingBox().getCenter();
+        long now = level.getGameTime();
+        float before = target.getHealth();
+        CombatResolver.applyStatusEntry(state, level, player, id, target, mark, now);
+
+        CombatResolver.applySkillHitEffects(state, level, player, id, target, alias, hitPos, touch);
+        test.assertValueEqual(0, state.triggers.icdEntryCount(), "zero damage does not start the ON_DAMAGE cooldown");
+        CombatResolver.applySkillHitEffects(state, level, player, id, target, alias, hitPos, damage);
+        test.assertValueEqual(before - 2.0f, target.getHealth(), "bare mark rule detonates");
+        test.assertValueEqual(10L, state.triggers.icdRemaining(id, "detonate:runrender:mark", now),
+                "the gate records cooldown for the resolved mark");
+
+        CombatResolver.applySkillHitEffects(state, level, player, id, target, alias, hitPos, damage);
+        CombatResolver.applySkillHitEffects(state, level, player, id, target, qualified, hitPos, damage);
+        test.assertValueEqual(before - 2.0f, target.getHealth(), "neither spelling bypasses cooldown");
+        test.assertValueEqual(1, state.status.markStacks(target.getUUID(), mark.id(), now),
+                "blocked consuming rule did not remove the mark");
+
+        test.runAfterDelay(10, () -> {
+            CombatResolver.applySkillHitEffects(state, level, player, id, target, qualified, hitPos, damage);
+            test.assertValueEqual(before - 5.0f, target.getHealth(), "qualified rule fires after cooldown");
+            test.assertValueEqual(0, state.status.markStacks(target.getUUID(), mark.id(), level.getGameTime()),
+                    "admitted consuming rule removes the mark");
             test.succeed();
         });
     }

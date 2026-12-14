@@ -123,7 +123,7 @@ final class DamageImmunityService {
     private static boolean hasDamageTag(EngineServerState st, DamageSource source, String name) {
         TagKey<DamageType> tag = st.damageTags.get(name);
         if (tag == null) {
-            Identifier tagId = EngineHudSync.resolveAssetId(st, LOGGER, name);
+            Identifier tagId = EngineHudSync.resolveRegistryId(st, LOGGER, name);
             if (tagId == null) return false;
             tag = TagKey.create(Registries.DAMAGE_TYPE, tagId);
             st.damageTags.put(name, tag);

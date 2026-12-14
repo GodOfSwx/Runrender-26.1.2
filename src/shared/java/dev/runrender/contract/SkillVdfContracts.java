@@ -58,11 +58,22 @@ public final class SkillVdfContracts {
             for (int i = 0; i < entries.size(); ++i) asset(path + "[" + i + "].vfx_asset", entries.get(i).vfxAsset());
         }
 
+        private void displacementAssets(String path, DisplacementSpec displacement) {
+            var slam = displacement.onWallSlam();
+            if (!slam.enabled()) return;
+            String p = path + ".on_wall_slam";
+            asset(p + ".vfx_asset", slam.vfxAsset());
+            statusAssets(p + ".statuses", slam.statuses());
+        }
+
         private void effectAssets(String path, List<EffectSpec> effects) {
             for (int i = 0; i < effects.size(); i++) {
                 var effect = effects.get(i);
+                String p = path + "[" + i + "]";
                 if (effect.kind() == EffectSpec.Kind.APPLY_STATUS) {
-                    asset(path + "[" + i + "].status.vfx_asset", effect.status().vfxAsset());
+                    asset(p + ".status.vfx_asset", effect.status().vfxAsset());
+                } else if (effect.kind() == EffectSpec.Kind.DISPLACE) {
+                    displacementAssets(p + ".displacement", effect.displacement());
                 }
             }
         }
@@ -124,6 +135,10 @@ public final class SkillVdfContracts {
                     signal(p + ".transitions.on_recast.signal", tr.onRecast().vfxSignal(), signals);
                     signal(p + ".transitions.on_kill.signal", tr.onKill().vfxSignal(), signals);
                 }
+                var interactions = stage.interactions();
+                for (int j = 0; j < interactions.size(); j++) {
+                    assets.asset(p + ".interactions[" + j + "].vfx_asset", interactions.get(j).vfxAsset());
+                }
                 assets.effectAssets(p + ".on_hit_effects", stage.extraEffects());
                 assets.asset(p + ".clone_self.split_vfx_asset", stage.cloneSelf().splitVfxAsset());
                 assets.asset(p + ".effects.pulse_vfx_asset", fx.pulseVfxAsset());
@@ -131,6 +146,10 @@ public final class SkillVdfContracts {
                 assets.asset(p + ".effects.secondary_vfx_asset", fx.secondaryVfxAsset());
                 assets.asset(p + ".detector.chain.arc_vfx_asset", stage.detector().chain().arcVfxAsset());
                 assets.asset(p + ".detector.chain.chain_arc_vfx_asset", stage.detector().chain().chainArcVfxAsset());
+            }
+            var displacements = skill.displacements();
+            for (int i = 0; i < displacements.size(); i++) {
+                assets.displacementAssets("$.displacements[" + i + "]", displacements.get(i));
             }
             assets.asset("$.recast.recast_vfx_asset", skill.recast().recastVfxAsset());
             var immunity = skill.damageImmunity();

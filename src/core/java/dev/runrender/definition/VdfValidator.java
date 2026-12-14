@@ -92,15 +92,6 @@ final class VdfValidator {
         return (int) v;
     }
 
-    static long optLong(JsonObject parent, String key, long fallback, String path) {
-        JsonElement el = parent.get(key);
-        if (el == null || el.isJsonNull()) return fallback;
-        require(el.isJsonPrimitive() && el.getAsJsonPrimitive().isNumber(), path, "Expected integer");
-        double v = el.getAsDouble();
-        require(Double.isFinite(v) && v == Math.rint(v), path, "Expected integer");
-        return el.getAsLong();
-    }
-
     static boolean optBool(JsonObject parent, String key, boolean fallback, String path) {
         JsonElement el = parent.get(key);
         if (el == null || el.isJsonNull()) return fallback;

@@ -233,6 +233,42 @@ class PackLintTest {
         assertTrue(result.contains("'runrender:missing'"), result);
     }
 
+    @Test void checksInteractionSlamAndNestedDisplacementVdfs() throws IOException {
+        String path = "data/demo/skills/links.json";
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        put(path, """
+                {"schema_version":2,"id":"demo:links",
+                 "stage":{
+                   "motion":{"mode":"STRAIGHT","speed_per_tick":1.2,"max_range":14},
+                   "interactions":[{"id":"boost","relation":"ALLY","target_tags":["projectile"],
+                     "action":"AMPLIFY","damage_multiplier":1.5,"vfx_asset":"demo:interaction"}],
+                   "on_hit_effects":[{"kind":"DISPLACE","displacement":{"mode":"PUSH","on_wall_slam":{
+                     "vfx_asset":"demo:nested",
+                     "statuses":[{"id":"demo:stun","kind":"STUN","duration_ticks":10,"vfx_asset":"demo:nested_status"}]
+                   }}}]
+                 },
+                 "displacements":[
+                   {"mode":"PUSH","on_wall_slam":{"vfx_asset":"slam",
+                     "statuses":[{"id":"demo:stun","kind":"STUN","duration_ticks":20,"vfx_asset":"demo:status"}]}},
+                   {"mode":"LAUNCH","on_wall_slam":{"enabled":false,"vfx_asset":"demo:disabled"}}
+                 ],
+                 "vfx":{"asset":"demo:flare","hit_signal":"optional_hit"}}
+                """);
+        String errors = check(1);
+        assertTrue(errors.contains(path + ":$.stage.interactions[0].vfx_asset [ERROR]"), errors);
+        assertTrue(errors.contains(path + ":$.stage.on_hit_effects[0].displacement.on_wall_slam.vfx_asset [ERROR]"), errors);
+        assertTrue(errors.contains(path + ":$.stage.on_hit_effects[0].displacement.on_wall_slam.statuses[0].vfx_asset [ERROR]"), errors);
+        assertTrue(errors.contains(path + ":$.displacements[0].on_wall_slam.vfx_asset [ERROR] Missing VDF 'runrender:slam'"), errors);
+        assertTrue(errors.contains(path + ":$.displacements[0].on_wall_slam.statuses[0].vfx_asset [ERROR]"), errors);
+        assertTrue(errors.contains("5 error(s)"), errors);
+
+        for (String id : new String[]{"demo:interaction", "demo:nested", "demo:nested_status", "runrender:slam", "demo:status"}) {
+            String[] parts = id.split(":", 2);
+            put("assets/" + parts[0] + "/vdf/" + parts[1] + ".vdf.json", VDF.replace("demo:flare", id));
+        }
+        check(0);
+    }
+
     @Test void checksReactionPassiveAndStageStatusVdfLinksWithExactSources() throws IOException {
         String status = """
                 {"id":"demo:slow","kind":"STUN","duration_ticks":20,"vfx_asset":"demo:status"}

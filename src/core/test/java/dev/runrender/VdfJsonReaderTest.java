@@ -24,6 +24,27 @@ final class VdfJsonReaderTest {
     }
 
     @Test
+    void readsArcSeedsAsExactSigned64BitIntegers() {
+        String json = """
+                {"vdf_version":2,"id":"test:arc_seed","phases":{"a":{"duration":1,"elements":[
+                  {"id":"a","duration":1,"arc":{"seed":%s}}]}}}
+                """;
+        for (long seed : new long[] { Long.MIN_VALUE, 9007199254740993L, Long.MAX_VALUE }) {
+            var def = VdfJsonReader.load(json.formatted(seed));
+            assertEquals(seed, ((VisualSpec.Arc) def.phase("a").elements().getFirst().visual()).seed());
+        }
+        assertEquals(123, ((VisualSpec.Arc) VdfJsonReader.load(json.formatted("1.23e2"))
+                .phase("a").elements().getFirst().visual()).seed());
+        assertEquals(1, ((VisualSpec.Arc) VdfJsonReader.load(json.replace("\"seed\":%s", ""))
+                .phase("a").elements().getFirst().visual()).seed());
+        for (String invalid : new String[] { "9223372036854775808", "-9223372036854775809", "1.00000000000000001" }) {
+            VdfException error = assertThrows(VdfException.class, () -> VdfJsonReader.load(json.formatted(invalid)));
+            assertEquals("DEF_ARC", error.code());
+            assertTrue(error.path().endsWith(".arc.seed"));
+        }
+    }
+
+    @Test
     void loadsMultiPhaseSkillDefinitionWithParamsAndSharedRefs() throws IOException {
         String raw = loadResource("/vdf/multi_phase_skill.vdf.json");
         SkillDefinition def = VdfJsonReader.load(raw, Map.of("power", 2.5, "arcHeight", 2.0));

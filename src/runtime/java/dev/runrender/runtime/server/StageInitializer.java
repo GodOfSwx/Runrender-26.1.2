@@ -504,6 +504,9 @@ final class StageInitializer {
                 inst.endTick = now + duration;
             } else if (cad.mode() == CadenceSpec.Mode.DELAYED_CONTACT) {
                 inst.endTick = now + cad.delayTicks();
+            } else if (stage.motion() instanceof SkillMotionSpec.CasterAttached
+                    && stage.detector().shape() == DetectorSpec.Shape.RAY_CAPSULE) {
+                inst.endTick = now;
             } else if (stage.motion() instanceof SkillMotionSpec.Orbit) {
                 inst.endTick = now + 40L;
             } else {

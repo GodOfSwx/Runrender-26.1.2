@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:stage_lifecycle_audit",
+  "max_ticks": 120,
+  "required": true,
+  "structure": "minecraft:empty"
+}

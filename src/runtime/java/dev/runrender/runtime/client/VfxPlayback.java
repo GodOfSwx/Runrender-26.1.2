@@ -697,6 +697,9 @@ public final class VfxPlayback {
                 reach = Math.max(reach, offset(e.x(i), e.y(i), e.z(i)));
                 double scale = maxAbs(e.scaleX(i), e.scaleY(i), e.scaleZ(i));
                 if (e.visualKind(i) == FrameBuffer.KIND_MESH) {
+                    // An exactly sampled curve can leave the box of its substep endpoints.
+                    // Keep it visible until we have a conservative bound for that interval.
+                    if (e.hasMeshPath(i)) return Double.POSITIVE_INFINITY;
                     padding = Math.max(padding, scale * meshRadius(e.meshResource(i), e.axialBeam(i)));
                 } else {
                     maxScale = Math.max(maxScale, scale);

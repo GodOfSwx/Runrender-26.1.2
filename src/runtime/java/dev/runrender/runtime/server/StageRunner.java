@@ -336,7 +336,9 @@ final class StageRunner {
         inst.capturePrevPos();
 
         ServerPlayer sp = caster instanceof ServerPlayer player ? player : null;
-        if (!StageInitializer.initStage(st, inst, sp, true, projectFromOrigin, slotOrigin, slotDir, slotSweep, lockedTarget, now)) {
+        // Orbit adds the slot phase itself; the slot aim already includes it for RING/FAN.
+        Vec3 initAim = stage.motion() instanceof SkillMotionSpec.Orbit ? baseAim : slotDir;
+        if (!StageInitializer.initStage(st, inst, sp, true, projectFromOrigin, slotOrigin, initAim, slotSweep, lockedTarget, now)) {
             if (inst.vfxInstanceId > 0L) VfxServerRuntime.stop(inst.vfxInstanceId);
             return false;
         }
@@ -609,6 +611,9 @@ final class StageRunner {
             inst.dirX = first.dirX();
             inst.dirY = first.dirY();
             inst.dirZ = first.dirZ();
+        } else {
+            // The stored phase belongs to the outgoing spawn pattern, not the destination.
+            inst.phaseAngleDeg = 0.0;
         }
         String sig = !target.vfxSignal().isBlank() ? target.vfxSignal() : nextStage.onEnterVfxSignal();
         Vec3 p = new Vec3(inst.posX, inst.posY, inst.posZ);
@@ -633,7 +638,8 @@ final class StageRunner {
         if (inst.spec.recast().enabled()) {
             st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
         }
-        if (!StageInitializer.initStage(st, inst, sp, false, p, new Vec3(inst.dirX, inst.dirY, inst.dirZ),
+        Vec3 initAim = nextStage.motion() instanceof SkillMotionSpec.Orbit ? baseDir : new Vec3(inst.dirX, inst.dirY, inst.dirZ);
+        if (!StageInitializer.initStage(st, inst, sp, false, p, initAim,
                 new Vec3(inst.dirX, 0.0, inst.dirZ), null, now)) {
             abortAfterPairCleanup(st, inst);
             return TransitionResult.REJECTED;

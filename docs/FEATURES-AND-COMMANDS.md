@@ -43,6 +43,7 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
     Trong `emit.motion`, `"shape": "RING_STRATIFIED"` chia lần phát `burst` theo góc, thêm lệch nhỏ theo seed. Giữ cách lấy bán kính và kiểu phát liên tục bằng `rate` của `RING`. Mỗi burst giữ đủ các góc trong giới hạn pool ở thời điểm phát; hạt phát sau vẫn có thể thay thế hạt cũ. Không đổi gameplay.
   - `PLANE`, `RADIAL`, `BEAM`, `BILLBOARD` (chỉ nên dùng cho chi tiết phụ trợ nhỏ).
 - **Ngân sách đồng bộ (`SyncedVfxBudget`):** Giới hạn số VFX đồng bộ từ server hoạt động đồng thời và số lượng tạo mới mỗi tick, ưu tiên theo khoảng cách và độ quan trọng.
+- **Phát lại VFX khi vào vùng theo dõi:** Server giữ tối đa 64 lệnh theo thời gian cho mỗi VFX. Các lần ghi liền nhau của cùng tham số trong cùng tick được gộp. Nếu vượt giới hạn, các lệnh cũ nhất bị bỏ và người vào muộn có thể thấy hình khác người đã theo dõi từ đầu. Pose beam và điểm bám thế giới vẫn đồng bộ theo giá trị mới nhất, không nằm trong lịch sử này.
 - **Hiệu ứng gắn thế giới & thực thể (0 custom shader):**
   - **Ground Decal bám địa hình (`0.5×0.5`):** Ôm sát bậc thang, slab và mặt đứng (`crater`, `rune`, `frost`).
   - **3D Block Debris:** Mảnh vỡ 6 mặt lấy trực tiếp texture block tại điểm va chạm, mô phỏng nảy 120 Hz.
@@ -54,6 +55,7 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
 
 ### 1.2 Skill Engine (`:engine` và runtime phía server)
 - **Định nghĩa data-driven v2:** Schema tại `docs/schemas/runrender-skill.schema.json`. Nạp từ datapack `data/<namespace>/skills/*.json`, `skill_passives/*.json`, `skill_reactions/*.json` và cấu hình `skill_engine.json`.
+- **ID VDF trong định nghĩa skill:** Nếu trường cho phép viết ngắn, `bolt` được hiểu là `runrender:bolt` trên cả server và PackLint. Nếu pack cũ dựa vào mặc định `minecraft:`, ghi rõ `minecraft:bolt`. Quy tắc này không áp dụng cho tag sát thương hoặc các ID registry khác.
 - **Cơ chế thi triển:** Hỗ trợ tap/hold charge, đa stage (`stages[]`), chuyển stage theo `on_hit` / `on_kill` / `on_block_hit` / `on_ground_hover` / `on_expire` (hỗ trợ nhánh có điều kiện `when` đánh giá từ đầu đến cuối), combo nhiều bước kèm input buffer, `TOGGLE` chạy nền, `CHANNEL` giữ liên tục, recast window (chỉ tiêu lượt khi thi triển thành công, hoàn năng lượng nếu thất bại), charge stack.
 - **Mở rộng stage:**
   - `spawn_pattern.count`: số nguyên `1..32` hoặc biểu thức động (`charge_ratio`, `caster.stacks(...)`, `nearby_targets`, `nearby_radius`). Khi chuyển stage, cả nhóm phải vừa giới hạn của stage đích, tính cả instance được tái sử dụng. Nếu không đủ chỗ tại thời điểm chuyển, phiên stage kết thúc trước khi tạo hoặc xếp hàng các slot mới. Slot có độ trễ vẫn được kiểm lại khi đến lượt phát.

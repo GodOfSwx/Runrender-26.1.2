@@ -4,7 +4,6 @@ import dev.runrender.engine.expr.ExprContext;
 import dev.runrender.engine.model.ConditionSpec;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.model.StageContext;
-import dev.runrender.engine.model.StatusSpec;
 import dev.runrender.engine.rules.BallisticMotionMath;
 import dev.runrender.engine.rules.ChainResolver;
 import dev.runrender.engine.rules.ChargeSessionManager;
@@ -276,11 +275,11 @@ final class EngineServerState {
 
     static final class DetonationScratchFrame {
         final List<StatusTracker.DetonateResult> results = new ArrayList<>();
-        final List<StatusSpec.DetonateRule> rules = new ArrayList<>();
+        final List<String> triggerIds = new ArrayList<>();
 
         void clear() {
             results.clear();
-            rules.clear();
+            triggerIds.clear();
         }
     }
 

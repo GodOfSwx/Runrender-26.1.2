@@ -288,6 +288,46 @@ final class TerrainFollowTest {
     }
 
     @Test
+    void ribbonTerrainProbesIgnorePositiveAndNegativeRenderOffsets() {
+        var space = new SpaceTransform() {
+            @Override public void resolvePoint(CoordSpace s, double[] p, int o) {}
+            @Override public void resolveVector(CoordSpace s, double[] v, int o) {}
+            @Override public void resolveBasis(CoordSpace s, double[] b, int o) {}
+
+            @Override
+            public boolean sampleTerrain(double x, double y, double z, double stepUp, double maxDrop, TerrainSample out) {
+                out.reset();
+                boolean found = x < 2.0 || x > 3.0;
+                out.found = found && y <= maxDrop && y >= -stepUp;
+                return out.found;
+            }
+        };
+        for (String sampling : new String[] { "THRESHOLD", "DISTANCE" }) {
+            for (double offsetY : new double[] { 0.5, -0.5 }) {
+                var def = VdfJsonReader.load("""
+                        {"vdf_version":2,"id":"test:offset","phases":{"p":{"duration":0.5,"elements":[{
+                          "id":"r","duration":0.5,"path":{"kind":"LINEAR","space":"WORLD","from":[0,0,0],"to":[6,0,0]},
+                          "ground":{"whenMissing":"HIDE","offsetY":%s,"maxDrop":0.25,"stepUp":0.25},
+                          "ribbon":{"sampling":"%s","facing":"SURFACE","lifetime":1,"spacing":0.04,"maxPoints":128}}]}}}
+                        """.formatted(offsetY, sampling));
+                var session = SkillSession.create(def, space);
+                session.start();
+                for (int i = 0; i < 38; i++) session.tick(1.0 / 120.0);
+                var ribbons = session.currentSnapshot().ribbons();
+                String context = sampling + " offsetY=" + offsetY;
+                assertTrue(session.currentSnapshot().elements().active(0), context);
+                assertEquals(offsetY, session.currentSnapshot().elements().y(0), 0, context);
+                assertEquals(2, ribbons.stripCount(), context);
+                assertTrue(ribbons.stripLength(0) >= 10 && ribbons.stripLength(1) >= 10, context);
+                for (int i = 0; i < ribbons.pointCount(); i++) {
+                    assertTrue(ribbons.x(i) < 2.0 || ribbons.x(i) > 3.0, context);
+                    assertEquals(offsetY, ribbons.y(i), 1e-12, context);
+                }
+            }
+        }
+    }
+
+    @Test
     void particlesBounceOnStepDownTerrainAndReceiveBlockTint() {
         String json = """
                 {

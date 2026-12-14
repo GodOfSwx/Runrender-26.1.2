@@ -20,10 +20,11 @@ public final class SkillSession {
 
     private static final double EPSILON = Epsilons.TIME;
 
+    // Scheduled controls have no visit constraint (liveVisit == 0).
     private record Input(double time, SignalPayload signal, String parameter, double value,
-                         Vec3 origin, Vec3 forward, boolean liveEdit, boolean movingAnchor) {
+                         Vec3 origin, Vec3 forward, int liveVisit, boolean movingAnchor) {
         Input(double time, SignalPayload signal, String parameter, double value) {
-            this(time, signal, parameter, value, null, null, false, false);
+            this(time, signal, parameter, value, null, null, 0, false);
         }
     }
 
@@ -224,7 +225,7 @@ public final class SkillSession {
             for (var entry : payload.params().entrySet()) setParam(entry.getKey(), entry.getValue());
             return false;
         }
-        recordImmediate(new Input(clock.effectTime(), payload, null, 0.0));
+        recordImmediate(new Input(clock.effectTime(), payload, null, 0.0, null, null, clock.phaseVisit(), false));
         return applySignal(payload);
     }
 
@@ -259,16 +260,17 @@ public final class SkillSession {
 
     public void scheduleAnchor(double effectTime, Vec3 origin, Vec3 forward, boolean movingAnchor) {
         if (origin == null || forward == null) throw new IllegalArgumentException("Missing flight pose");
-        schedule(new Input(effectTime, null, null, 0, origin, forward, false, movingAnchor));
+        schedule(new Input(effectTime, null, null, 0, origin, forward, 0, movingAnchor));
     }
 
     private void recordLiveParam(double effectTime, String name, double value) {
-        Input edit = new Input(effectTime, null, name, value, null, null, true, false);
+        Input edit = new Input(effectTime, null, name, value, null, null, clock.phaseVisit(), false);
         // Only coalesce consecutive live edits at this exact cursor. A signal or
         // scheduled input between edits may have observed the earlier value.
         for (int i = nextInput - 1; i >= 0; i--) {
             Input existing = inputs.get(i);
-            if (!existing.liveEdit() || existing.time() != effectTime) break;
+            if (existing.parameter() == null || existing.liveVisit() != edit.liveVisit()
+                    || existing.time() != effectTime) break;
             if (name.equals(existing.parameter())) {
                 inputs.set(i, edit);
                 return;
@@ -342,9 +344,18 @@ public final class SkillSession {
         int transitionsAtSameTime = 0;
         while (state == State.RUNNING) {
             boolean anchorChanged = false;
+            boolean transitioned = false;
             while (nextInput < inputs.size() && inputs.get(nextInput).time() <= clock.effectTime() + EPSILON
                     && state == State.RUNNING) {
-                Input input = inputs.get(nextInput++);
+                Input input = inputs.get(nextInput);
+                // A live edit or signal observed after entering a visit at this clock
+                // cannot preempt that entry on replay. Scheduled controls still win ties.
+                if (input.liveVisit() > clock.phaseVisit() && !trailingDrainOnly && checkAutomaticTransitions()) {
+                    transitioned = true;
+                    break;
+                }
+                if (state != State.RUNNING) return;
+                nextInput++;
                 if (input.signal() != null) {
                     if (applySignal(input.signal())) anchorChanged = false; // New phase already sampled.
                 } else if (input.origin() != null) {
@@ -356,7 +367,7 @@ public final class SkillSession {
             }
             if (state != State.RUNNING) return;
 
-            if (!trailingDrainOnly && checkAutomaticTransitions()) {
+            if (transitioned || (!trailingDrainOnly && checkAutomaticTransitions())) {
                 if (++transitionsAtSameTime > definition.phases().size()) {
                     fail(new VdfException("PLAYBACK_TRANSITION_LOOP", currentPhase.id(),
                             "Automatic transitions did not advance the effect clock"));
@@ -503,9 +514,10 @@ public final class SkillSession {
     public double phaseTimelineDuration() {
         double start = clock.effectTime() - clock.phaseTime();
         double duration = automaticBoundaryTime();
+        double end = start + duration;
         for (int i = nextInput; i < inputs.size(); i++) {
             Input input = inputs.get(i);
-            if (input.time() >= start + duration) break;
+            if (input.time() >= end || (input.liveVisit() > clock.phaseVisit() && input.time() + EPSILON >= end)) break;
             if (input.signal() != null && signalTransition(input.signal().name()) != null) {
                 return Math.max(0.0, input.time() - start);
             }
@@ -533,6 +545,7 @@ public final class SkillSession {
         var visited = new HashSet<String>();
         double start = 0.0;
         int cursor = 0;
+        int visit = 1;
         while (visited.add(phase.id())) {
             var transitions = phase.transitions();
             double boundary = Math.max(0.05, phase.effectiveDuration());
@@ -541,9 +554,12 @@ public final class SkillSession {
             }
             double end = start + boundary;
             SkillDefinition.TransitionSpec next = null;
-            // Like tick(), consume same-time inputs before automatic transitions.
+            // Like tick(), consume same-time scheduled inputs first, but leave edits
+            // that were made in a later visit at the boundary for that visit.
             while (cursor < inputs.size() && inputs.get(cursor).time() <= end + EPSILON) {
-                var input = inputs.get(cursor++);
+                var input = inputs.get(cursor);
+                if (input.liveVisit() > visit && input.time() + EPSILON >= end) break;
+                cursor++;
                 if (input.signal() == null) continue;
                 next = signalTransition(phase, input.signal().name());
                 if (next != null) {
@@ -571,6 +587,7 @@ public final class SkillSession {
             start = end;
             if (next == null) break;
             phase = definition.phase(next.targetPhase());
+            visit++;
         }
         return cachedEffectTimeline = start;
     }

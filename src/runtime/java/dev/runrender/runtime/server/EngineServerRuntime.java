@@ -89,9 +89,10 @@ public final class EngineServerRuntime {
 
     public static void onCatalogReloaded(MinecraftServer server, SkillSpec.EngineResourceConfig config) {
         EngineServerState st = state(server);
+        long reloadNow = server != null ? server.overworld().getGameTime() : 0L;
         st.clearTrace();
         st.casterEchoes.clear();
-        st.energy.reconfigure(config);
+        st.energy.reconfigure(config, reloadNow);
         st.immunity.endAllWindows();
         st.pendingSalvos.clear();
         st.forcedMotions.clear();
@@ -102,7 +103,6 @@ public final class EngineServerRuntime {
         st.sentPreviews.clear();
         st.sentHuds.clear();
         st.sentDocks.clear();
-        long reloadNow = server != null ? server.overworld().getGameTime() : 0L;
         CastCoordinator.onCatalogReloaded(server, st, reloadNow);
         if (server == null) return;
         for (ServerPlayer player : server.getPlayerList().getPlayers()) {

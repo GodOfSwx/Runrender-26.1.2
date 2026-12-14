@@ -1,6 +1,7 @@
 package dev.runrender.runtime.server;
 
 import dev.runrender.engine.model.AimPreviewSpec;
+import dev.runrender.engine.model.CatalogIds;
 import dev.runrender.engine.model.SkillMotionSpec;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.model.SkillStageSpec;
@@ -75,9 +76,19 @@ final class EngineHudSync {
         }
     }
 
+    /** Resolves VDF references using the same default namespace as SkillVdfContracts/PackLint. */
     static Identifier resolveAssetId(EngineServerState st, Logger logger, String raw) {
-        if (raw == null || raw.isBlank()) return null;
-        String trimmed = raw.trim();
+        return resolveId(st, logger, CatalogIds.qualify(raw), raw);
+    }
+
+    /** Registry references (e.g. damage tags) keep Minecraft's default namespace. */
+    static Identifier resolveRegistryId(EngineServerState st, Logger logger, String raw) {
+        return resolveId(st, logger, raw, raw);
+    }
+
+    private static Identifier resolveId(EngineServerState st, Logger logger, String id, String raw) {
+        if (id == null || id.isBlank()) return null;
+        String trimmed = id.trim();
         boolean alreadyInvalid = st.invalidAssets.contains(trimmed);
         Identifier resolved = st.resolveAssetId(trimmed);
         if (resolved == null && !alreadyInvalid && logger != null) {

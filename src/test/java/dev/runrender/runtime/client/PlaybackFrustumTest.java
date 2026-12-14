@@ -84,6 +84,43 @@ final class PlaybackFrustumTest {
     }
 
     @Test
+    void exactMeshPathCanEnterViewBetweenOffscreenSubstepEndpoints() {
+        var camera = camera();
+        camera.pos = Vec3.ZERO;
+        var frustum = new PlaybackFrustum();
+        frustum.prepare(camera);
+        var exact = curvedMesh(true);
+        var chord = curvedMesh(false);
+
+        // Both paths have the same tick samples. Only the exact curve puts the cube
+        // in front of the camera between samples; the legacy mesh stays behind it.
+        assertFalse(chord.inView(frustum));
+        assertTrue(exact.inView(frustum));
+        var geometry = exact.extract(camera, 1f / 12, true);
+        assertEquals(1, geometry.gpuMeshDrawCount());
+        assertEquals(-5, geometry.gpuMeshDraw(0).relZ, 1e-6);
+
+        // Do not bypass culling after the old samples have rolled out of the tick window.
+        assertTrue(exact.tick(null));
+        assertTrue(exact.tick(null));
+        assertFalse(exact.inView(frustum));
+    }
+
+    private static VfxPlayback curvedMesh(boolean exact) {
+        String segment = """
+                {"p0":[0,0,0],"p1":[0,0,-20],"p2":[0,0,-20],"p3":[0,0,0]}""";
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:curve","phases":{"show":{"duration":2,"elements":[
+                  {"id":"cube","duration":0.05,"path":{"kind":"BEZIER","parameterization":"PARAMETRIC",
+                   "segments":[%s]},"mesh":{"shape":"CUBE","followPathBetweenTicks":%s}}]}}}
+                """.formatted(String.join(",", java.util.Collections.nCopies(6, segment)), exact));
+        var pb = new VfxPlayback(1, Identifier.parse(def.id()), def, null, false, -1, false,
+                new Vec3(0, 0, 10), VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        pb.tick(null);
+        return pb;
+    }
+
+    @Test
     void meshPivotAndVolumePeaksContributeToBounds() {
         var mesh = ObjMesh.parse("v 3 4 0\nv 0 1 0\nv 1 0 0\nv 900 0 0\nf 1 2 3\n", "", false);
         assertEquals(5.0, mesh.boundingRadius());

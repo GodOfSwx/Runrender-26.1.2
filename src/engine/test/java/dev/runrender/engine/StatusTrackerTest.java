@@ -1,8 +1,10 @@
 package dev.runrender.engine;
 
 import dev.runrender.engine.definition.SkillJsonReader;
+import dev.runrender.engine.model.HitOutcome;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.model.StatusSpec;
+import dev.runrender.engine.rules.CombatTriggerGate;
 import dev.runrender.engine.rules.StatusTracker;
 import org.junit.jupiter.api.Test;
 
@@ -268,6 +270,110 @@ final class StatusTrackerTest {
         assertEquals(0.0, r2.remainingTotalShield(), 1e-9);
         assertEquals(0.0, tracker.shieldPotency(target, 50), 1e-9);
         assertFalse(tracker.activeTargetIds().contains(target));
+    }
+
+    @Test
+    void dotReappliedAtExpiryPulsesOnceWithTheOldCasterAndStacks() {
+        var oldDot = new StatusSpec.Entry("burn", StatusSpec.EffectKind.DOT,
+                20, 20, 2.0, 2, StatusSpec.StackRule.STACK_INTENSITY, "runrender:burn");
+        var newDot = new StatusSpec.Entry("burn", StatusSpec.EffectKind.DOT,
+                20, 20, 3.0, 2, StatusSpec.StackRule.STACK_INTENSITY, "runrender:burn");
+        UUID secondCaster = UUID.randomUUID();
+        List<StatusTracker.PulseEvent> pulses = new ArrayList<>();
+        List<StatusTracker.ExpiredEvent> expired = new ArrayList<>();
+
+        tracker.apply(target, caster, oldDot, 0);
+        tracker.apply(target, caster, oldDot, 0);
+        tracker.attachVfx(target, "burn", 100L);
+        tracker.stepTick(19, pulses, expired);
+        assertTrue(pulses.isEmpty());
+
+        StatusTracker.ApplyResult replacement = tracker.apply(target, secondCaster, newDot, 20);
+        assertEquals(1, replacement.stacks());
+        assertEquals(100L, replacement.replacedVfxId());
+        assertTrue(replacement.needsVfxStart());
+        tracker.attachVfx(target, "burn", 101L);
+
+        tracker.stepTick(20, pulses, expired);
+        assertEquals(List.of(new StatusTracker.PulseEvent(target, caster, "burn", 4.0)), pulses);
+        assertEquals(List.of(new StatusTracker.ExpiredEvent(target, "burn", StatusSpec.EffectKind.DOT, -1L)), expired,
+                "the replacement already owns cleanup of the old VFX");
+        assertEquals(1, tracker.statusStacks(target, "burn", 20));
+
+        tracker.stepTick(20, pulses, expired);
+        assertTrue(pulses.isEmpty());
+        assertTrue(expired.isEmpty());
+        tracker.stepTick(39, pulses, expired);
+        assertTrue(pulses.isEmpty());
+        tracker.stepTick(40, pulses, expired);
+        assertEquals(List.of(new StatusTracker.PulseEvent(target, secondCaster, "burn", 3.0)), pulses);
+        assertEquals(101L, expired.getFirst().vfxInstanceId());
+        assertFalse(tracker.activeTargetIds().contains(target));
+    }
+
+    @Test
+    void lateDotReplacementStillDrainsDuePulsesButClearCancelsThem() {
+        var dot = new StatusSpec.Entry("burn", StatusSpec.EffectKind.DOT,
+                12, 4, 2.0, 1, StatusSpec.StackRule.REFRESH, "");
+        UUID cleared = UUID.randomUUID();
+        List<StatusTracker.PulseEvent> pulses = new ArrayList<>();
+        List<StatusTracker.ExpiredEvent> expired = new ArrayList<>();
+        for (UUID id : List.of(target, cleared)) {
+            tracker.apply(id, caster, dot, 0);
+            tracker.apply(id, caster, dot, 14);
+        }
+        tracker.consumeById(target, "burn", 0);
+        tracker.clearTarget(cleared);
+
+        tracker.stepTick(14, pulses, expired);
+        assertEquals(3, pulses.size());
+        assertTrue(pulses.stream().allMatch(p -> p.targetUuid().equals(target) && p.damage() == 2.0));
+        assertEquals(1, expired.size());
+        assertTrue(tracker.activeTargetIds().isEmpty());
+
+        tracker.apply(target, caster, dot, 15);
+        tracker.apply(target, caster, dot, 27);
+        tracker.clearAll();
+        tracker.stepTick(27, pulses, expired);
+        assertTrue(pulses.isEmpty());
+        assertTrue(expired.isEmpty());
+    }
+
+    @Test
+    void detonationAdmissionReceivesTheOriginalRuleAndResolvedMarkBeforeConsumption() {
+        var mark = new StatusSpec.Entry("runrender:mark", StatusSpec.EffectKind.MARK,
+                60, 20, 0.0, 1, StatusSpec.StackRule.REFRESH, "runrender:mark");
+        var alias = new StatusSpec.DetonateRule("mark", 1, false, 2.0, 0.0,
+                0.0, 0.0, "", List.of(), HitOutcome.Condition.ON_DAMAGE, 10);
+        var qualified = new StatusSpec.DetonateRule("runrender:mark", 1, true, 3.0, 0.0,
+                0.0, 0.0, "", List.of(), HitOutcome.Condition.ON_DAMAGE, 10);
+        var outcome = HitOutcome.of(true, 1.0, false);
+        var gate = new CombatTriggerGate();
+        var results = new ArrayList<StatusTracker.DetonateResult>();
+        tracker.apply(target, caster, mark, 1);
+        tracker.attachVfx(target, mark.id(), 211L);
+
+        tracker.evaluateDetonations(target, List.of(alias, qualified), 20, results, (rule, resolved) -> {
+            assertEquals("runrender:mark", resolved);
+            assertSame(rule.consume() ? qualified : alias, rule);
+            assertEquals(1, tracker.markStacks(target, resolved, 20), "the gate runs before consumption");
+            return gate.tryBegin(caster, "detonate:" + resolved, rule.trigger(), rule.icdTicks(), outcome, 20);
+        });
+        assertEquals(1, results.size(), "the second alias cannot consume a mark while its trigger is locked");
+        assertEquals(2.0, results.getFirst().bonusDamage());
+        gate.end(caster, "detonate:runrender:mark");
+
+        tracker.evaluateDetonations(target, List.of(qualified), 29, results, (rule, resolved) ->
+                gate.tryBegin(caster, "detonate:" + resolved, rule.trigger(), rule.icdTicks(), outcome, 29));
+        assertTrue(results.isEmpty(), "the qualified rule sees cooldown from the bare rule");
+        assertEquals(1, tracker.markStacks(target, mark.id(), 29), "rejection does not consume");
+
+        tracker.evaluateDetonations(target, List.of(qualified), 30, results, (rule, resolved) ->
+                gate.tryBegin(caster, "detonate:" + resolved, rule.trigger(), rule.icdTicks(), outcome, 30));
+        assertEquals(1, results.size());
+        assertEquals(211L, results.getFirst().removedVfxId());
+        assertEquals(0, tracker.markStacks(target, mark.id(), 30));
+        gate.end(caster, "detonate:runrender:mark");
     }
 
     @Test

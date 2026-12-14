@@ -271,62 +271,49 @@ final class CombatResolver {
         if (!rules.isEmpty()) {
             EngineServerState.DetonationScratchFrame scratch = st.acquireDetonationScratch();
             try {
-                for (int r = 0; r < rules.size(); r++) {
-                    StatusSpec.DetonateRule rule = rules.get(r);
-                    String triggerId = "detonate:" + rule.markId();
-                    if (st.triggers.canTrigger(casterUuid, triggerId, rule.trigger(), rule.icdTicks(), outcome, now)) {
-                        scratch.rules.add(rule);
+                st.status.evaluateDetonations(target.getUUID(), rules, now, scratch.results, (rule, markId) -> {
+                    String triggerId = "detonate:" + markId;
+                    if (!st.triggers.tryBegin(casterUuid, triggerId, rule.trigger(), rule.icdTicks(), outcome, now)) {
+                        return false;
                     }
-                }
-                if (!scratch.rules.isEmpty()) {
-                    st.status.evaluateDetonations(target.getUUID(), scratch.rules, now, scratch.results);
-                }
+                    scratch.triggerIds.add(triggerId);
+                    return true;
+                });
                 if (!scratch.results.isEmpty()) {
                     DamageSource detSrc = bypassCooldownMagicSource(level, caster);
                     for (int d = 0; d < scratch.results.size(); d++) {
                         StatusTracker.DetonateResult det = scratch.results.get(d);
-                        StatusSpec.DetonateRule matchedRule = findDetonateRule(scratch.rules, det.markId());
-                        String triggerId = "detonate:" + det.markId();
-                        HitOutcome.Condition cond = matchedRule != null ? matchedRule.trigger() : HitOutcome.Condition.ON_TOUCH;
-                        int icd = matchedRule != null ? matchedRule.icdTicks() : 0;
-                        if (!st.triggers.tryBegin(casterUuid, triggerId, cond, icd, outcome, now)) {
-                            continue;
+                        if (det.removedVfxId() > 0L) VfxServerRuntime.stop(det.removedVfxId());
+                        Vec3 tc = target.getBoundingBox().getCenter();
+                        Identifier detVfxId = EngineHudSync.resolveAssetId(st, LOGGER, det.vfxAsset());
+                        if (detVfxId != null) {
+                            VfxServerRuntime.start(detVfxId,
+                                    VfxAnchor.world(level, tc.x, tc.y, tc.z, 0.0f, 0.0f),
+                                    null, false, Map.of(), 1.2);
                         }
-                        try {
-                            if (det.removedVfxId() > 0L) VfxServerRuntime.stop(det.removedVfxId());
-                            Vec3 tc = target.getBoundingBox().getCenter();
-                            Identifier detVfxId = EngineHudSync.resolveAssetId(st, LOGGER, det.vfxAsset());
-                            if (detVfxId != null) {
-                                VfxServerRuntime.start(detVfxId,
-                                        VfxAnchor.world(level, tc.x, tc.y, tc.z, 0.0f, 0.0f),
-                                        null, false, Map.of(), 1.2);
-                            }
-                            level.playSound(null, tc.x, tc.y, tc.z,
-                                    SoundEvents.LIGHTNING_BOLT_IMPACT, SoundSource.PLAYERS, 0.85f, 1.3f);
-                            if (det.bonusDamage() > 0.0 && target.isAlive() && !target.isRemoved()) {
-                                applyHitDamage(level, detSrc, target, det.bonusDamage());
-                            }
-                            if (det.chainRadius() > 0.0 && det.chainDamage() > 0.0) {
-                                double r = det.chainRadius();
-                                AABB cBox = new AABB(tc.x - r, tc.y - r, tc.z - r, tc.x + r, tc.y + r, tc.z + r);
-                                List<Entity> nearby = level.getEntities(target, cBox,
-                                        e -> SkillAimQueries.canTarget(caster, casterUuid, e, spec.targetFilter()));
-                                for (Entity e : nearby) {
-                                    LivingEntity other = (LivingEntity) e;
-                                    if (Math.sqrt(other.getBoundingBox().distanceToSqr(tc)) <= r) {
-                                        if (det.vfxAsset() != null && !det.vfxAsset().isBlank()) {
-                                            spawnElectricArcVfx(st, level, det.vfxAsset(),
-                                                    tc, other.getBoundingBox().getCenter());
-                                        }
-                                        other.hurtServer(level, detSrc, (float) det.chainDamage());
+                        level.playSound(null, tc.x, tc.y, tc.z,
+                                SoundEvents.LIGHTNING_BOLT_IMPACT, SoundSource.PLAYERS, 0.85f, 1.3f);
+                        if (det.bonusDamage() > 0.0 && target.isAlive() && !target.isRemoved()) {
+                            applyHitDamage(level, detSrc, target, det.bonusDamage());
+                        }
+                        if (det.chainRadius() > 0.0 && det.chainDamage() > 0.0) {
+                            double r = det.chainRadius();
+                            AABB cBox = new AABB(tc.x - r, tc.y - r, tc.z - r, tc.x + r, tc.y + r, tc.z + r);
+                            List<Entity> nearby = level.getEntities(target, cBox,
+                                    e -> SkillAimQueries.canTarget(caster, casterUuid, e, spec.targetFilter()));
+                            for (Entity e : nearby) {
+                                LivingEntity other = (LivingEntity) e;
+                                if (Math.sqrt(other.getBoundingBox().distanceToSqr(tc)) <= r) {
+                                    if (det.vfxAsset() != null && !det.vfxAsset().isBlank()) {
+                                        spawnElectricArcVfx(st, level, det.vfxAsset(),
+                                                tc, other.getBoundingBox().getCenter());
                                     }
+                                    other.hurtServer(level, detSrc, (float) det.chainDamage());
                                 }
                             }
-                            for (StatusSpec.Entry post : det.applyOnDetonate()) {
-                                applyStatusEntry(st, level, caster, casterUuid, target, post, now);
-                            }
-                        } finally {
-                            st.triggers.end(casterUuid, triggerId);
+                        }
+                        for (StatusSpec.Entry post : det.applyOnDetonate()) {
+                            applyStatusEntry(st, level, caster, casterUuid, target, post, now);
                         }
                     }
                     if (target.isAlive() && !target.isRemoved()) {
@@ -334,6 +321,9 @@ final class CombatResolver {
                     }
                 }
             } finally {
+                for (int d = 0; d < scratch.triggerIds.size(); d++) {
+                    st.triggers.end(casterUuid, scratch.triggerIds.get(d));
+                }
                 st.releaseDetonationScratch();
             }
         }
@@ -455,14 +445,6 @@ final class CombatResolver {
                 }
             }
         }
-    }
-
-    private static StatusSpec.DetonateRule findDetonateRule(List<StatusSpec.DetonateRule> rules, String markId) {
-        for (int i = 0; i < rules.size(); i++) {
-            StatusSpec.DetonateRule r = rules.get(i);
-            if (r.markId().equals(markId)) return r;
-        }
-        return null;
     }
 
     static void applyStatusEntry(

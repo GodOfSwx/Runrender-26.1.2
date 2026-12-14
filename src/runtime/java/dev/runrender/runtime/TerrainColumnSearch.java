@@ -62,8 +62,11 @@ public final class TerrainColumnSearch {
         double fz = clampUnitFrac(worldZ - bz);
         int minBound = col.minY();
         int maxExclusive = col.maxY();
-        int minSearchY = Math.max(minBound, (int) Math.floor(refY - maxDrop));
-        int maxSearchY = Math.min(maxExclusive - 1, (int) Math.floor(refY + stepUp));
+        double minSurfaceY = refY - maxDrop - 1.0e-4;
+        double maxSurfaceY = refY + stepUp + 1.0e-4;
+        // A full block in the cell below the minimum surface can still end at that surface.
+        int minSearchY = Math.max(minBound, (int) (Math.ceil(minSurfaceY) - 1.0));
+        int maxSearchY = Math.min(maxExclusive - 1, (int) Math.floor(maxSurfaceY));
         int refCellY = Math.clamp((int) Math.floor(refY), minBound, maxExclusive - 1);
 
         // 1. Climb upward within stepUp until finding open headroom.
@@ -73,11 +76,11 @@ public final class TerrainColumnSearch {
                 double topOff = (y == refCellY) ? refTopOffset : col.collisionTopOffset(bx, y, bz, fx, fz);
                 if (!Double.isFinite(topOff)) break;
                 double candY = y + topOff;
-                if (candY > refY + stepUp + 1.0e-4) break;
+                if (candY > maxSurfaceY) break;
                 boolean headroom = topOff < 0.999
                         || y + 1 >= maxExclusive
                         || !Double.isFinite(col.collisionTopOffset(bx, y + 1, bz, fx, fz));
-                if (headroom) {
+                if (headroom && candY >= minSurfaceY) {
                     if (outHitBlockY != null) outHitBlockY[0] = y;
                     return candY;
                 }
@@ -94,7 +97,7 @@ public final class TerrainColumnSearch {
             }
             if (!sawAir) continue;
             double candY = y + topOff;
-            if (candY <= refY + stepUp + 1.0e-4 && candY >= refY - maxDrop - 1.0e-4) {
+            if (candY <= maxSurfaceY && candY >= minSurfaceY) {
                 if (outHitBlockY != null) outHitBlockY[0] = y;
                 return candY;
             }

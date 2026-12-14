@@ -1,10 +1,13 @@
 package dev.runrender.runtime.server;
 
+import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.engine.definition.SkillJsonReader;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.rules.SkillArchetypeMath;
+import dev.runrender.playback.SkillSession;
 import dev.runrender.runtime.network.VfxPayloads;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
@@ -195,18 +198,63 @@ final class ServerLifecycleRegressionTest {
     }
 
     @Test
-    void appendHistoryCappedCoalescesParamsAndCapsHistoryLength() {
-        List<VfxPayloads.Control> history = new ArrayList<>();
-        for (int i = 0; i < 100; i++) {
-            VfxServerRuntime.appendHistoryCapped(history, VfxPayloads.Control.setParam(1L, 10L + i, "power", i));
+    void historyOnlyCoalescesAdjacentWritesWithinTheSameTick() {
+        var history = new ArrayList<VfxPayloads.Control>();
+        var prior = VfxPayloads.Control.setParam(1L, 9L, "power", 1.0);
+        var redundant = VfxPayloads.Control.setParam(1L, 10L, "power", 2.0);
+        var beforeSignal = VfxPayloads.Control.setParam(1L, 10L, "power", 3.0);
+        var signal = VfxPayloads.Control.signal(1L, 10L, "hit", null);
+        var afterSignal = VfxPayloads.Control.setParam(1L, 10L, "power", 4.0);
+        var redirect = new VfxPayloads.Control(1L, VfxPayloads.ControlAction.REDIRECT,
+                10L, "", 0.0, Vec3.ZERO, new Vec3(0, 0, 1));
+        var afterRedirect = VfxPayloads.Control.setParam(1L, 10L, "power", 5.0);
+        for (var control : List.of(prior, redundant, beforeSignal, signal, afterSignal, redirect, afterRedirect)) {
+            VfxServerRuntime.appendHistoryCapped(history, control);
         }
-        assertEquals(1, history.size());
-        assertEquals(99.0, history.getFirst().numericArg(), 1e-9);
+        assertEquals(List.of(prior, beforeSignal, signal, afterSignal, redirect, afterRedirect), history);
+    }
 
-        for (int i = 0; i < 120; i++) {
-            VfxServerRuntime.appendHistoryCapped(history, VfxPayloads.Control.signal(1L, 200L + i, "hit_" + i, null));
+    @Test
+    void lateWatcherReplaysEarlierParticleEmissionDespiteSameFinalParam() {
+        var liveInputs = List.of(
+                VfxPayloads.Control.setParam(1L, 2L, "rate", 120.0),
+                VfxPayloads.Control.setParam(1L, 8L, "rate", 0.0));
+        var watcherHistory = new ArrayList<VfxPayloads.Control>();
+        liveInputs.forEach(control -> VfxServerRuntime.appendHistoryCapped(watcherHistory, control));
+
+        assertEquals(36, particleCountAfterHalfSecond(liveInputs));
+        assertEquals(36, particleCountAfterHalfSecond(watcherHistory));
+    }
+
+    private static int particleCountAfterHalfSecond(List<VfxPayloads.Control> controls) {
+        var definition = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:history","params":{"rate":{"default":0,"max":120}},
+                 "phases":{"p":{"duration":2,"elements":[{"id":"e","duration":2,
+                 "emit":{"rate":{"param":"rate"},"particle":{"capacity":128,"lifetime":1}}}]}}}
+                """);
+        var session = SkillSession.create(definition);
+        session.start();
+        for (var c : controls) session.scheduleParam(c.gameTime() * 0.05, c.textArg(), c.numericArg());
+
+        double substep = 0.05 / 6;
+        for (int tick = 0; tick < 10; tick++) {
+            for (int step = 0; step < 6; step++) session.tickBuffered(step == 5 ? 0.05 - 5 * substep : substep);
         }
+        assertEquals(0.0, session.param("rate"));
+        return session.currentSnapshot().particles().count();
+    }
+
+    @Test
+    void historyDropsOldestControlWhenOverCapacity() {
+        var history = new ArrayList<VfxPayloads.Control>();
+        for (int i = 0; i < VfxPayloads.MAX_HISTORY; i++) {
+            VfxServerRuntime.appendHistoryCapped(history, VfxPayloads.Control.setParam(1L, i, "power", i));
+        }
+        var signal = VfxPayloads.Control.signal(1L, 200L, "hit", null);
+        VfxServerRuntime.appendHistoryCapped(history, signal);
+
         assertEquals(VfxPayloads.MAX_HISTORY, history.size());
-        assertEquals("hit_119", history.getLast().textArg());
+        assertEquals(1L, history.getFirst().gameTime());
+        assertEquals(signal, history.getLast());
     }
 }

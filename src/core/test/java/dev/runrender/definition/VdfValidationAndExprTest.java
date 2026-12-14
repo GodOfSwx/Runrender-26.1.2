@@ -91,13 +91,10 @@ final class VdfValidationAndExprTest {
         assertThrows(VdfException.class, () -> VdfValidator.parseObject("{broken"));
 
         var obj = JsonParser.parseString("""
-                {"arr":[1,2],"l":42,"b":false,"v":[1,2,3],"badLong":1.5}
+                {"arr":[1,2],"b":false,"v":[1,2,3]}
                 """).getAsJsonObject();
         assertNull(VdfValidator.optArr(obj, "missing", "$.missing"));
         assertEquals(2, VdfValidator.optArr(obj, "arr", "$.arr").size());
-        assertEquals(42L, VdfValidator.optLong(obj, "l", 0L, "$.l"));
-        assertEquals(7L, VdfValidator.optLong(obj, "missing", 7L, "$.m"));
-        assertThrows(VdfException.class, () -> VdfValidator.optLong(obj, "badLong", 0L, "$.badLong"));
         assertFalse(VdfValidator.optBool(obj, "b", true, "$.b"));
         assertEquals(new Vec3(1, 2, 3), VdfValidator.optVec3(obj, "v", Vec3.ZERO, "$.v"));
 

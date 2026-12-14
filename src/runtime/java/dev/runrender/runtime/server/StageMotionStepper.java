@@ -272,6 +272,11 @@ final class StageMotionStepper {
                 if (inst.cadence != null && inst.cadence.isExpired(now)) {
                     return StageRunner.handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().expireRoutes(), true);
                 }
+                boolean beamContact = inst.cadence == null && stage.detector().shape() == DetectorSpec.Shape.RAY_CAPSULE;
+                boolean beamDue = beamContact && now >= inst.endTick;
+                if (beamDue && inst.sustainSessionId > 0L && inst.spec.sustain().repeatIntervalTicks() == 0) {
+                    return StageRunner.handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().expireRoutes(), true);
+                }
                 Vec3 eyes = sp.getEyePosition();
                 LivingEntity target = TargetLockService.resolveLockedTargetForCast(st, sp, inst.spec, eyes);
                 Vec3 aim = SkillAimQueries.resolveAim(eyes, sp.getLookAngle(), target, st.vecScratch);
@@ -301,10 +306,14 @@ final class StageMotionStepper {
                 inst.travelled = len;
                 String lp = stage.effects().lengthParam().isBlank() ? "beamLength" : stage.effects().lengthParam();
                 VfxServerRuntime.updateBeamAnchor(inst.vfxInstanceId, muzzle, sendPose ? beamDir : null, lp, len);
-                boolean pulse = inst.cadence != null && inst.cadence.tryPulse(now);
+                boolean pulse = beamDue || (inst.cadence != null && inst.cadence.tryPulse(now));
                 if (pulse) {
                     StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, sp, now, true, StageRunner.LOGGER);
                     if (StageRunner.trySwitchOnKill(st, inst, sp, now)) return true;
+                }
+                if (beamDue) {
+                    if (!st.activeStages.contains(inst)) return false; // Terminal on-kill route already retired it.
+                    return StageRunner.handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().expireRoutes(), true);
                 }
                 return true;
             }

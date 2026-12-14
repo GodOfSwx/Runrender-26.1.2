@@ -207,6 +207,11 @@ public final class FrameBuffer {
         meshPaths.set(index, path, transform);
     }
 
+    /** Whether this snapshot stores a path that can be sampled between mesh poses. */
+    public boolean hasMeshPath(int index) {
+        return meshPaths != null && meshPaths.path(index) != null;
+    }
+
     MeshPathFrames meshPaths() { return meshPaths; }
 
     public void copyFrom(FrameBuffer src) {

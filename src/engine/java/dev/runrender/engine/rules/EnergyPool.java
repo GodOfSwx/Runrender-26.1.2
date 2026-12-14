@@ -35,6 +35,7 @@ public final class EnergyPool {
     public double maxEnergy() { return maxEnergy; }
     public double regenPerTick() { return regenPerTick; }
 
+    /** Applies configuration to balances already settled at the current clock. */
     public void reconfigure(SkillSpec.EngineResourceConfig config) {
         Objects.requireNonNull(config, "config");
         this.maxEnergy = config.maxEnergy();
@@ -43,6 +44,13 @@ public final class EnergyPool {
             if (e.current > maxEnergy) e.current = maxEnergy;
             return !e.frozen && e.current >= maxEnergy - EPSILON;
         });
+    }
+
+    /** Settles the old rate up to the reload tick, even if that rate was zero. */
+    public void reconfigure(SkillSpec.EngineResourceConfig config, long nowTick) {
+        Objects.requireNonNull(config, "config");
+        for (Entry entry : actors.values()) settle(entry, nowTick);
+        reconfigure(config);
     }
 
     /** Pure read-only query; never mutates actor entries or advances {@code lastTick}. */

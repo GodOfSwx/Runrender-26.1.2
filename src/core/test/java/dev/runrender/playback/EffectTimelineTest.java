@@ -4,6 +4,7 @@ import dev.runrender.definition.VdfJsonReader;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class EffectTimelineTest {
     private static final String FLIGHT = """
@@ -13,6 +14,58 @@ final class EffectTimelineTest {
               "impact":{"duration":0.35,"elements":[{"id":"marker","duration":1,"billboard":{"width":1,"height":1}}]},
               "miss":{"duration":0.5,"elements":[{"id":"marker","duration":1,"billboard":{"width":1,"height":1}}]}}}
             """;
+
+    private static SkillSession boundarySession() {
+        var session = SkillSession.create(VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:boundary_replay","initial_phase":"a","params":{"amp":1},
+                 "phases":{
+                   "a":{"duration":0.5,"elements":[{"id":"marker","duration":1,"plane":{}}],"transitions":[
+                     {"on":"COMPLETE","to":"b"},{"on":"SIGNAL","signal":"go","to":"wrong"}]},
+                   "b":{"duration":0.6,"transitions":[{"on":"SIGNAL","signal":"go","to":"c"}],"elements":[
+                     {"id":"spark","duration":0.6,"scale":[{"param":"amp"},{"param":"amp"},{"param":"amp"}],
+                      "emit":{"burst":1,"particle":{"lifetime":1,"sizeOverLife":[[0,1],[1,1]]}}}]},
+                   "c":{"duration":1,"elements":[{"id":"marker","duration":1,"plane":{}}]},"wrong":{"duration":0.25,"elements":[{"id":"marker","duration":1,"plane":{}}]}}}
+                """));
+        session.start();
+        return session;
+    }
+
+    @Test
+    void replayPreservesLiveEditsAfterAutomaticTransitionAtTheSameClock() {
+        var session = boundarySession();
+        for (int i = 0; i < 60; i++) session.tickBuffered(1.0 / 120.0);
+        assertEquals("b", session.currentPhaseId());
+        assertEquals(0, session.phaseTime(), 1e-9);
+        assertEquals(1, session.currentSnapshot().particles().size(0));
+        session.setParam("amp", 7);
+        assertTrue(session.signal("go"));
+        assertEquals("c", session.currentPhaseId());
+
+        assertEquals(1.5, session.effectTimelineDuration(), 1e-9);
+        session.seekTo(0.49, 1.0 / 120.0);
+        assertEquals("a", session.currentPhaseId());
+        assertEquals(0.50, session.phaseTimelineDuration(), 1e-9);
+        session.seekTo(0.5, 1.0 / 120.0);
+        assertEquals("c", session.currentPhaseId());
+        assertEquals(3, session.phaseVisit());
+        assertEquals(7, session.param("amp"));
+        assertEquals(1, session.currentSnapshot().particles().size(0),
+                "The burst at B's entry happened before the live edit");
+        session.seekTo(0.55, 0.03125);
+        assertEquals("c", session.currentPhaseId());
+        assertEquals(0.05, session.phaseTime(), 1e-9);
+    }
+
+    @Test
+    void scheduledSignalStillWinsBeforeTheAutomaticTransitionAtTheSameClock() {
+        var session = boundarySession();
+        session.scheduleSignal(0.5, SignalPayload.of("go"));
+        assertEquals(0.75, session.effectTimelineDuration(), 1e-9);
+        session.tickBuffered(0.5);
+        assertEquals("wrong", session.currentPhaseId());
+        session.seekTo(0.55, 1.0 / 120.0);
+        assertEquals("wrong", session.currentPhaseId());
+    }
 
     @Test
     void seeksAcrossPhasesInBothDirectionsWithoutChangingTheRange() {

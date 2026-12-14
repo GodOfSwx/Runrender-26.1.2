@@ -61,7 +61,7 @@ public final class SkillSimulator {
     private final TerrainSample terrainTmp = new TerrainSample();
 
     private String[] anchorIds;
-    private double[] anchorX, anchorY, anchorZ;
+    private double[] anchorX, anchorY, anchorZ, anchorSurfaceY;
     private boolean[] anchorValid;
     private int anchorCount;
     private int lastPhaseVisit = -1;
@@ -84,6 +84,7 @@ public final class SkillSimulator {
         this.anchorX = new double[cap];
         this.anchorY = new double[cap];
         this.anchorZ = new double[cap];
+        this.anchorSurfaceY = new double[cap];
         this.anchorValid = new boolean[cap];
     }
 
@@ -184,6 +185,8 @@ public final class SkillSimulator {
 
             float surfNx = 0.0f, surfNy = 1.0f, surfNz = 0.0f;
             GroundFollowSpec ground = el.ground();
+            double previousSurfaceY = Double.NaN;
+            double surfaceY = Double.NaN;
             if (!ground.enabled()) {
                 if (!isActive) {
                     resolveWorldPointWithOffset(el, tmpPos, tmpOffset, evalCtx, errorTag);
@@ -208,11 +211,12 @@ public final class SkillSimulator {
             } else {
                 resolveWorldPointWithOffset(el, tmpPos, tmpOffset, evalCtx, errorTag);
                 space.resolveBasis(el.orientationSpace(), tmpBasis, 0);
-                double refY = (i < anchorValid.length && anchorValid[i])
-                        ? (anchorY[i] - ground.offsetY())
-                        : tmpPos[1];
+                // Keep the actual previous surface separate from the displaced visual anchor.
+                if (anchorValid[i]) previousSurfaceY = anchorSurfaceY[i];
+                double refY = Double.isFinite(previousSurfaceY) ? previousSurfaceY : tmpPos[1];
                 if (space.sampleTerrain(tmpPos[0], refY, tmpPos[2], ground.stepUp(), ground.maxDrop(), terrainTmp)) {
-                    tmpPos[1] = terrainTmp.surfaceY + ground.offsetY();
+                    surfaceY = terrainTmp.surfaceY;
+                    tmpPos[1] = surfaceY + ground.offsetY();
                     surfNx = (float) terrainTmp.normalX;
                     surfNy = (float) terrainTmp.normalY;
                     surfNz = (float) terrainTmp.normalZ;
@@ -229,7 +233,7 @@ public final class SkillSimulator {
                     if (isActive && el.visual() instanceof VisualSpec.Ribbon ribbon) {
                         // DISTANCE still needs valid observations on the near side of the gap.
                         if (ribbon.sampling() == VisualSpec.Ribbon.Sampling.DISTANCE) {
-                            pushRibbonSubsamples(i, phaseVisit, el, ribbon, mat, clampedAge, dt, rr, gg, bb, aa);
+                            pushRibbonSubsamples(i, phaseVisit, el, ribbon, mat, clampedAge, dt, rr, gg, bb, aa, previousSurfaceY);
                         }
                         ribbons.markBreak(i, phaseVisit);
                     }
@@ -280,6 +284,7 @@ public final class SkillSimulator {
             anchorX[i] = tmpPos[0];
             anchorY[i] = tmpPos[1];
             anchorZ[i] = tmpPos[2];
+            if (ground.enabled()) anchorSurfaceY[i] = surfaceY;
             anchorValid[i] = true;
 
             boolean additive = mat.blend() == BlendMode.ADDITIVE;
@@ -309,7 +314,7 @@ public final class SkillSimulator {
                 gh = (float) radial.innerDiameter();
             } else if (el.visual() instanceof VisualSpec.Ribbon r) {
                 kind = FrameBuffer.KIND_RIBBON;
-                pushRibbonSubsamples(i, phaseVisit, el, r, mat, clampedAge, dt, rr, gg, bb, aa);
+                pushRibbonSubsamples(i, phaseVisit, el, r, mat, clampedAge, dt, rr, gg, bb, aa, previousSurfaceY);
                 ribbons.pushSample(i, phaseVisit, r, mat, tmpPos[0], tmpPos[1], tmpPos[2], rr, gg, bb, aa, surfNx, surfNy, surfNz);
             } else if (el.visual() instanceof VisualSpec.VolumeSmoke vs) {
                 kind = FrameBuffer.KIND_VOLUME_SMOKE;
@@ -384,7 +389,7 @@ public final class SkillSimulator {
     private void pushRibbonSubsamples(
             int elementSlot, int phaseVisit, SkillDefinition.ElementSpec el,
             VisualSpec.Ribbon spec, VisualSpec.MaterialSpec mat,
-            double clampedAge, double dt, float r, float g, float b, float a
+            double clampedAge, double dt, float r, float g, float b, float a, double subRefY
     ) {
         if (dt <= 0.0 || clampedAge <= 1e-6 || el.path() instanceof PathSpec.Point) {
             return;
@@ -394,8 +399,6 @@ public final class SkillSimulator {
         double currProg = Math.clamp(clampedAge / el.duration(), 0.0, 1.0);
         GroundFollowSpec ground = el.ground();
         final int substeps = Math.max(2, (int) Math.round(dt * VdfLimits.REFERENCE_SUBSTEP_HZ));
-        double subRefY = (elementSlot < anchorValid.length && anchorValid[elementSlot])
-                ? anchorY[elementSlot] : Double.NaN;
         for (int step = 1; step < substeps; step++) {
             double p = prevProg + (currProg - prevProg) * ((double) step / substeps);
             el.path().samplePositionInto(p, subPos);
@@ -411,8 +414,8 @@ public final class SkillSimulator {
             if (ground.enabled()) {
                 double queryY = Double.isFinite(subRefY) ? subRefY : subPos[1];
                 if (space.sampleTerrain(subPos[0], queryY, subPos[2], ground.stepUp(), ground.maxDrop(), terrainTmp)) {
-                    subPos[1] = terrainTmp.surfaceY + ground.offsetY();
-                    subRefY = subPos[1];
+                    subRefY = terrainTmp.surfaceY;
+                    subPos[1] = subRefY + ground.offsetY();
                     nx = (float) terrainTmp.normalX;
                     ny = (float) terrainTmp.normalY;
                     nz = (float) terrainTmp.normalZ;
@@ -521,6 +524,7 @@ public final class SkillSimulator {
         anchorX = Arrays.copyOf(anchorX, cap);
         anchorY = Arrays.copyOf(anchorY, cap);
         anchorZ = Arrays.copyOf(anchorZ, cap);
+        anchorSurfaceY = Arrays.copyOf(anchorSurfaceY, cap);
         anchorValid = Arrays.copyOf(anchorValid, cap);
     }
 }

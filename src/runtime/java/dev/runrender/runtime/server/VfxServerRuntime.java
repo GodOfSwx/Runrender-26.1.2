@@ -425,13 +425,16 @@ public final class VfxServerRuntime {
     }
 
     static void appendHistoryCapped(List<VfxPayloads.Control> history, VfxPayloads.Control control) {
-        if (control.action() == VfxPayloads.ControlAction.SET_PARAM) {
-            String key = control.textArg();
-            for (int i = history.size() - 1; i >= 0; i--) {
-                VfxPayloads.Control prev = history.get(i);
-                if (prev.action() == VfxPayloads.ControlAction.SET_PARAM && prev.textArg().equals(key)) {
-                    history.remove(i);
-                }
+        if (control.action() == VfxPayloads.ControlAction.SET_PARAM && !history.isEmpty()) {
+            var last = history.getLast();
+            // Only adjacent writes to the same parameter at the same instant are interchangeable.
+            // Older writes affect simulation; a signal or redirect may observe the earlier value.
+            if (last.action() == VfxPayloads.ControlAction.SET_PARAM
+                    && last.instanceId() == control.instanceId()
+                    && last.gameTime() == control.gameTime()
+                    && last.textArg().equals(control.textArg())) {
+                history.set(history.size() - 1, control);
+                return;
             }
         }
         while (history.size() >= VfxPayloads.MAX_HISTORY) {

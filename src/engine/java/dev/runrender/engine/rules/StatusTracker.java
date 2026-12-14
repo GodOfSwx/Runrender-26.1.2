@@ -6,6 +6,7 @@ import dev.runrender.engine.model.StatModifiersSpec;
 import dev.runrender.engine.model.StatusSpec;
 
 import java.util.*;
+import java.util.function.BiPredicate;
 
 /**
  * Pure JVM status-effect & mark tracker managing stacking, DoT pulse intervals,
@@ -85,6 +86,7 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
     }
 
     private final Map<UUID, Map<String, ActiveEntry>> active = new LinkedHashMap<>();
+    private final Map<UUID, List<ActiveEntry>> replacedDots = new HashMap<>();
 
     public ApplyResult apply(UUID targetUuid, UUID casterUuid, StatusSpec.Entry spec, long nowTick) {
         return spec == null ? new ApplyResult(false, 0, -1L, false)
@@ -109,6 +111,11 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
         ActiveEntry existing = map.get(spec.id());
         if (existing == null || nowTick >= existing.expiresTick) {
             long oldVfx = existing != null ? existing.vfxInstanceId : -1L;
+            if (existing != null && existing.kind == StatusSpec.EffectKind.DOT
+                    && existing.potency > 0.0 && existing.nextPulseTick <= existing.expiresTick) {
+                // Stages can reapply at expiry, before the status tick drains the old DoT.
+                replacedDots.computeIfAbsent(targetUuid, ignored -> new ArrayList<>()).add(existing);
+            }
             ActiveEntry fresh = new ActiveEntry(spec, resolvedPotency, effectiveDuration, casterUuid, nowTick);
             map.put(spec.id(), fresh);
             return new ApplyResult(true, 1, oldVfx, !spec.vfxAsset().isBlank());
@@ -177,19 +184,18 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
             var targetPair = targetIt.next();
             UUID targetUuid = targetPair.getKey();
             Map<String, ActiveEntry> map = targetPair.getValue();
+            List<ActiveEntry> replaced = replacedDots.remove(targetUuid);
+            if (replaced != null) {
+                for (int i = 0; i < replaced.size(); i++) {
+                    ActiveEntry entry = replaced.get(i);
+                    collectDotPulses(targetUuid, entry, nowTick, outPulses);
+                    // The caller stopped the old VFX using ApplyResult; do not stop it twice.
+                    outExpired.add(new ExpiredEvent(targetUuid, entry.id, entry.kind, -1L));
+                }
+            }
             for (var it = map.values().iterator(); it.hasNext(); ) {
                 ActiveEntry entry = it.next();
-                if (entry.kind == StatusSpec.EffectKind.DOT && entry.tickIntervalTicks > 0) {
-                    long pulseLimit = Math.min(nowTick, entry.expiresTick);
-                    if (entry.potency == 0.0) {
-                        entry.skipSilentPulsesThrough(pulseLimit);
-                    } else {
-                        while (entry.nextPulseTick <= pulseLimit) {
-                            outPulses.add(new PulseEvent(targetUuid, entry.casterUuid, entry.id, entry.potency * entry.stacks));
-                            entry.nextPulseTick += entry.tickIntervalTicks;
-                        }
-                    }
-                }
+                collectDotPulses(targetUuid, entry, nowTick, outPulses);
                 if (nowTick >= entry.expiresTick) {
                     outExpired.add(new ExpiredEvent(targetUuid, entry.id, entry.kind, entry.vfxInstanceId));
                     it.remove();
@@ -204,11 +210,38 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
         }
     }
 
+    private static void collectDotPulses(UUID targetUuid, ActiveEntry entry, long nowTick,
+                                         List<PulseEvent> outPulses) {
+        if (entry.kind != StatusSpec.EffectKind.DOT || entry.tickIntervalTicks <= 0) return;
+        long pulseLimit = Math.min(nowTick, entry.expiresTick);
+        if (entry.potency == 0.0) {
+            entry.skipSilentPulsesThrough(pulseLimit);
+        } else {
+            while (entry.nextPulseTick <= pulseLimit) {
+                outPulses.add(new PulseEvent(targetUuid, entry.casterUuid, entry.id, entry.potency * entry.stacks));
+                entry.nextPulseTick += entry.tickIntervalTicks;
+            }
+        }
+    }
+
     public void evaluateDetonations(
             UUID targetUuid,
             List<StatusSpec.DetonateRule> rules,
             long nowTick,
             List<DetonateResult> outResults
+    ) {
+        evaluateDetonations(targetUuid, rules, nowTick, outResults, null);
+    }
+
+    /** The optional admission hook receives the matching authored rule and the resolved entry ID.
+     * It runs only for a live entry with enough stacks, before any state is consumed.
+     */
+    public void evaluateDetonations(
+            UUID targetUuid,
+            List<StatusSpec.DetonateRule> rules,
+            long nowTick,
+            List<DetonateResult> outResults,
+            BiPredicate<StatusSpec.DetonateRule, String> admit
     ) {
         outResults.clear();
         if (targetUuid == null || rules == null || rules.isEmpty()) return;
@@ -226,6 +259,7 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
                 }
             }
             if (entry == null || nowTick >= entry.expiresTick || entry.stacks < rule.minStacks()) continue;
+            if (admit != null && !admit.test(rule, entry.id)) continue;
             int stacks = entry.stacks;
             double dmg = rule.bonusDamage() + rule.bonusDamagePerStack() * stacks;
             long removedVfx = -1L;
@@ -237,7 +271,7 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
                     entry.id, stacks, dmg, rule.chainRadius(), rule.chainDamage(),
                     rule.vfxAsset(), removedVfx, rule.applyOnDetonate()));
         }
-        if (map.isEmpty()) active.remove(targetUuid);
+        removeInactiveTarget(targetUuid, map);
     }
 
     public int markStacks(UUID targetUuid, String statusId, long nowTick) {
@@ -313,7 +347,7 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
             removed++;
             if (maxRemove > 0 && removed >= maxRemove) break;
         }
-        if (map.isEmpty()) active.remove(targetUuid);
+        removeInactiveTarget(targetUuid, map);
         return removed;
     }
 
@@ -344,7 +378,7 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
             return -1L;
         }
         map.remove(statusId);
-        if (map.isEmpty()) active.remove(targetUuid);
+        removeInactiveTarget(targetUuid, map);
         return entry.vfxInstanceId;
     }
 
@@ -527,10 +561,13 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
                 remainingShield += e.potency;
             }
         }
-        if (map.isEmpty()) {
-            active.remove(targetUuid);
-        }
+        removeInactiveTarget(targetUuid, map);
         return new ShieldConsumeResult(absorbed, remaining, broken, remainingShield);
+    }
+
+    private void removeInactiveTarget(UUID targetUuid, Map<String, ActiveEntry> map) {
+        // Retain the target for status processing until any previously due DoT pulses are drained.
+        if (map.isEmpty() && !replacedDots.containsKey(targetUuid)) active.remove(targetUuid);
     }
 
     public Set<UUID> activeTargetIds() {
@@ -538,6 +575,7 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
     }
 
     public List<ExpiredEvent> clearTarget(UUID targetUuid) {
+        replacedDots.remove(targetUuid);
         Map<String, ActiveEntry> map = active.remove(targetUuid);
         if (map == null || map.isEmpty()) return List.of();
         List<ExpiredEvent> out = new ArrayList<>(map.size());
@@ -549,6 +587,7 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
 
     public void clearAll() {
         active.clear();
+        replacedDots.clear();
     }
 
     private boolean hasKind(UUID targetUuid, StatusSpec.EffectKind kind, long nowTick) {

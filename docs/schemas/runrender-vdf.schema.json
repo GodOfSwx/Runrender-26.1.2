@@ -482,7 +482,9 @@
             "jitter": { "type": "number", "minimum": 0, "maximum": 4 },
             "forkChance": { "type": "number", "minimum": 0, "maximum": 1 },
             "pulseFrequency": { "type": "number", "minimum": 0, "maximum": 120 },
-            "seed": { "type": "integer" },
+            "seed": {
+              "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807, "default": 1
+            },
             "surfaceFollow": { "type": "boolean" },
             "surfaceSpan": { "type": "number", "exclusiveMinimum": 0 },
             "surfaceColor": { "$ref": "#/$defs/vec3Const" },
