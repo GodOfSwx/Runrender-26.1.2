@@ -151,9 +151,9 @@
         "kind": { "type": "string", "enum": ["POINT", "LINEAR", "BEZIER", "HELIX"], "default": "POINT" },
         "orientationMode": {
           "type": "string",
-          "enum": ["REFERENCE_UP", "TRANSPORT"],
+          "enum": ["REFERENCE_UP", "TRANSPORT", "TRANSPORT_CLOSED"],
           "default": "REFERENCE_UP",
-          "description": "Optional Bézier orientation. TRANSPORT carries a rotation-minimizing frame along a connected path."
+          "description": "Optional Bézier orientation. TRANSPORT carries a rotation-minimizing frame along a connected path. TRANSPORT_CLOSED distributes residual roll by distance; the loader requires a regular loop with identical endpoints and matching tangent directions at the seam."
         },
         "parameterization": {
           "type": "string",
@@ -193,7 +193,7 @@
       "allOf": [
         { "if": { "required": ["parameterization"] }, "then": { "required": ["kind"], "properties": { "kind": { "const": "BEZIER" } } } },
         { "if": { "required": ["orientationMode"] }, "then": { "required": ["kind"], "properties": { "kind": { "const": "BEZIER" } } } },
-        { "if": { "required": ["orientationMode"], "properties": { "orientationMode": { "const": "TRANSPORT" } } },
+        { "if": { "required": ["orientationMode"], "properties": { "orientationMode": { "enum": ["TRANSPORT", "TRANSPORT_CLOSED"] } } },
           "then": { "required": ["segments"], "properties": { "segments": { "maxItems": 64 } } } },
         { "if": { "required": ["parameterization"], "properties": { "parameterization": { "const": "ARC_LENGTH" } } },
           "then": { "required": ["segments"], "properties": { "segments": { "maxItems": 64 } } } }

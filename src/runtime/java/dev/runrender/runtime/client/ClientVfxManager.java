@@ -168,7 +168,12 @@ public final class ClientVfxManager {
                         .then(Commands.literal("off").executes(ctx -> trailLodCommand(ctx.getSource(), false))))
                 .then(Commands.literal("capture")
                         .executes(ctx -> capturePerfCommand(ctx.getSource(), "status"))
-                        .then(Commands.literal("start").executes(ctx -> capturePerfCommand(ctx.getSource(), "start")))
+                        .then(Commands.literal("start")
+                                .executes(ctx -> capturePerfCommand(ctx.getSource(), "start"))
+                                .then(Commands.literal("volume")
+                                        .executes(ctx -> capturePerfCommand(ctx.getSource(), "start-volume")))
+                                .then(Commands.literal("geometry")
+                                        .executes(ctx -> capturePerfCommand(ctx.getSource(), "start-geometry"))))
                         .then(Commands.literal("save").executes(ctx -> capturePerfCommand(ctx.getSource(), "save")))
                         .then(Commands.literal("discard").executes(ctx -> capturePerfCommand(ctx.getSource(), "discard"))));
         var preview = Commands.literal("preview")
@@ -264,12 +269,16 @@ public final class ClientVfxManager {
 
     private static int capturePerfCommand(CommandSourceStack source, String action) {
         switch (action) {
-            case "start" -> {
-                if (!VfxPerfMonitor.startCapture()) {
+            case "start", "start-volume", "start-geometry" -> {
+                boolean volume = action.equals("start-volume");
+                boolean geometry = action.equals("start-geometry");
+                if (!VfxPerfMonitor.startCapture(volume, geometry)) {
                     source.sendFailure(Component.literal("Bật /vdf perf on và lưu hoặc hủy lượt CSV trước khi bắt đầu."));
                     return 0;
                 }
-                source.sendSuccess(() -> Component.literal("Đang ghi frame CSV. Dùng /vdf perf capture save để lưu."), false);
+                source.sendSuccess(() -> Component.literal((geometry ? "Đang ghi CSV chi tiết geometry và volume."
+                        : volume ? "Đang ghi CSV chi tiết volume."
+                        : "Đang ghi frame CSV.") + " Dùng /vdf perf capture save để lưu."), false);
             }
             case "save" -> {
                 int frames = VfxPerfMonitor.captureSize();

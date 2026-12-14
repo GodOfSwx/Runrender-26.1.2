@@ -11,7 +11,7 @@ final class VfxFrameCapture {
             + "plain_vertices,textured_vertices,interp_ns,geom_ns,submit_cpu_ns,extract_and_submit_cpu_ns,"
             + "terrain_extract_cpu_ns,custom_pass_cpu_ns,visible_playbacks,sampled_playbacks,budget_vertices,"
             + "dropped_quads,budget_limited,gpu_status,gpu_pass_mask,gpu_mesh_ns,gpu_distortion_ns,"
-            + "gpu_raymarch_ns,gpu_soft_ns,trail_lod_on,particle_trail_points_skipped,ribbon_segments_skipped\n";
+            + "gpu_raymarch_ns,gpu_soft_ns,trail_lod_on,particle_trail_points_skipped,ribbon_segments_skipped";
     private static final int LOD_FLAG = 25;
     private static final int COLUMNS = 28;
     private static final int GPU_STATUS = 19;
@@ -21,6 +21,8 @@ final class VfxFrameCapture {
 
     private final int capacity;
     private long[] rows;
+    private long[] volumeRows;
+    private long[] geometryRows;
     private int size;
     private boolean recording;
     private long firstSeq, lastPostNs;
@@ -31,12 +33,20 @@ final class VfxFrameCapture {
     }
 
     boolean isRecording() { return recording; }
+    boolean isRecordingVolume() { return recording && volumeRows != null; }
+    boolean isRecordingGeometry() { return recording && geometryRows != null; }
     int size() { return size; }
     boolean isFull() { return size == capacity; }
 
-    void start() {
+    void start() { start(false); }
+
+    void start(boolean volume) { start(volume, false); }
+
+    void start(boolean volume, boolean geometry) {
         if (size != 0 || recording) throw new IllegalStateException("Save or discard the previous capture first");
         if (rows == null) rows = new long[Math.multiplyExact(capacity, COLUMNS)];
+        volumeRows = volume ? new long[Math.multiplyExact(capacity, VfxVolumeFrameSample.COLUMNS)] : null;
+        geometryRows = geometry ? new long[Math.multiplyExact(capacity, VfxGeometryFrameSample.COLUMNS)] : null;
         firstSeq = lastPostNs = 0L;
         recording = true;
     }
@@ -47,6 +57,8 @@ final class VfxFrameCapture {
         stop();
         size = 0;
         rows = null;
+        volumeRows = null;
+        geometryRows = null;
     }
 
     void recordCpu(long seq, long epoch, long postNs, boolean vertexTiming, long vertexNs, int calls,
@@ -91,6 +103,21 @@ final class VfxFrameCapture {
         rows[i + LOD_FLAG] = active ? 1 : 0;
         rows[i + LOD_FLAG + 1] = active ? trailPoints : 0;
         rows[i + LOD_FLAG + 2] = active ? ribbonSegments : 0;
+    }
+
+    void recordVolume(long seq, long epoch, VfxVolumeFrameSample sample) {
+        if (volumeRows == null || size == 0) return;
+        int i = (size - 1) * COLUMNS;
+        if (rows[i] != seq || rows[i + 1] != epoch) return;
+        // The last CPU row may have stopped recording by filling the capture.
+        sample.copyTo(volumeRows, (size - 1) * VfxVolumeFrameSample.COLUMNS);
+    }
+
+    void recordGeometry(long seq, long epoch, VfxGeometryFrameSample sample) {
+        if (geometryRows == null || size == 0) return;
+        int i = (size - 1) * COLUMNS;
+        if (rows[i] != seq || rows[i + 1] != epoch) return;
+        sample.copyTo(geometryRows, (size - 1) * VfxGeometryFrameSample.COLUMNS);
     }
 
     void recordGpu(long seq, long epoch, long meshNs, long distortionNs, long raymarchNs, long softNs) {
@@ -138,6 +165,15 @@ final class VfxFrameCapture {
 
     void writeCsv(Writer out) throws IOException {
         out.write(HEADER);
+        if (volumeRows != null) {
+            out.write(',');
+            out.write(VfxVolumeFrameSample.HEADER);
+        }
+        if (geometryRows != null) {
+            out.write(',');
+            out.write(VfxGeometryFrameSample.HEADER);
+        }
+        out.write('\n');
         for (int row = 0; row < size; row++) {
             int i = row * COLUMNS;
             int status = (int) rows[i + GPU_STATUS];
@@ -152,6 +188,20 @@ final class VfxFrameCapture {
                 } else {
                     long value = rows[i + col];
                     if (value >= 0) out.write(Long.toString(value));
+                }
+            }
+            if (volumeRows != null) {
+                int volumeOffset = row * VfxVolumeFrameSample.COLUMNS;
+                for (int j = 0; j < VfxVolumeFrameSample.COLUMNS; j++) {
+                    out.write(',');
+                    out.write(Long.toString(volumeRows[volumeOffset + j]));
+                }
+            }
+            if (geometryRows != null) {
+                int geometryOffset = row * VfxGeometryFrameSample.COLUMNS;
+                for (int j = 0; j < VfxGeometryFrameSample.COLUMNS; j++) {
+                    out.write(',');
+                    out.write(Long.toString(geometryRows[geometryOffset + j]));
                 }
             }
             out.write('\n');

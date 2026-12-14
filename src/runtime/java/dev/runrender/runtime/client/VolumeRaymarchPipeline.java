@@ -260,6 +260,7 @@ final class VolumeRaymarchPipeline {
             totalDraws += geometries.get(g).raymarchVolumeCount();
         }
         if (totalDraws == 0) return;
+        long profileStart = VfxPerfMonitor.beginVolumeSample();
 
         Minecraft mc = Minecraft.getInstance();
         if (mc == null || mc.level == null) return;
@@ -320,6 +321,7 @@ final class VolumeRaymarchPipeline {
         var dynamicUniforms = RenderSystem.getDynamicUniforms();
         boolean wroteUniforms = false;
         int gpuToken = -1;
+        long encodeStart = 0L, encodeEnd = 0L, copyNs = 0L, compositeNs = 0L;
         try {
             for (int i = 0; i < idx; i++) {
                 VolumeParamsUniform up = paramSlots[i];
@@ -347,13 +349,16 @@ final class VolumeRaymarchPipeline {
             }
 
             gpuToken = VfxPerfMonitor.beginGpuPass(VfxPerfMonitor.GPU_PASS_RAYMARCH);
+            if (profileStart != 0L) encodeStart = System.nanoTime();
             var encoder = device.createCommandEncoder();
             GpuTextureView boundDepthView;
             if (directDepthBind) {
                 // All 3 passes use color-only FBOs (no depth attachment), so scene depth binds directly with 0 blit!
                 boundDepthView = depthTarget;
             } else {
+                long copyStart = profileStart != 0L ? System.nanoTime() : 0L;
                 encoder.copyTextureToTexture(srcDepth, depthSnapshot, 0, 0, 0, 0, 0, w, h);
+                if (copyStart != 0L) copyNs = System.nanoTime() - copyStart;
                 boundDepthView = depthSnapshotView;
             }
             GpuSampler nearestClamp = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
@@ -410,6 +415,7 @@ final class VolumeRaymarchPipeline {
                 }
 
                 // Pass 2: 4-tap texelFetch depth-aware bilateral upscale (cancels IGN stipple, zero block-edge halo)
+                long compositeStart = profileStart != 0L ? System.nanoTime() : 0L;
                 try (RenderPass compositePass = encoder.createRenderPass(
                         () -> "RunRender GPU 3D Volume Bilateral Composite",
                         colorTarget, OptionalInt.empty())) {
@@ -422,12 +428,18 @@ final class VolumeRaymarchPipeline {
                     compositePass.bindTexture("DepthSampler", boundDepthView, nearestClamp);
                     compositePass.draw(0, 3);
                 }
+                if (compositeStart != 0L) compositeNs = System.nanoTime() - compositeStart;
             }
+            if (profileStart != 0L) encodeEnd = System.nanoTime();
         } finally {
             VfxPerfMonitor.endGpuPass(gpuToken);
             if (wroteUniforms && paramsStorage != null) {
                 paramsStorage.endFrame();
             }
+        }
+        if (profileStart != 0L) {
+            VfxPerfMonitor.noteVolumeRaymarch(encodeStart - profileStart, encodeEnd - encodeStart,
+                    copyNs, compositeNs, idx, usingHalfRes, !directDepthBind);
         }
     }
 

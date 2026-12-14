@@ -157,6 +157,15 @@ dependencies {
 
 tasks.named('test') {
     useJUnitPlatform()
+    def geometryFixture = providers.gradleProperty('geometryFixture')
+    if (geometryFixture.isPresent()) {
+        def fixtureZip = file(geometryFixture.get())
+        def reports = layout.buildDirectory.dir('reports/geometry-replay').get().asFile
+        inputs.file(fixtureZip).withPropertyName('geometryFixtureZip')
+        outputs.dir(reports).withPropertyName('geometryReplayReports')
+        systemProperty 'runrender.geometryFixture', fixtureZip.absolutePath
+        systemProperty 'runrender.geometryReports', reports.absolutePath
+    }
 }
 
 tasks.named('check') {

@@ -32,4 +32,24 @@ final class ParticleTrailZeroAllocationTest {
         assertEquals(0L, meter.getCurrentThreadAllocatedBytes() - before);
         assertEquals(8, out.trails().pointCount());
     }
+
+    @Test
+    void sharedTrailCacheAndWrappedExportAllocateNothingAfterWarmup() {
+        var meter = ManagementFactory.getPlatformMXBean(ThreadMXBean.class);
+        assumeTrue(meter != null && meter.isThreadAllocatedMemorySupported());
+        if (!meter.isThreadAllocatedMemoryEnabled()) meter.setThreadAllocatedMemoryEnabled(true);
+        var pool = ParticleTrailPoolTest.groupedTrails();
+        var snapshot = RenderSnapshot.createDefault();
+        for (int i = 0; i < 24; i++) {
+            pool.beginTick(2, 1.0 / 120);
+            pool.exportTo(snapshot.particles(), snapshot.trails());
+        }
+        long before = meter.getCurrentThreadAllocatedBytes();
+        for (int i = 0; i < 80; i++) {
+            pool.beginTick(2, i % 3 == 0 ? 1.0 / 512 : 1.0 / 120);
+            pool.exportTo(snapshot.particles(), snapshot.trails());
+        }
+        assertEquals(0L, meter.getCurrentThreadAllocatedBytes() - before);
+        assertEquals(4 * 18, snapshot.trails().pointCount());
+    }
 }

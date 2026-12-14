@@ -12,6 +12,7 @@ import java.util.Arrays;
  */
 public final class VolumeSlicer {
     private static final int MAX_GRID = 17;
+    private static final float MIN_QUAD_ALPHA = 0.002f;
     private static final double MIN_SHAPE_WEIGHT = 1e-4;
 
     /** Reusable quad output holding quadCount * 4 vertices laid out in quad corner order (0, 1, 2, 3). */
@@ -100,6 +101,13 @@ public final class VolumeSlicer {
     private final float[] latG = new float[MAX_GRID * MAX_GRID];
     private final float[] latB = new float[MAX_GRID * MAX_GRID];
     private final float[] latA = new float[MAX_GRID * MAX_GRID];
+
+    // MAX_GRID fits in one row mask. Index 0 and grid + 1 are empty sentinels.
+    private final int[] active = new int[MAX_GRID + 2];
+    private final double[] localX = new double[MAX_GRID * MAX_GRID];
+    private final double[] localY = new double[MAX_GRID * MAX_GRID];
+    private final double[] localZ = new double[MAX_GRID * MAX_GRID];
+    private final double[] densities = new double[MAX_GRID * MAX_GRID];
 
     public void sliceInto(VolumeBuffer volumes, double camX, double camY, double camZ, QuadOutput out) {
         sliceInto(volumes, camX, camY, camZ, out, Integer.MAX_VALUE);
@@ -274,12 +282,16 @@ public final class VolumeSlicer {
             int sliceAxis, double axisSign, int slices, int grid, boolean sampleRing, double t, double densityGain, QuadOutput out, int maxQuads
     ) {
         Vec3 drift = spec.drift();
-        Vec3 coreColor = spec.coreColor();
-        Vec3 smokeColor = spec.smokeColor();
         double noiseScale = spec.noiseScale();
         double turbulence = spec.turbulence();
         double absorption = spec.absorption();
+        Vec3 coreColor = spec.coreColor();
+        Vec3 smokeColor = spec.smokeColor();
         double emission = spec.emission();
+        // Only defer expensive heat samples on sparse shapes. Dense stacks keep eager shading.
+        boolean defer = spec.shape() == VisualSpec.VolumeSmoke.Shape.TORUS
+                || spec.shape() == VisualSpec.VolumeSmoke.Shape.GALAXY
+                || spec.shape() == VisualSpec.VolumeSmoke.Shape.SHOCK_SHELL;
 
         double uExtent = rad;
         double vExtent = sliceAxis == 1 ? rad : localHalfY;
@@ -307,6 +319,7 @@ public final class VolumeSlicer {
             double sliceV = vExtent * spanMul;
 
             for (int gy = 0; gy < grid; gy++) {
+                int deferredMask = 0;
                 double vCoord = ((gy / (double) (grid - 1)) * 2.0 - 1.0) * sliceV;
                 double ringU = 0, ringW = 0;
                 if (sampleRing) {
@@ -358,26 +371,37 @@ public final class VolumeSlicer {
                         lit = beer * (0.48 + 0.52 * powder);
                     }
 
-                    double hotFactor = evaluateHeatFactor(spec.shape(), rad, halfH, spec.swirl(), t, lx, ly, lz, sampleDensity);
-                    double emitBlend = Math.clamp(hotFactor * (emission / (1.0 + emission * 0.55)), 0.0, 1.0);
-                    double shade = 0.24 + 0.76 * lit;
-
-                    // 3-stop shading: shadowed dark folds -> mid translucent tint -> incandescent hot core/veins
-                    double midR = smokeColor.x() * shade;
-                    double midG = smokeColor.y() * shade;
-                    double midB = smokeColor.z() * shade;
-                    double hotBoost = emitBlend * emitBlend * Math.min(0.45, Math.max(0.0, emission - 0.7) * 0.35);
-                    double cr = midR * (1.0 - emitBlend) + coreColor.x() * emitBlend + hotBoost;
-                    double cg = midG * (1.0 - emitBlend) + coreColor.y() * emitBlend + hotBoost;
-                    double cb = midB * (1.0 - emitBlend) + coreColor.z() * emitBlend + hotBoost;
-
                     latX[idx] = (float) wx;
                     latY[idx] = (float) wy;
                     latZ[idx] = (float) wz;
-                    latR[idx] = (float) Math.clamp(cr, 0.0, 1.0);
-                    latG[idx] = (float) Math.clamp(cg, 0.0, 1.0);
-                    latB[idx] = (float) Math.clamp(cb, 0.0, 1.0);
                     latA[idx] = alpha;
+                    if (defer && alpha < MIN_QUAD_ALPHA) {
+                        deferredMask |= 1 << gx;
+                        localX[idx] = lx;
+                        localY[idx] = ly;
+                        localZ[idx] = lz;
+                        densities[idx] = sampleDensity;
+                    } else {
+                        shadePoint(idx, spec, rad, halfH, t, lx, ly, lz, sampleDensity, lit,
+                                coreColor, smokeColor, emission);
+                    }
+                }
+                if (defer) active[gy + 1] = ((1 << grid) - 1) & ~deferredMask;
+            }
+
+            // A cell survives when any corner is visible. Its other corners still contribute
+            // RGB even at zero alpha. A one-row/column halo includes precisely the missing
+            // vertices touched by emitted cells, and their alpha never triggers sun sampling.
+            if (defer) {
+                active[grid + 1] = 0;
+                for (int gy = 0; gy < grid; gy++) {
+                    int rows = active[gy] | active[gy + 1] | active[gy + 2];
+                    int halo = (rows | rows << 1 | rows >>> 1) & ((1 << grid) - 1) & ~active[gy + 1];
+                    for (; halo != 0; halo &= halo - 1) {
+                        int idx = gy * grid + Integer.numberOfTrailingZeros(halo);
+                        shadePoint(idx, spec, rad, halfH, t, localX[idx], localY[idx], localZ[idx], densities[idx],
+                                1.0, coreColor, smokeColor, emission);
+                    }
                 }
             }
 
@@ -389,7 +413,8 @@ public final class VolumeSlicer {
                     int i1 = row0 + gx + 1;
                     int i2 = row1 + gx + 1;
                     int i3 = row1 + gx;
-                    if (latA[i0] < 0.002f && latA[i1] < 0.002f && latA[i2] < 0.002f && latA[i3] < 0.002f) {
+                    if (latA[i0] < MIN_QUAD_ALPHA && latA[i1] < MIN_QUAD_ALPHA
+                            && latA[i2] < MIN_QUAD_ALPHA && latA[i3] < MIN_QUAD_ALPHA) {
                         continue;
                     }
                     out.appendQuad(
@@ -402,6 +427,27 @@ public final class VolumeSlicer {
                 }
             }
         }
+    }
+
+    private void shadePoint(int idx, VisualSpec.VolumeSmoke spec, double rad, double halfH, double t,
+                            double lx, double ly, double lz, double sampleDensity, double lit,
+                            Vec3 coreColor, Vec3 smokeColor, double emission) {
+        double hotFactor = evaluateHeatFactor(spec.shape(), rad, halfH, spec.swirl(), t, lx, ly, lz, sampleDensity);
+        double emitBlend = Math.clamp(hotFactor * (emission / (1.0 + emission * 0.55)), 0.0, 1.0);
+        double shade = 0.24 + 0.76 * lit;
+
+        // 3-stop shading: shadowed dark folds -> mid translucent tint -> incandescent hot core/veins
+        double midR = smokeColor.x() * shade;
+        double midG = smokeColor.y() * shade;
+        double midB = smokeColor.z() * shade;
+        double hotBoost = emitBlend * emitBlend * Math.min(0.45, Math.max(0.0, emission - 0.7) * 0.35);
+        double cr = midR * (1.0 - emitBlend) + coreColor.x() * emitBlend + hotBoost;
+        double cg = midG * (1.0 - emitBlend) + coreColor.y() * emitBlend + hotBoost;
+        double cb = midB * (1.0 - emitBlend) + coreColor.z() * emitBlend + hotBoost;
+
+        latR[idx] = (float) Math.clamp(cr, 0.0, 1.0);
+        latG[idx] = (float) Math.clamp(cg, 0.0, 1.0);
+        latB[idx] = (float) Math.clamp(cb, 0.0, 1.0);
     }
 
     static double evaluateDensity(

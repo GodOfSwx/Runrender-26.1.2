@@ -57,6 +57,7 @@ public final class ParticleSimulator {
     private int nextAllocCursor = 0;
     private final float[] rgbaTmp = new float[4];
     private final float[] trailRgbaTmp = new float[4];
+    private final TrailCurveCache trailCache;
     private final double[] spawnTmp = new double[3];
     private final TerrainSample terrainTmp = new TerrainSample();
     private final SurfaceContact surfaceHit = new SurfaceContact();
@@ -104,6 +105,9 @@ public final class ParticleSimulator {
         this.baseA = new float[poolCapacity];
         this.emitterScale = new float[poolCapacity];
 
+        // Pools without trails also have a physical stride of two. Keep those and two-point
+        // trails on the direct path rather than reserving extra storage for them.
+        this.trailCache = maxTrailPoints > 2 ? new TrailCurveCache() : null;
         this.trX = new double[totalTrailSlots];
         this.trY = new double[totalTrailSlots];
         this.trZ = new double[totalTrailSlots];
@@ -136,6 +140,7 @@ public final class ParticleSimulator {
 
     public void resetAll() {
         Arrays.fill(alive, false);
+        if (trailCache != null) Arrays.fill(trailCache.specs, null);
         Arrays.fill(trCount, 0);
         Arrays.fill(trHead, 0);
         Arrays.fill(burstDone, false);
@@ -180,6 +185,10 @@ public final class ParticleSimulator {
     private void advanceAlive(double dt, SpaceTransform space) {
         if (dt <= 0.0) return;
         simulationTime += dt;
+        // Cache only within this advance: input boundaries and seeks can change dt, and
+        // still-live particles can retain different emitter specs after a phase handoff.
+        double lastDrag = -1.0, dragDamp = 0.0;
+        double vortexDamp = -1.0, trailVortexDamp = -1.0;
         for (int a = activeCount - 1; a >= 0; a--) {
             int i = activeSlots[a];
             if (trCount[i] > 0) {
@@ -218,11 +227,15 @@ public final class ParticleSimulator {
                 vy[i] += Math.cos(px[i] * 1.9 + pz[i] * 1.7 + phase) * 0.55 * turb * dt;
                 vz[i] += Math.sin(px[i] * 2.3 - phase) * turb * dt;
             }
-            if (spec.drag() > 0.0) {
-                double damp = Math.exp(-spec.drag() * dt);
-                vx[i] *= damp;
-                vy[i] *= damp;
-                vz[i] *= damp;
+            double drag = spec.drag();
+            if (drag > 0.0) {
+                if (drag != lastDrag) {
+                    dragDamp = Math.exp(-drag * dt);
+                    lastDrag = drag;
+                }
+                vx[i] *= dragDamp;
+                vy[i] *= dragDamp;
+                vz[i] *= dragDamp;
             }
             EmitterSpec.ParticleMesh mesh = spec.mesh();
             boolean velocityOriented = mesh != null
@@ -240,7 +253,15 @@ public final class ParticleSimulator {
             EmitterSpec.Vortex vortex = spec.vortex();
             if (vortex.isActive()) {
                 double prevX = px[i], prevY = py[i], prevZ = pz[i];
-                stepVortex(i, spec, vortex, dt);
+                EmitterSpec.ParticleTrail trail = spec.trail();
+                if (trail == null) {
+                    if (vortexDamp < 0.0) vortexDamp = Math.exp(-3.0 * dt);
+                    stepVortex(i, vortex, null, 1, dt, vortexDamp);
+                } else {
+                    double subDt = dt / 3;
+                    if (trailVortexDamp < 0.0) trailVortexDamp = Math.exp(-3.0 * subDt);
+                    stepVortex(i, vortex, trail, 3, subDt, trailVortexDamp);
+                }
                 if (velocityOriented) {
                     double dx = px[i] - prevX, dy = py[i] - prevY, dz = pz[i] - prevZ;
                     if (dx * dx + dy * dy + dz * dz > 1e-12) {
@@ -723,13 +744,20 @@ public final class ParticleSimulator {
         return takeCursorSlot();
     }
 
+    private int nextTrailHead(int head) {
+        return head + 1 == maxTrailPoints ? 0 : head + 1;
+    }
+
     private void maybePushTrailSample(int slot, EmitterSpec.ParticleTrail trail, double x, double y, double z, double at) {
         int base = slot * maxTrailPoints;
         int cap = Math.min(maxTrailPoints, trail.maxPoints());
         int count = trCount[slot];
+        // The authored cap limits occupancy, not the physical stride of a mixed-spec pool.
+        // Since count <= cap <= maxTrailPoints, a single wrap suffices even when full.
+        int writeIdx = trHead[slot] + count;
+        if (writeIdx >= maxTrailPoints) writeIdx -= maxTrailPoints;
         if (count > 0) {
-            int newestPos = (trHead[slot] + count - 1) % maxTrailPoints;
-            int idx = base + newestPos;
+            int idx = base + (writeIdx == 0 ? maxTrailPoints - 1 : writeIdx - 1);
             double dx = x - trX[idx];
             double dy = y - trY[idx];
             double dz = z - trZ[idx];
@@ -737,14 +765,13 @@ public final class ParticleSimulator {
                 return;
             }
         }
-        int writeIdx = (trHead[slot] + count) % maxTrailPoints;
         trX[base + writeIdx] = x;
         trY[base + writeIdx] = y;
         trZ[base + writeIdx] = z;
         trAge[base + writeIdx] = 0.0f;
         trBorn[base + writeIdx] = at;
         if (count == cap) {
-            trHead[slot] = (trHead[slot] + 1) % maxTrailPoints;
+            trHead[slot] = nextTrailHead(trHead[slot]);
         } else {
             trCount[slot] = count + 1;
         }
@@ -754,15 +781,15 @@ public final class ParticleSimulator {
         int base = slot * maxTrailPoints;
         int head = trHead[slot];
         int count = trCount[slot];
-        for (int k = 0; k < count; k++) {
-            int idx = base + ((head + k) % maxTrailPoints);
-            trAge[idx] += dt;
-        }
+        // Age the two contiguous spans in place, preserving the original float accumulation.
+        int first = Math.min(count, maxTrailPoints - head);
+        for (int idx = base + head, end = idx + first; idx < end; idx++) trAge[idx] += dt;
+        for (int idx = base, end = base + (count - first); idx < end; idx++) trAge[idx] += dt;
         while (trCount[slot] > 0) {
             int oldestIdx = base + trHead[slot];
             if (trAge[oldestIdx] > maxAge) {
                 trExpiredThrough[slot] = trBorn[oldestIdx];
-                trHead[slot] = (trHead[slot] + 1) % maxTrailPoints;
+                trHead[slot] = nextTrailHead(trHead[slot]);
                 trCount[slot]--;
             } else {
                 break;
@@ -824,26 +851,70 @@ public final class ParticleSimulator {
                 int base = i * maxTrailPoints;
                 int head = trHead[i];
                 int count = trCount[i];
+                // Adjacent particles from the same emitter tend to share fade ages. Avoid
+                // cache traffic on isolated strips (including interleaved single emitters).
+                boolean shared = trailCache != null && ((a > 0 && pEmitter[activeSlots[a - 1]] == spec)
+                        || (a + 1 < activeCount && pEmitter[activeSlots[a + 1]] == spec));
+                TrailCurveCache cache = shared ? trailCache : null;
+                float[] rgba = cache == null ? trailRgbaTmp : cache.rgba;
+                int idx = base + head;
+                int end = base + maxTrailPoints;
                 for (int k = 0; k < count; k++) {
-                    int idx = base + ((head + k) % maxTrailPoints);
-                    double ageFrac = Math.clamp(trAge[idx] / trail.lifetime(), 0.0, 1.0);
-                    float w = (float) Math.max(0.002, trail.widthOverLife().sample(ageFrac) * emitterScale[i]);
-                    trail.colorOverLife().sample(ageFrac, trailRgbaTmp, 0);
-                    float rr = (float) Math.clamp(trailRgbaTmp[0] * baseR[i], 0.0, 1.0);
-                    float gg = (float) Math.clamp(trailRgbaTmp[1] * baseG[i], 0.0, 1.0);
-                    float bb = (float) Math.clamp(trailRgbaTmp[2] * baseB[i], 0.0, 1.0);
-                    float aa = (float) Math.clamp(trailRgbaTmp[3] * baseA[i] * (1.0 - ageFrac * 0.25), 0.0, 1.0);
+                    double width, fade;
+                    int color;
+                    if (cache != null) {
+                        int entry = cache.sample(trail, trAge[idx]);
+                        color = entry * 4;
+                        width = cache.width[entry];
+                        fade = cache.fade[entry];
+                    } else {
+                        double fraction = Math.clamp(trAge[idx] / trail.lifetime(), 0.0, 1.0);
+                        width = trail.widthOverLife().sample(fraction);
+                        fade = 1.0 - fraction * 0.25;
+                        color = 0;
+                        trail.colorOverLife().sample(fraction, rgba, color);
+                    }
+                    float w = (float) Math.max(0.002, width * emitterScale[i]);
+                    float rr = (float) Math.clamp(rgba[color] * baseR[i], 0.0, 1.0);
+                    float gg = (float) Math.clamp(rgba[color + 1] * baseG[i], 0.0, 1.0);
+                    float bb = (float) Math.clamp(rgba[color + 2] * baseB[i], 0.0, 1.0);
+                    float aa = (float) Math.clamp(rgba[color + 3] * baseA[i] * fade, 0.0, 1.0);
                     tOut.appendPoint(strip, trX[idx], trY[idx], trZ[idx], w, rr, gg, bb, aa, trBorn[idx]);
+                    if (++idx == end) idx = base;
                 }
                 tOut.discardStripIfSinglePoint(strip);
             }
         }
     }
 
-    private void stepVortex(int i, EmitterSpec.Spec spec, EmitterSpec.Vortex vortex, double dt) {
+    /** Direct-mapped scratch for immutable curves only. Tint, scale and knot birth clocks remain per slot. */
+    private static final class TrailCurveCache {
+        private static final int SIZE = 64;
+        private final EmitterSpec.ParticleTrail[] specs = new EmitterSpec.ParticleTrail[SIZE];
+        private final int[] ageBits = new int[SIZE];
+        private final double[] width = new double[SIZE], fade = new double[SIZE];
+        private final float[] rgba = new float[SIZE * 4];
+
+        int sample(EmitterSpec.ParticleTrail trail, float age) {
+            // Reference steps select a bucket, never quantize the input. Fractional steps,
+            // seeks and overlapping phases may all put different samples in the same bucket.
+            int entry = (int) (age * (float) VdfLimits.REFERENCE_SUBSTEP_HZ + 0.5f) & (SIZE - 1);
+            int bits = Float.floatToRawIntBits(age);
+            if (specs[entry] != trail || ageBits[entry] != bits) {
+                double fraction = Math.clamp(age / trail.lifetime(), 0.0, 1.0);
+                width[entry] = trail.widthOverLife().sample(fraction);
+                fade[entry] = 1.0 - fraction * 0.25;
+                trail.colorOverLife().sample(fraction, rgba, entry * 4);
+                specs[entry] = trail;
+                ageBits[entry] = bits;
+            }
+            return entry;
+        }
+    }
+
+    private void stepVortex(int i, EmitterSpec.Vortex vortex, EmitterSpec.ParticleTrail trail,
+                            int substeps, double subDt, double rDamp) {
         double ax = vorAx[i], ay = vorAy[i], az = vorAz[i];
-        int substeps = spec.trail() != null ? 3 : 1;
-        double subDt = dt / substeps;
 
         for (int step = 0; step < substeps; step++) {
             double dx = px[i] - vorOx[i], dy = py[i] - vorOy[i], dz = pz[i] - vorOz[i];
@@ -882,7 +953,6 @@ public final class ParticleSimulator {
             double hNext = h + vAx * subDt;
 
             // Keep tangent velocity updated coherently so any leftover ballistic motion matches the orbit.
-            double rDamp = Math.exp(-3.0 * subDt);
             vx[i] = (vx[i] * rDamp) + (tx * tanSpeed + ax * targetLift) * (1.0 - rDamp);
             vy[i] = (vy[i] * rDamp) + (ty * tanSpeed + ay * targetLift) * (1.0 - rDamp);
             vz[i] = (vz[i] * rDamp) + (tz * tanSpeed + az * targetLift) * (1.0 - rDamp);
@@ -891,9 +961,9 @@ public final class ParticleSimulator {
             py[i] = vorOy[i] + ay * hNext + rotY;
             pz[i] = vorOz[i] + az * hNext + rotZ;
 
-            if (spec.trail() != null) {
+            if (trail != null) {
                 double at = simulationTime - (substeps - 1 - step) * subDt;
-                maybePushTrailSample(i, spec.trail(), px[i], py[i], pz[i], at);
+                maybePushTrailSample(i, trail, px[i], py[i], pz[i], at);
             }
         }
     }

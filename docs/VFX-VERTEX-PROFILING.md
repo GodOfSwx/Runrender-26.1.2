@@ -64,3 +64,98 @@ their results can no longer be joined. CPU data and pass masks are retained.
 `gpu_pass_mask` bits 0/1/2/3 denote mesh/distortion/raymarch/soft volume. This
 does not measure all Minecraft GPU work. Compare matched frame-time
 distributions; track frames at or above 25 ms separately from the steady run.
+
+## Optional volume capture
+
+Choose `/vdf perf capture start volume` instead of `start` to append volume
+columns to that CSV. The ordinary capture keeps its original columns and does
+not run volume timers. No shader, draw, quality setting, or GPU query changes.
+The optional 65,536-row buffer reserves an additional 6 MiB during capture.
+
+- `volume_extract_cpu_ns` covers playback volume extraction and already sits
+  inside `geom_ns`. Its `volume_slice_cpu_ns` subset measures only CPU slicing,
+  not vertex emission or the later draw.
+- `volume_vanilla_quads` and `volume_soft_quads` count queued slice quads after
+  limits. `volume_overflow_calls` counts playback calls using the limited slice
+  fallback after raymarch admission stopped, even if no quad was emitted.
+- `raymarch_prepare_cpu_ns` and `raymarch_encode_cpu_ns` cover CPU preparation
+  and command encoding of submitted raymarch work. Depth copy and half-res
+  composite CPU columns are subsets of encode time, not separate GPU times.
+  These CPU stages already contribute to `custom_pass_cpu_ns`.
+- `raymarch_full_boxes`, `raymarch_half_boxes` and `raymarch_depth_copies` count
+  submitted work. Zero boxes means neither mode submitted boxes that frame,
+  even if the hysteresis is retaining a mode for the next draw.
+- Existing `gpu_raymarch_ns` remains an asynchronous **aggregate** for the
+  optional depth copy, raymarch and optional composite. It does not isolate
+  shader or composite GPU time. Use only completed samples with the raymarch
+  pass bit set for GPU comparisons, but keep all frames in frame-time p99.
+
+For Rift, keep camera, world, shader mode, Light Pool, and warm-up fixed. Compare
+the 2.83–3.98 s third-volume window against the preceding window; separate
+vanilla slicing from AUTO raymarch, and group AUTO results by actual half/full
+mode and depth-copy presence. A warmed ordinary/volume capture pair checks
+probe overhead. A mode or vertex-count change alone does not prove where GPU
+time went.
+
+For two collected captures, see [comparing volume CSVs](VFX-VOLUME-CSV-COMPARISON.md).
+The [half-res scissor audit](VOLUME-SCISSOR-AUDIT.md) is an offline bounds check,
+not a rendering mode or a FPS result.
+
+The CPU slicer defers heat/color evaluation on low-alpha lattice points for
+GALAXY, TORUS and SHOCK_SHELL. It still shades every corner that can reach an
+emitted quad, including transparent corners, and keeps the same threshold,
+quad order and budget. Dense shapes keep eager shading. This targets normal or
+overflow CPU slicing, not the AUTO raymarch shaders.
+
+## Optional geometry attribution
+
+`/vdf perf capture start geometry` opts into **both** the volume details above and
+a playback geometry breakdown. `start` (28 columns) and `start volume` (40
+columns) are unchanged; `start geometry` adds 15 columns to the volume format.
+
+- `geom_*_cpu_ns` totals name the playback CPU stage: pose application, elements,
+  ribbon/trail LOD selection, ribbons, arcs, particles, trails and volume.
+  These are inside `geom_ns`, not the cost of the submitted vertex callback or
+  any GPU draw. `geom_element_mesh_cpu_ns` is a **subset** of elements, including
+  mesh cache lookup/baking and CPU extraction/queuing, not GPU time. Particle
+  meshes remain with particles. Likewise volume extraction/slicing timings
+  are nested within the geometry volume stage.
+- `geom_ribbon_points`, `geom_trail_points`, `geom_particle_inputs` and
+  `geom_volume_inputs` describe interpolated inputs before renderer limits.
+  `geom_ribbon_quads` and `geom_trail_quads` count quads emitted by the
+  corresponding playback loops.
+- Run identical warmed Front/6-VFX captures with ordinary `start` and with
+  `start geometry` before comparing the stages. Additional timers and CSV
+  columns can affect the measurement. No new clocks run for geometry
+  breakdown when it is inactive; `start geometry` reserves about 7.5 MiB more
+  than `start volume` at the same bounded frame limit. The offline comparer
+  recognizes the extra columns; neither probe changes the draw path or shader.
+
+## Optional six-effect headless regression
+
+From the repository root, with JDK 25 and the original
+`Doma-Runtime-Trials-26.1.2.zip` resource pack kept outside the repository:
+
+```powershell
+.\gradlew.bat :test --tests "*GeometrySixFixtureTest" "-PgeometryFixture=E:\path\Doma-Runtime-Trials-26.1.2.zip"
+```
+
+On Linux, use `./gradlew` and an absolute Linux path. The original pack SHA-256
+is `19ae288bb14f3ec8ac9b3e362cedcb553deb78dbe3e4d785a1a678ecf392face`.
+The pack stays external and is not downloaded or installed by the test. Without
+the property the regular test suite skips this fixture.
+
+The test replays two copies of each of Aurora, Rift, and Orrery through the
+production CPU fallback, with modeled Front, Angle, and Stack cameras.
+For each view it samples the same 41 ticks with ordinary capture and geometry
+capture, comparing ordered raw vertex-data checksums and frame budgets.
+It verifies that the ordinary CSV keeps its original columns, timer subsets
+are nested, and ribbon, trail and vanilla volume output was exercised.
+Successful captures are saved under `build/reports/geometry-replay/`, one
+ordinary CSV and one geometry CSV per view.
+
+This is a parity check for enabling the profiler, not an FPS benchmark or a
+golden reference for rendering changes. It does not run Minecraft's render
+loop, apply the client frustum, draw with OpenGL, or test GPU shaders/Iris.
+The CSV intervals here are synthetic test-loop intervals; do not use their
+p99 to judge the 120 FPS target.

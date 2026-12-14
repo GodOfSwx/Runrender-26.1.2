@@ -1183,14 +1183,26 @@ public final class VfxGeometry {
                 if (!canEmitShape(n * 4)) break;
                 merged += row - prevRow - 1;
                 float uStep = 1.0f / n;
-                for (int j = 0; j < n; j++) {
-                    float u0 = j * uStep;
-                    float u1 = (j + 1) * uStep;
-                    batch.vertex(pX[j], pY[j], pZ[j], pCol[j], u0, prevV);
-                    batch.vertex(pX[j + 1], pY[j + 1], pZ[j + 1], pCol[j + 1], u1, prevV);
-                    batch.vertex(cX[j + 1], cY[j + 1], cZ[j + 1], cCol[j + 1], u1, v);
-                    batch.vertex(cX[j], cY[j], cZ[j], cCol[j], u0, v);
-                    quads++;
+                if (batch.reserveTubeBand(this, n * 4)) {
+                    for (int j = 0; j < n; j++) {
+                        float u0 = j * uStep;
+                        float u1 = (j + 1) * uStep;
+                        batch.writeReservedTubeVertex(pX[j], pY[j], pZ[j], pCol[j], u0, prevV);
+                        batch.writeReservedTubeVertex(pX[j + 1], pY[j + 1], pZ[j + 1], pCol[j + 1], u1, prevV);
+                        batch.writeReservedTubeVertex(cX[j + 1], cY[j + 1], cZ[j + 1], cCol[j + 1], u1, v);
+                        batch.writeReservedTubeVertex(cX[j], cY[j], cZ[j], cCol[j], u0, v);
+                    }
+                    quads += n;
+                } else {
+                    for (int j = 0; j < n; j++) {
+                        float u0 = j * uStep;
+                        float u1 = (j + 1) * uStep;
+                        batch.vertex(pX[j], pY[j], pZ[j], pCol[j], u0, prevV);
+                        batch.vertex(pX[j + 1], pY[j + 1], pZ[j + 1], pCol[j + 1], u1, prevV);
+                        batch.vertex(cX[j + 1], cY[j + 1], cZ[j + 1], cCol[j + 1], u1, v);
+                        batch.vertex(cX[j], cY[j], cZ[j], cCol[j], u0, v);
+                        quads++;
+                    }
                 }
             }
 
@@ -1253,6 +1265,7 @@ public final class VfxGeometry {
         if (!computeStripOffsets(surfaceAligned)) return 0;
         double core = Math.clamp(coreRatio, 0.14, 0.84);
         int quads = 0;
+        int cachedRow = -1, halo0 = 0, shoulder0 = 0, spine0 = 0;
         for (int row = 0; row < stripSize - 1; row++) {
             int c0 = stripColors[row], c1 = stripColors[row + 1];
             int a0 = ARGB.alpha(c0), a1 = ARGB.alpha(c1);
@@ -1261,14 +1274,17 @@ public final class VfxGeometry {
             if (!canEmitShape(6 * 4)) break;
             int corona0 = c0 & 0xFFFFFF;
             int corona1 = c1 & 0xFFFFFF;
-            int white0 = (c0 & 0xFF000000) | 0xFFFFFF;
-            int white1 = (c1 & 0xFF000000) | 0xFFFFFF;
-            int halo0 = withAlpha(ARGB.srgbLerp(0.06F, c0, white0), Math.round(a0 * 0.34F));
-            int halo1 = withAlpha(ARGB.srgbLerp(0.06F, c1, white1), Math.round(a1 * 0.34F));
-            int shoulder0 = withAlpha(ARGB.srgbLerp(0.46F, c0, white0), Math.round(a0 * 0.84F));
-            int shoulder1 = withAlpha(ARGB.srgbLerp(0.46F, c1, white1), Math.round(a1 * 0.84F));
-            int spine0 = ARGB.srgbLerp(0.92F, c0, white0);
-            int spine1 = ARGB.srgbLerp(0.92F, c1, white1);
+            // Reuse the preceding segment endpoint only for an adjacent row. Transparent gaps can skip rows.
+            if (cachedRow != row) {
+                int r = GLOW_LIFT[(c0 >>> 16) & 255], g = GLOW_LIFT[(c0 >>> 8) & 255], b = GLOW_LIFT[c0 & 255];
+                halo0 = (Math.round(a0 * 0.34F) << 24) | glowRgb(r, g, b, 0);
+                shoulder0 = (Math.round(a0 * 0.84F) << 24) | glowRgb(r, g, b, 8);
+                spine0 = (c0 & 0xFF000000) | glowRgb(r, g, b, 16);
+            }
+            int r = GLOW_LIFT[(c1 >>> 16) & 255], g = GLOW_LIFT[(c1 >>> 8) & 255], b = GLOW_LIFT[c1 & 255];
+            int halo1 = (Math.round(a1 * 0.34F) << 24) | glowRgb(r, g, b, 0);
+            int shoulder1 = (Math.round(a1 * 0.84F) << 24) | glowRgb(r, g, b, 8);
+            int spine1 = (c1 & 0xFF000000) | glowRgb(r, g, b, 16);
 
             stripQuad(batch, row, row + 1, -2.4, -1.0, corona0, halo0, corona1, halo1);
             stripQuad(batch, row, row + 1, -1.0, -core, halo0, shoulder0, halo1, shoulder1);
@@ -1276,9 +1292,31 @@ public final class VfxGeometry {
             stripQuad(batch, row, row + 1, 0.0, core, spine0, shoulder0, spine1, shoulder1);
             stripQuad(batch, row, row + 1, core, 1.0, shoulder0, halo0, shoulder1, halo1);
             stripQuad(batch, row, row + 1, 1.0, 2.4, halo0, corona0, halo1, corona1);
+            halo0 = halo1;
+            shoulder0 = shoulder1;
+            spine0 = spine1;
+            cachedRow = row + 1;
             quads += 6;
         }
         return quads;
+    }
+
+    // One entry per 8-bit channel: halo in the low byte, shoulder in the next, then spine.
+    // Generate with Minecraft's lerp so channel rounding stays identical.
+    private static final int[] GLOW_LIFT = glowLift();
+
+    private static int[] glowLift() {
+        int[] table = new int[256];
+        for (int i = 0; i < table.length; i++) {
+            table[i] = (ARGB.srgbLerp(0.06F, i, 255) & 255)
+                    | ((ARGB.srgbLerp(0.46F, i, 255) & 255) << 8)
+                    | ((ARGB.srgbLerp(0.92F, i, 255) & 255) << 16);
+        }
+        return table;
+    }
+
+    private static int glowRgb(int r, int g, int b, int shift) {
+        return (((r >>> shift) & 255) << 16) | (((g >>> shift) & 255) << 8) | ((b >>> shift) & 255);
     }
 
     private boolean computeStripOffsets(boolean surfaceAligned) {
@@ -1896,6 +1934,35 @@ public final class VfxGeometry {
                 colors = Arrays.copyOf(colors, colors.length * 2);
                 data = Arrays.copyOf(data, colors.length * 5);
             }
+            int i = vertexCount * 5;
+            data[i] = (float) x;
+            data[i + 1] = (float) y;
+            data[i + 2] = (float) z;
+            data[i + 3] = u;
+            data[i + 4] = v;
+            colors[vertexCount++] = color;
+        }
+
+        // The caller has already preflighted the entire band on this geometry.
+        // Do not bypass the per-quad path if the batch belongs to another owner or
+        // has an incomplete quad. A reserved band must be written in full.
+        private boolean reserveTubeBand(VfxGeometry expectedOwner, int vertices) {
+            if (owner != expectedOwner || (vertexCount & 3) != 0
+                    || owner.batchVertices + vertices > MAX_VERTICES_PER_EFFECT) return false;
+            if (owner.frame != null && !owner.frame.tryVertices(vertices)) return false;
+            int needed = vertexCount + vertices;
+            if (needed > colors.length) {
+                int capacity = colors.length * 2;
+                while (capacity < needed) capacity *= 2;
+                colors = Arrays.copyOf(colors, capacity);
+                data = Arrays.copyOf(data, capacity * 5);
+            }
+            owner.batchVertices += vertices;
+            droppingQuad = false;
+            return true;
+        }
+
+        private void writeReservedTubeVertex(double x, double y, double z, int color, float u, float v) {
             int i = vertexCount * 5;
             data[i] = (float) x;
             data[i + 1] = (float) y;

@@ -427,13 +427,14 @@ public final class VdfJsonReader {
                         path + ".parameterization", "Expected PARAMETRIC or ARC_LENGTH");
                 JsonArray segs = arr(o, "segments", path + ".segments");
                 boolean byDistance = parameterization.equals("ARC_LENGTH");
-                String orientationMode = optStr(o, "orientationMode", "REFERENCE_UP", path + ".orientationMode")
-                        .toUpperCase(Locale.ROOT);
-                require(orientationMode.equals("REFERENCE_UP") || orientationMode.equals("TRANSPORT"),
-                        path + ".orientationMode", "Expected REFERENCE_UP or TRANSPORT");
-                boolean transport = orientationMode.equals("TRANSPORT");
+                String orientation = optStr(o, "orientationMode", "REFERENCE_UP", path + ".orientationMode");
+                String orientationMode = orientation.toUpperCase(Locale.ROOT); // Preserve legacy case handling.
+                boolean closed = orientation.equals("TRANSPORT_CLOSED");
+                boolean transport = closed || orientationMode.equals("TRANSPORT");
+                require(orientationMode.equals("REFERENCE_UP") || transport, path + ".orientationMode",
+                        "Expected REFERENCE_UP, TRANSPORT or TRANSPORT_CLOSED");
                 require(!(byDistance || transport) || segs.size() <= ArcLengthBezier.MAX_SEGMENTS, path + ".segments",
-                        "ARC_LENGTH and TRANSPORT support at most " + ArcLengthBezier.MAX_SEGMENTS + " segments");
+                        "ARC_LENGTH and transport modes support at most " + ArcLengthBezier.MAX_SEGMENTS + " segments");
                 List<PathSpec.BezierSegment> list = new ArrayList<>(segs.size());
                 for (int i = 0; i < segs.size(); i++) {
                     String sp = path + ".segments[" + i + "]";
@@ -449,7 +450,7 @@ public final class VdfJsonReader {
                 var bezier = new PathSpec.Bezier(space, list);
                 if (!byDistance && !transport) yield bezier;
                 try {
-                    if (transport) yield new TransportedBezier(bezier, byDistance);
+                    if (transport) yield new TransportedBezier(bezier, byDistance, closed);
                     yield new ArcLengthBezier(bezier);
                 } catch (VdfException ex) {
                     throw new VdfException("DEF_PATH", path + "." + ex.path(), ex.getMessage());

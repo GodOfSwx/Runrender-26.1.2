@@ -104,4 +104,68 @@ final class VfxFrameCaptureTest {
         assertEquals("31", data.get(2).get(23));
         assertEquals(List.of("1", "90", "20"), data.get(2).subList(25, 28));
     }
+    @Test
+    void optionalVolumeSampleSurvivesLastRowAndGpuCancellation() throws Exception {
+        var trace = new VfxFrameCapture(1);
+        var volume = new VfxVolumeFrameSample();
+        trace.start(true);
+        assertTrue(trace.isRecordingVolume());
+        cpu(trace, 900, 3, 70, true, VfxFrameCapture.GPU_PENDING, 4);
+        assertTrue(trace.isFull());
+        assertFalse(trace.isRecordingVolume());
+        volume.recordExtract(30);
+        volume.recordSlice(21, 0, 60, true);
+        volume.recordRaymarch(8, 6, 0, 0, 2, false, false);
+        volume.recordRaymarch(9, 5, 2, 1, 3, true, true);
+        trace.recordVolume(900, 2, volume); // Wrong epoch.
+        assertEquals(java.util.Collections.nCopies(12, "0"), csv(trace).get(1).subList(28, 40));
+        trace.recordVolume(900, 3, volume);
+        trace.cancelGpu(900, 3);
+        var rows = csv(trace);
+        assertEquals(40, rows.getFirst().size());
+        assertEquals("canceled", rows.get(1).get(19));
+        assertEquals(List.of("30", "21", "0", "60", "1", "17", "11", "2", "1", "2", "3", "1"),
+                rows.get(1).subList(28, 40));
+
+        trace.discard();
+        trace.start();
+        cpu(trace, 901, 3, 80, true, VfxFrameCapture.GPU_NONE, 0);
+        trace.recordVolume(901, 3, volume);
+        assertEquals(28, csv(trace).get(1).size());
+    }
+
+    @Test
+    void geometryAndVolumeColumnsCombineWithoutChangingGpuJoin() throws Exception {
+        var trace = new VfxFrameCapture(1);
+        var geometry = new VfxGeometryFrameSample();
+        var volume = new VfxVolumeFrameSample();
+        trace.start(true, true);
+        assertTrue(trace.isRecordingGeometry());
+        cpu(trace, 950, 5, 100, false, VfxFrameCapture.GPU_PENDING, 4);
+        assertFalse(trace.isRecordingGeometry()); // Final CPU row reached capacity.
+        geometry.recordTime(VfxGeometryFrameSample.ELEMENTS, 24);
+        geometry.recordTime(VfxGeometryFrameSample.ELEMENT_MESH, 11);
+        geometry.recordTime(VfxGeometryFrameSample.TRAIL, 38);
+        geometry.recordCounts(7, 12, 3, 2, 18, 24);
+        trace.recordGeometry(950, 4, geometry);
+        assertEquals(java.util.Collections.nCopies(15, "0"), csv(trace).get(1).subList(40, 55));
+        trace.recordGeometry(950, 5, geometry);
+        volume.recordExtract(15);
+        trace.recordVolume(950, 5, volume);
+        trace.recordGpu(950, 5, 0, 0, 49, 0);
+        var rows = csv(trace);
+        assertEquals("volume_extract_cpu_ns", rows.getFirst().get(28));
+        assertEquals("geom_pose_cpu_ns", rows.getFirst().get(40));
+        assertEquals("49", rows.get(1).get(23));
+        assertEquals("15", rows.get(1).get(28));
+        assertEquals(List.of("0", "24", "11", "0", "0", "0", "0", "38", "0",
+                "7", "12", "3", "2", "18", "24"), rows.get(1).subList(40, 55));
+
+        trace.discard();
+        trace.start(true);
+        cpu(trace, 951, 5, 200, false, VfxFrameCapture.GPU_NONE, 0);
+        trace.recordGeometry(951, 5, geometry);
+        assertEquals(40, csv(trace).get(1).size()); // Volume-only format remains fixed.
+    }
+
 }
