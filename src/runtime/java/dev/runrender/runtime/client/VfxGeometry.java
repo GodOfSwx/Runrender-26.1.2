@@ -1161,6 +1161,8 @@ public final class VfxGeometry {
             double cx = strip[i], cy = strip[i + 1], cz = strip[i + 2];
             double radius = Math.max(0.0, strip[i + 3] * 0.5);
             int baseColor = stripColors[row];
+            int alpha = baseColor & 0xFF000000;
+            int red = (baseColor >>> 16) & 0xFF, green = (baseColor >>> 8) & 0xFF, blue = baseColor & 0xFF;
             for (int j = 0; j < n; j++) {
                 double cos = tubeCos[j], sin = tubeSin[j];
                 double nx = cos * side.x + sin * tubeBinormal.x;
@@ -1170,7 +1172,9 @@ public final class VfxGeometry {
                 cY[j] = cy + ny * radius;
                 cZ[j] = cz + nz * radius;
                 double ndotl = nx * TUBE_LIGHT_X + ny * TUBE_LIGHT_Y + nz * TUBE_LIGHT_Z;
-                cCol[j] = shadeTubeVertex(baseColor, 0.68 + 0.32 * ndotl);
+                double twiceShade = 2.0 * Math.clamp(0.68 + 0.32 * ndotl, 0.25, 1.0);
+                cCol[j] = alpha | (roundTubeChannel(red, twiceShade) << 16)
+                        | (roundTubeChannel(green, twiceShade) << 8) | roundTubeChannel(blue, twiceShade);
             }
             cX[n] = cX[0];
             cY[n] = cY[0];
@@ -1250,6 +1254,13 @@ public final class VfxGeometry {
         if (tangent.lengthSquared() < 1e-12) return false;
         tangent.normalize();
         return true;
+    }
+
+    // For nonnegative channel * shade <= 255, truncating at twice the scale
+    // preserves the half-bit exactly. Add it before shifting, so even a value
+    // one ulp below 0.5 rounds down, just as Math.round(double) does.
+    private static int roundTubeChannel(int channel, double twiceShade) {
+        return ((int) (channel * twiceShade) + 1) >>> 1;
     }
 
     private static int shadeTubeVertex(int argb, double shade) {
