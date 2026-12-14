@@ -2,6 +2,7 @@ package dev.runrender.runtime.server;
 
 import com.mojang.authlib.GameProfile;
 import dev.runrender.engine.definition.SkillJsonReader;
+import dev.runrender.engine.rules.OrbitMotionMath;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -31,6 +32,7 @@ public final class StageLifecycleAuditGameTest {
         player.setPos(Vec3.atBottomCenterOf(test.absolutePos(new BlockPos(0, 155, 0))));
         player.setYRot(0);
         player.yRotO = 0;
+        player.setYHeadRot(0);
         player.setXRot(0);
         for (int count : new int[]{2, 3, 4, 6}) {
             assertRing(test, player, count, 360, false);
@@ -58,9 +60,12 @@ public final class StageLifecycleAuditGameTest {
         var st = new EngineServerState();
         long now = test.getLevel().getGameTime();
         try {
+            Vec3 view = player.getViewVector(1.0f);
+            double baseYaw = OrbitMotionMath.baseYawDegFromDir(view.x, view.z);
             test.assertTrue(StageRunner.launch(st, player, skill, 1, -1, now), "Orbit fixture admitted");
             if (transition) {
                 var first = st.activeStages.getFirst();
+                baseYaw = OrbitMotionMath.baseYawDegFromDir(first.dirX, first.dirZ);
                 test.assertTrue(StageRunner.switchToStage(st, first, player, first.stage().transitions().onExpire(), now + 1),
                         "Orbit stage transition admitted all siblings");
             }
@@ -68,10 +73,13 @@ public final class StageLifecycleAuditGameTest {
             for (int i = 0; i < count; i++) {
                 var inst = st.activeStages.get(i);
                 double phase = spread == 360 ? 360.0 * i / count : -spread / 2.0 + spread * i / (double) (count - 1);
-                double angle = Math.toRadians(30 + phase);
-                test.assertTrue(Math.abs(inst.posX - player.getX() + 2 * Math.sin(angle)) < 1e-5
-                                && Math.abs(inst.posZ - player.getZ() - 2 * Math.cos(angle)) < 1e-5,
-                        "Orbit must apply the slot angle once: count=" + count + " slot=" + i + " transition=" + transition);
+                double angle = Math.toRadians(baseYaw + 30 + phase);
+                double dx = inst.posX - player.getX();
+                double dz = inst.posZ - player.getZ();
+                test.assertTrue(Math.abs(dx + 2 * Math.sin(angle)) < 1e-5
+                                && Math.abs(dz - 2 * Math.cos(angle)) < 1e-5,
+                        "Orbit must apply the slot angle once: count=" + count + " slot=" + i + " transition=" + transition
+                                + " yaw=" + baseYaw + " actual=(" + dx + "," + dz + ")");
             }
         } finally {
             for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
