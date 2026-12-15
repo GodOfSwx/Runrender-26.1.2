@@ -165,8 +165,11 @@ tasks.named('processTestResources') {
     }
 }
 
-tasks.named('test') {
+def playbackAllocationMethod = 'dev.runrender.runtime.client.PlaybackAllocationTest.playbackAndSubmittedGeometryAllocateZeroBytesAfterWarmup'
+
+tasks.named('test', Test) {
     useJUnitPlatform()
+    filter.excludeTestsMatching(playbackAllocationMethod)
     def geometryFixture = providers.gradleProperty('geometryFixture')
     if (geometryFixture.isPresent()) {
         def fixtureZip = file(geometryFixture.get())
@@ -178,8 +181,30 @@ tasks.named('test') {
     }
 }
 
+// ModDev configures a single JUnit target. Reuse its Minecraft bootstrap, but
+// run the exact-zero contract in a separate interpreted worker, like Core does.
+def runtimeTest = tasks.named('test', Test)
+def runtimeAllocationTest = tasks.register('runtimeAllocationTest', Test) {
+    group = 'verification'
+    description = 'Checks exactly zero steady-state playback allocations without JIT interference.'
+    def configuredTest = runtimeTest.get()
+    testClassesDirs = configuredTest.testClassesDirs
+    classpath = configuredTest.classpath
+    javaLauncher.set(configuredTest.javaLauncher)
+    workingDir = configuredTest.workingDir
+    systemProperties(configuredTest.systemProperties)
+    jvmArgs(configuredTest.jvmArgs)
+    jvmArgumentProviders.addAll(configuredTest.jvmArgumentProviders)
+    inputs.files(tasks.named('prepareNeoForgeTestFiles'))
+    useJUnitPlatform()
+    filter.includeTestsMatching(playbackAllocationMethod)
+    jvmArgs '-Xint'
+    testLogging.exceptionFormat = 'full'
+    shouldRunAfter runtimeTest
+}
+
 tasks.named('check') {
-    dependsOn ':core:check', ':engine:check', ':packlint:check'
+    dependsOn ':core:check', ':engine:check', ':packlint:check', runtimeAllocationTest
 }
 
 tasks.named('jar', Jar) {
