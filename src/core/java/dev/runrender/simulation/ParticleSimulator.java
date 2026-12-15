@@ -27,6 +27,7 @@ public final class ParticleSimulator {
     private final double[] rotX, rotY, rotZ;
     private final double[] angVx, angVy, angVz;
     private final double[] meshBasis;
+    private final Orientation.RollCache meshRolls = new Orientation.RollCache();
     private final double[] age, lifetime;
     private final EmitterSpec.Spec[] pEmitter;
     private final VisualSpec.MaterialSpec[] pMaterial;
@@ -243,7 +244,7 @@ public final class ParticleSimulator {
             if (velocityOriented) {
                 // Authored spin remains a physical roll even when translation reaches zero.
                 if (angVz[i] != 0.0) {
-                    Orientation.rotateAxisColumnRoll(meshBasis, i * 9, mesh.forwardAxis(), angVz[i] * dt);
+                    meshRolls.rotate(meshBasis, i * 9, mesh.forwardAxis(), angVz[i] * dt);
                 }
             } else {
                 rotX[i] += angVx[i] * dt;
