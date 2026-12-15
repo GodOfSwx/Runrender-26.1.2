@@ -157,6 +157,14 @@ dependencies {
     }
 }
 
+tasks.named('processTestResources') {
+    // NeoForge runs JUnit from a separate game directory. Exercise the real audit pack fixtures.
+    from('packs/audit-client-motion/assets/doma_audit') {
+        include 'vdf/texture_alpha.vdf.json', 'models/vfx/alpha_card.obj'
+        into 'fixtures/audit-client-motion'
+    }
+}
+
 tasks.named('test') {
     useJUnitPlatform()
     def geometryFixture = providers.gradleProperty('geometryFixture')

@@ -16,8 +16,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Optional;
 
@@ -33,9 +32,8 @@ final class GpuMeshTextureAlphaTest {
     }
 
     @Test void auditCardsWithOpaqueTintUseReadOnlyDepthAndSortBackToFrontFromEitherSide() throws IOException {
-        var assets = Path.of("packs/audit-client-motion/assets/doma_audit");
-        var def = VdfJsonReader.load(Files.readString(assets.resolve("vdf/texture_alpha.vdf.json")));
-        var card = ObjMesh.parse(Files.readString(assets.resolve("models/vfx/alpha_card.obj")), null, false);
+        var def = VdfJsonReader.load(readFixture("vdf/texture_alpha.vdf.json"));
+        var card = ObjMesh.parse(readFixture("models/vfx/alpha_card.obj"), null, false);
         ObjMeshCache.putForTest(Identifier.parse("doma_audit:models/vfx/alpha_card.obj"), false, card);
         var effect = new VfxPlayback(1, Identifier.parse(def.id()), def, null, false, -1, false,
                 Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
@@ -108,6 +106,14 @@ final class GpuMeshTextureAlphaTest {
         ObjMeshCache.clear();
         assertTrue(GpuMeshCache.needsTranslucentPass(draw, bound, valid));
         assertEquals(2, opens);
+    }
+
+    private static String readFixture(String relative) throws IOException {
+        try (var resource = GpuMeshTextureAlphaTest.class
+                .getResourceAsStream("/fixtures/audit-client-motion/" + relative)) {
+            assertNotNull(resource, "Missing audit client fixture " + relative);
+            return new String(resource.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     private static VfxGeometry.GpuMeshDraw opaqueDraw() {
