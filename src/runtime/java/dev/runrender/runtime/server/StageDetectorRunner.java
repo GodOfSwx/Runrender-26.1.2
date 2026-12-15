@@ -84,6 +84,17 @@ final class StageDetectorRunner {
         return null;
     }
 
+    /** Resolve a ranked index from a non-compacted radial candidate list without rescanning nearby. */
+    static LivingEntity findOrderedTarget(List<Entity> nearby, int candidateIndex, int entityId) {
+        // The world query keeps only living entities, so collectCandidates preserves their indices.
+        // Verify identity before using that correspondence if candidate collection changes.
+        if (candidateIndex >= 0 && candidateIndex < nearby.size()
+                && nearby.get(candidateIndex) instanceof LivingEntity target && target.getId() == entityId) {
+            return target;
+        }
+        return findEntityById(nearby, entityId);
+    }
+
     static void resolveImpact(
             EngineServerState st, ServerLevel level, UUID casterUuid, Entity caster,
             SkillSpec spec, SkillStageSpec stage, double chargeRatio,
@@ -169,7 +180,9 @@ final class StageDetectorRunner {
                 for (int k = 0; k < count; k++) {
                     int candIdx = scratch.indices[k];
                     var cand = scratch.candidates.get(candIdx);
-                    LivingEntity target = findEntityById(nearby, cand.id());
+                    LivingEntity target = det.chain().active()
+                            ? findEntityById(nearby, cand.id())
+                            : findOrderedTarget(nearby, candIdx, cand.id());
                     if (target == null) continue;
                     double dist = Math.sqrt(target.getBoundingBox().distanceToSqr(hitPos));
                     double casterDist = caster != null ? caster.position().distanceTo(target.getBoundingBox().getCenter()) : dist;
@@ -324,7 +337,8 @@ final class StageDetectorRunner {
                 playCue(inst.level, inst.posX, inst.posY, inst.posZ, fx.sounds().pulseSound(), SoundEvents.BREEZE_WHIRL, 0.5f, 1.1f);
             }
             for (int k = 0; k < count; k++) {
-                LivingEntity target = findEntityById(nearby, scratch.candidates.get(scratch.indices[k]).id());
+                int candIdx = scratch.indices[k];
+                LivingEntity target = findOrderedTarget(nearby, candIdx, scratch.candidates.get(candIdx).id());
                 if (target == null) continue;
                 Vec3 tc = target.getBoundingBox().getCenter();
                 double dist = det.shape() == DetectorSpec.Shape.CYLINDER

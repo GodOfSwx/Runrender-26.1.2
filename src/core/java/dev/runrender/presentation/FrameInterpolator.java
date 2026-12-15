@@ -16,9 +16,37 @@ public final class FrameInterpolator {
     private final double[] tmpQuatB = new double[4];
 
     public void interpolate(RenderSnapshot prev, RenderSnapshot curr, double alpha, RenderSnapshot out) {
-        double t = Math.clamp(alpha, 0.0, 1.0);
+        interpolate(prev, curr, Math.clamp(alpha, 0.0, 1.0), out, false);
+    }
+
+    /**
+     * Extraction-only scratch for mesh selection. Never publish the selection snapshot:
+     * it carries current (not interpolated) velocity bases. Resolve each drawn velocity
+     * mesh before mutating either source snapshot or starting a new sample.
+     */
+    public static final class MeshSelection {
+        private final FrameInterpolator sampler = new FrameInterpolator();
+        private ParticleBuffer prev, curr;
+        private double t;
+
+        public void prepare(RenderSnapshot previous, RenderSnapshot current, double alpha, RenderSnapshot scratch) {
+            prev = previous.particles();
+            curr = current.particles();
+            t = Math.clamp(alpha, 0.0, 1.0);
+            sampler.interpolate(previous, current, t, scratch, true);
+        }
+
+        /** Index is in current snapshot order, not grant order. Match ParticleBuffer.add's float rounding. */
+        public void resolveVelocityBasis(int i, double[] basis) {
+            int match = prev.findMatching(curr.poolIndex(i), curr.spawnEpoch(i), curr.phaseVisit(i));
+            sampler.velocityBasis(prev, curr, match, i, t);
+            for (int k = 0; k < 9; k++) basis[k] = (float) sampler.tmpBasis[k];
+        }
+    }
+
+    private void interpolate(RenderSnapshot prev, RenderSnapshot curr, double t, RenderSnapshot out, boolean selection) {
         interpolateElements(prev.elements(), curr.elements(), t, out.elements());
-        interpolateParticles(prev.particles(), curr.particles(), t, out.particles());
+        interpolateParticles(prev.particles(), curr.particles(), t, out.particles(), selection);
         interpolateTrails(prev.trails(), curr.trails(), t, out.trails());
         interpolateRibbons(prev.ribbons(), curr.ribbons(), t, out.ribbons());
         interpolateVolumes(prev.volumes(), curr.volumes(), t, out.volumes());
@@ -127,7 +155,8 @@ public final class FrameInterpolator {
         }
     }
 
-    private void interpolateParticles(ParticleBuffer prev, ParticleBuffer curr, double t, ParticleBuffer out) {
+    private void interpolateParticles(ParticleBuffer prev, ParticleBuffer curr, double t, ParticleBuffer out,
+                                      boolean selection) {
         out.clear();
         int n = curr.count();
         for (int i = 0; i < n; i++) {
@@ -150,20 +179,23 @@ public final class FrameInterpolator {
             byte orientation = curr.orientMode(i);
             double[] outBasis = null;
             if (orientation == ParticleBuffer.ORIENT_VELOCITY) {
-                if (canLerp && prev.orientMode(prevIdx) == ParticleBuffer.ORIENT_VELOCITY) {
-                    copyBasis(prev.rawBasis(), prevIdx * 9, tmpParticleBasisA);
-                    copyBasis(curr.rawBasis(), i * 9, tmpParticleBasisB);
-                    slerpBasis(tmpParticleBasisA, 0, tmpParticleBasisB, 0, t,
-                            tmpQuatA, tmpQuatB, tmpBasis, 0);
-                } else {
-                    copyBasis(curr.rawBasis(), i * 9, tmpBasis);
-                }
+                velocityBasis(prev, curr, selection ? -1 : prevIdx, i, t);
                 outBasis = tmpBasis;
             }
             out.add(pIdx, epoch, visit, curr.additive(i), curr.texture(i), x, y, z,
                     size, red, green, blue, alpha, curr.meshResource(i), rx, ry, rz,
                     curr.meshShading(i), curr.meshRim(i), curr.meshFlipV(i),
                     curr.u0(i), curr.v0(i), curr.u1(i), curr.v1(i), orientation, outBasis, 0);
+        }
+    }
+
+    private void velocityBasis(ParticleBuffer prev, ParticleBuffer curr, int match, int i, double t) {
+        if (match >= 0 && prev.orientMode(match) == ParticleBuffer.ORIENT_VELOCITY) {
+            copyBasis(prev.rawBasis(), match * 9, tmpParticleBasisA);
+            copyBasis(curr.rawBasis(), i * 9, tmpParticleBasisB);
+            slerpBasis(tmpParticleBasisA, 0, tmpParticleBasisB, 0, t, tmpQuatA, tmpQuatB, tmpBasis, 0);
+        } else {
+            copyBasis(curr.rawBasis(), i * 9, tmpBasis);
         }
     }
 

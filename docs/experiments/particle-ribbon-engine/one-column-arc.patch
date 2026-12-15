@@ -1,0 +1,88 @@
+diff --git a/src/core/java/dev/runrender/model/Orientation.java b/src/core/java/dev/runrender/model/Orientation.java
+index 1720ab0..9bcf636 100644
+--- a/src/core/java/dev/runrender/model/Orientation.java
++++ b/src/core/java/dev/runrender/model/Orientation.java
+@@ -161,7 +161,10 @@ public final class Orientation {
+         }
+         if (sinSq <= 1e-24) return;
+         double sin = Math.sqrt(sinSq), invSin = 1.0 / sin;
+-        rotateAroundAxis(basis, offset, ax * invSin, ay * invSin, az * invSin, dot, sin);
++        // Reprojection overwrites the forward column and reconstructs the other transverse
++        // column by a cross product. Only its first transverse input survives the rotation.
++        rotateColumn(basis, offset + firstOtherColumn(forward),
++                ax * invSin, ay * invSin, az * invSin, dot, sin, 1.0 - dot);
+         orthonormalizeWithForward(basis, offset, forward, tx, ty, tz);
+     }
+
+@@ -170,17 +173,23 @@ public final class Orientation {
+     ) {
+         double oneMinusCos = 1.0 - cos;
+         for (int column = 0; column < 9; column += 3) {
+-            double vx = basis[offset + column], vy = basis[offset + column + 1], vz = basis[offset + column + 2];
+-            double crossX = ay * vz - az * vy;
+-            double crossY = az * vx - ax * vz;
+-            double crossZ = ax * vy - ay * vx;
+-            double along = ax * vx + ay * vy + az * vz;
+-            basis[offset + column] = vx * cos + crossX * sin + ax * along * oneMinusCos;
+-            basis[offset + column + 1] = vy * cos + crossY * sin + ay * along * oneMinusCos;
+-            basis[offset + column + 2] = vz * cos + crossZ * sin + az * along * oneMinusCos;
++            rotateColumn(basis, offset + column, ax, ay, az, cos, sin, oneMinusCos);
+         }
+     }
+
++    private static void rotateColumn(
++            double[] basis, int index, double ax, double ay, double az, double cos, double sin, double oneMinusCos
++    ) {
++        double vx = basis[index], vy = basis[index + 1], vz = basis[index + 2];
++        double crossX = ay * vz - az * vy;
++        double crossY = az * vx - ax * vz;
++        double crossZ = ax * vy - ay * vx;
++        double along = ax * vx + ay * vy + az * vz;
++        basis[index] = vx * cos + crossX * sin + ax * along * oneMinusCos;
++        basis[index + 1] = vy * cos + crossY * sin + ay * along * oneMinusCos;
++        basis[index + 2] = vz * cos + crossZ * sin + az * along * oneMinusCos;
++    }
++
+     private static void orthonormalizeWithForward(
+             double[] basis, int offset, int forward, double fx, double fy, double fz
+     ) {
+diff --git a/src/core/test/java/dev/runrender/ParticleVelocityOrientationTest.java b/src/core/test/java/dev/runrender/ParticleVelocityOrientationTest.java
+index a724a87..2ab1d2b 100644
+--- a/src/core/test/java/dev/runrender/ParticleVelocityOrientationTest.java
++++ b/src/core/test/java/dev/runrender/ParticleVelocityOrientationTest.java
+@@ -39,6 +39,35 @@ final class ParticleVelocityOrientationTest {
+         }
+     }
+
++    @Test
++    void ordinaryTurnProjectsTheRotatedFirstTransverseColumnAtTheRequestedOffset() {
++        for (EmitterSpec.MeshForwardAxis axis : new EmitterSpec.MeshForwardAxis[]{
++                AXES[0], AXES[1], AXES[2], null}) {
++            double[] basis = new double[11];
++            basis[0] = 17;
++            basis[10] = -17;
++            int forward = axis == AXES[0] ? 0 : axis == AXES[1] ? 3 : 6;
++            int kept = forward == 0 ? 3 : 0;
++            int rebuilt = 9 - forward - kept;
++            basis[1 + forward + 2] = 1;
++            basis[1 + kept] = 3;
++            basis[1 + kept + 1] = 4;
++            basis[1 + rebuilt] = Double.NaN;
++
++            Orientation.alignBasisShortestArc(basis, 1, axis, 1, 0, 0);
++
++            // +Z to +X rotates (3,4,0) to (0,4,-3); the discarded column is never needed.
++            assertEquals(17, basis[0]);
++            assertEquals(-17, basis[10]);
++            assertEquals(1, basis[1 + forward]);
++            assertEquals(0, basis[1 + kept]);
++            assertEquals(0.8, basis[1 + kept + 1]);
++            assertEquals(-0.6, basis[1 + kept + 2]);
++            assertEquals(forward == 3 ? -0.6 : 0.6, basis[1 + rebuilt + 1]);
++            assertEquals(forward == 3 ? -0.8 : 0.8, basis[1 + rebuilt + 2]);
++        }
++    }
++
+     @Test
+     void poleThresholdAndAntipodalTurnsKeepTheFullBasisContinuousAndFinite() {
+         for (EmitterSpec.MeshForwardAxis axis : AXES) {

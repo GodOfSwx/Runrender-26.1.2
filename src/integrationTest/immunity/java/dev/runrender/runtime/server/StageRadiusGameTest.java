@@ -29,6 +29,8 @@ public final class StageRadiusGameTest {
                 () -> (Consumer<GameTestHelper>) test -> burstRadius(test, false));
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:burst_radius_recast"),
                 () -> (Consumer<GameTestHelper>) test -> burstRadius(test, true));
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:ordered_radial_targets"),
+                () -> (Consumer<GameTestHelper>) StageRadiusGameTest::orderedRadialTargets);
     }
 
     private static FakePlayer caster(GameTestHelper test) {
@@ -100,6 +102,69 @@ public final class StageRadiusGameTest {
                         for (var live : st.activeStages) VfxServerRuntime.stop(live.vfxInstanceId);
                     }
                 }
+            }
+        }
+        test.succeed();
+    }
+
+    private static void orderedRadialTargets(GameTestHelper test) {
+        var player = caster(test);
+        var level = test.getLevel();
+        long now = level.getGameTime();
+        var origin = Vec3.atBottomCenterOf(test.absolutePos(new BlockPos(1, 154, 1)));
+        var aim = new Vec3(0, 0, 1);
+        for (String mode : List.of("POINT_SPHERE", "CYLINDER", "impact")) {
+            var st = new EngineServerState();
+            var skill = SkillJsonReader.parseSkill("""
+                    {"schema_version":2,"id":"test:ordered_radial","stage":{
+                     "motion":{"mode":"STATIONARY","cast_range":0,"ground":{"anchor_to_surface":false}},
+                     "detector":{"shape":"%s","radius":2,"max_targets":1,"radial_falloff":false},
+                     "cadence":{"mode":"PERIODIC","duration_ticks":10,"interval_ticks":5},
+                     "effects":{"damage":2,"direct_hit_bonus":1}},
+                     "vfx":{"asset":"runrender:void_orb_drop"}}
+                    """.formatted(mode.equals("impact") ? "POINT_SPHERE" : mode));
+            var first = test.spawnWithNoFreeWill(EntityType.COW, 1, 154, 1);
+            var second = test.spawnWithNoFreeWill(EntityType.COW, 1, 154, 1);
+            var winner = first.getId() < second.getId() ? first : second;
+            var loser = winner == first ? second : first;
+            try {
+                // Test fallback against deliberately misaligned indices, independently of world query order.
+                test.assertTrue(StageDetectorRunner.findOrderedTarget(List.of(loser, winner), 0, winner.getId()) == winner,
+                        "Wrong ID at selected index must fall back to ID lookup");
+                test.assertTrue(StageDetectorRunner.findOrderedTarget(List.of(winner, loser), 2, winner.getId()) == winner,
+                        "Out-of-range index must fall back to ID lookup");
+                test.assertTrue(StageDetectorRunner.findOrderedTarget(List.of(loser), 0, winner.getId()) == null,
+                        "Missing ID must not hit another entity");
+
+                test.assertTrue(StageRunner.launch(st, player, skill, 1, -1, now, origin, aim, null, null),
+                        "Launch " + mode);
+                var inst = st.activeStages.getFirst();
+                var center = new Vec3(inst.posX, inst.posY, inst.posZ);
+                first.setPos(center.add(0, 0, 1));
+                second.setPos(center.add(0, 0, 1));
+                float hp = winner.getHealth();
+                float loserHp = loser.getHealth();
+                // Invoke the gameplay detector with an outer borrow, as nested hit handlers can do.
+                var outer = st.acquireDetectorScratch();
+                try {
+                    outer.indices[0] = 321;
+                    if (mode.equals("impact")) {
+                        StageDetectorRunner.resolveImpact(st, level, player.getUUID(), player, skill, inst.stage(), 1,
+                                center, aim, winner.getId(), inst, StageRunner.LOGGER);
+                    } else {
+                        StageDetectorRunner.stepPeriodicOrWallPulse(st, inst, player, now, true, StageRunner.LOGGER);
+                    }
+                    test.assertValueEqual(321, outer.indices[0], "Nested detector keeps caller's scratch: " + mode);
+                } finally {
+                    st.releaseDetectorScratch();
+                }
+                test.assertValueEqual(hp - (mode.equals("impact") ? 3 : 2), winner.getHealth(),
+                        "Smallest entity ID wins the distance tie: " + mode);
+                test.assertValueEqual(loserHp, loser.getHealth(), "Target cap still limits tied hits: " + mode);
+            } finally {
+                first.discard();
+                second.discard();
+                for (var inst : st.activeStages) VfxServerRuntime.stop(inst.vfxInstanceId);
             }
         }
         test.succeed();

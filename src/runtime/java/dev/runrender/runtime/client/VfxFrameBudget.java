@@ -12,6 +12,7 @@ final class VfxFrameBudget {
     static final int RAYMARCH_QUADS = 12;
 
     ParticleMeshPlan particleMeshes;
+    boolean deferredParticleBasis = Boolean.getBoolean("runrender.deferredParticleBasis");
 
     int remainingGpuDraws() { return MAX_GPU_DRAWS - gpuDraws; }
     int remainingGpuMeshQuads() { return (MAX_VERTICES - vertices) / 4; }

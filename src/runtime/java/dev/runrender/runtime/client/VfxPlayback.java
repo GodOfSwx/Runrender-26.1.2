@@ -47,6 +47,8 @@ public final class VfxPlayback {
     private final DynamicSpace space;
     private final WorkbenchAnchor editingAnchor;
     private final RenderSnapshot interp;
+    private FrameInterpolator.MeshSelection meshSelection;
+    private boolean deferVelocityBasis;
     private int radialEstimate = -1;
     private double cullExtent = -1;
     private final RenderSnapshot[] subSnapshots = new RenderSnapshot[SUBSTEPS_PER_TICK + 1];
@@ -826,6 +828,10 @@ public final class VfxPlayback {
         return dx * dx + dy * dy + dz * dz;
     }
 
+    int estimateParticleCount() {
+        return session.currentSnapshot().particles().count();
+    }
+
     /** The last tick is a cheap density estimate. Interpolated draws still check the exact budget. */
     int estimateRadials() {
         if (radialEstimate >= 0) return radialEstimate;
@@ -860,7 +866,17 @@ public final class VfxPlayback {
             int subIdx = Math.min(SUBSTEPS_PER_TICK - 1, (int) scaled);
             double subAlpha = Math.clamp(scaled - subIdx, 0.0, 1.0);
             long splitStart = VfxPerfMonitor.beginSample();
-            session.sampleBetween(subSnapshots[subIdx], subSnapshots[subIdx + 1], subAlpha, interp);
+            // ParticleMeshPlan consumes the same private sample synchronously in finish().
+            // Keep eager interpolation for entity/Orbit poses, vanilla and non-planned draws.
+            deferVelocityBasis = frame != null && frame.particleMeshes != null && frame.particleMeshes.deferVelocityBasis
+                    && useGpuMeshes && space.anchorEntityId < 0 && space.orbitMotion == null
+                    && subSnapshots[subIdx + 1].particles().count() > 0;
+            if (deferVelocityBasis) {
+                if (meshSelection == null) meshSelection = new FrameInterpolator.MeshSelection();
+                meshSelection.prepare(subSnapshots[subIdx], subSnapshots[subIdx + 1], subAlpha, interp);
+            } else {
+                session.sampleBetween(subSnapshots[subIdx], subSnapshots[subIdx + 1], subAlpha, interp);
+            }
             long splitAfterSample = splitStart != 0L ? System.nanoTime() : 0L;
             long geomMark = VfxPerfMonitor.beginGeometrySample(splitAfterSample);
             if (session.state() != SkillSession.State.PAUSED) {
@@ -1138,8 +1154,13 @@ public final class VfxPlayback {
 
     private void setParticleBasis(ParticleBuffer pb, int i) {
         if (pb.orientMode(i) == ParticleBuffer.ORIENT_VELOCITY) {
-            float[] basis = pb.rawBasis();
-            for (int k = 0; k < 9; k++) particleBasis[k] = basis[i * 9 + k];
+            // Shared by plan winners and immediate non-triangle fallback.
+            if (deferVelocityBasis) {
+                meshSelection.resolveVelocityBasis(i, particleBasis);
+            } else {
+                float[] basis = pb.rawBasis();
+                for (int k = 0; k < 9; k++) particleBasis[k] = basis[i * 9 + k];
+            }
         } else {
             Orientation.setIdentity(particleBasis, 0);
             Orientation.rotateEuler(particleBasis, 0, pb.rotX(i), pb.rotY(i), pb.rotZ(i));

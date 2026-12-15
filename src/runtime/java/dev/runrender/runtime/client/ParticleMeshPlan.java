@@ -17,11 +17,27 @@ final class ParticleMeshPlan {
     private final int[] quads = new int[CAP];
     private final PlaybackFrustum frustum;
     private int group, size;
+    boolean deferVelocityBasis;
 
     ParticleMeshPlan(int groups, PlaybackFrustum frustum) {
         this.frustum = frustum;
         demand = new int[groups];
         allocator = new ParticleMeshAllocator(groups, CAP);
+    }
+
+    // Cheap pressure estimate, not an allocation: cameras, substeps and non-mesh particles
+    // can change the actual demand. A misprediction only changes when we evaluate SLERP.
+    void beginFrame(VfxPlayback[] playbacks, int count, VfxFrameBudget frame) {
+        deferVelocityBasis = false;
+        if (!frame.deferredParticleBasis) return;
+        int remaining = frame.remainingGpuDraws();
+        for (int i = 0; i < count; i++) {
+            remaining -= playbacks[i].estimateParticleCount();
+            if (remaining < 0) {
+                deferVelocityBasis = true;
+                break;
+            }
+        }
     }
 
     void beginGroup(int index) {

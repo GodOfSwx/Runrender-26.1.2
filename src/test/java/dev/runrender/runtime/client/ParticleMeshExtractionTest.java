@@ -91,6 +91,75 @@ final class ParticleMeshExtractionTest {
         assertEquals(4 * 512, frame.usedVertices());
     }
 
+    @Test void deferredVelocityDrawsMatchEagerIncludingBudgetChangesAndFallbacks() {
+        String velocity = """
+                "emit":{"burst":150,"motion":{"shape":"BOX","spread":[1,1,1],"seed":27,
+                        "vel":[1,2,1],"velJitter":[1,1,1],"accel":[1,-16,0],"spinSpeed":8},
+                        "particle":{"capacity":150,"lifetime":1,
+                        "mesh":{"resource":"test:tiny.obj","orientation":"VELOCITY"}}}
+                """;
+        var eager = new LinkedHashMap<Integer, VfxPlayback>();
+        var deferred = new LinkedHashMap<Integer, VfxPlayback>();
+        for (int i = 0; i < 6; i++) {
+            eager.put(i, playback(i, 2 * i, -20 - i, velocity));
+            deferred.put(i, playback(i, 2 * i, -20 - i, velocity));
+        }
+        frame.deferredParticleBasis = false;
+        var other = new VfxFrameBudget();
+        other.deferredParticleBasis = true;
+        var plan = new ParticleMeshPlan(6, new PlaybackFrustum());
+        var playbacks = eager.values().toArray(VfxPlayback[]::new);
+        plan.beginFrame(playbacks, 6, other);
+        assertTrue(plan.deferVelocityBasis);
+        plan.beginFrame(playbacks, 1, other);
+        assertFalse(plan.deferVelocityBasis);
+        plan.beginFrame(playbacks, 6, frame);
+        assertFalse(plan.deferVelocityBasis);
+        for (int pass = 0; pass < 7; pass++) {
+            boolean gpu = pass != 3, fair = pass != 4;
+            float fraction = new float[]{.17f, .39f, .69f, .58f, .58f, 1, 0}[pass];
+            int spent = pass == 2 ? VfxFrameBudget.MAX_VERTICES - 4 * 17 : 0;
+            int fov = pass == 1 ? 14 : 60;
+            camera.projectionMatrix.setPerspective((float) Math.toRadians(fov), 16f / 9, .05f, 256);
+            if (pass == 6) {
+                eager.values().forEach(p -> p.setPaused(true));
+                deferred.values().forEach(p -> p.setPaused(true));
+            }
+            frame.reset();
+            other.reset();
+            assertTrue(frame.tryVertices(spent));
+            assertTrue(other.tryVertices(spent));
+            out.clear();
+            int visible = ClientVfxManager.extractPlaybacks(Map.of(), eager, camera, fraction, out, frame, gpu, fair);
+            var actual = new ArrayList<VfxGeometry>();
+            assertEquals(visible, ClientVfxManager.extractPlaybacks(Map.of(), deferred, camera, fraction,
+                    actual, other, gpu, fair));
+            assertEquals(frame.usedVertices(), other.usedVertices());
+            assertEquals(frame.remainingGpuDraws(), other.remainingGpuDraws());
+            assertEquals(frame.limited(), other.limited());
+            assertEquals(out.size(), actual.size());
+            if (pass == 0) assertEquals(0, other.remainingGpuDraws());
+            if (pass == 2) assertEquals(VfxFrameBudget.MAX_VERTICES, other.usedVertices());
+            for (int j = 0; j < out.size(); j++) {
+                var a = out.get(j);
+                var b = actual.get(j);
+                assertEquals(a.droppedQuads(), b.droppedQuads());
+                assertEquals(a.particles, b.particles);
+                assertEquals(a.batchVertexCount(), b.batchVertexCount());
+                assertEquals(a.gpuMeshDrawCount(), b.gpuMeshDrawCount());
+                for (int k = 0; k < a.gpuMeshDrawCount(); k++) {
+                    var expected = a.gpuMeshDraw(k);
+                    var draw = b.gpuMeshDraw(k);
+                    assertEquals(expected.relX, draw.relX);
+                    assertEquals(expected.relY, draw.relY);
+                    assertEquals(expected.relZ, draw.relZ);
+                    assertEquals(expected.argb, draw.argb);
+                    assertArrayEquals(expected.basis, draw.basis);
+                }
+            }
+        }
+    }
+
     private static VfxPlayback playback(int id, int x, int z, String visual) {
         var def = VdfJsonReader.load("""
                 {"vdf_version":2,"id":"test:extract","phases":{"p":{"duration":2,"elements":[

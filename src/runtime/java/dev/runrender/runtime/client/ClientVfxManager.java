@@ -1028,7 +1028,10 @@ public final class ClientVfxManager {
             // pressure introduced by ordinary meshes from later playbacks.
             // Keep the same lifetime ranking even with a single playback. An unrelated
             // plane entering the frustum must not switch a saturated group from FIFO to ranked.
-            if (gpu && fairMeshes && visible > 0) frame.particleMeshes = PARTICLE_MESHES;
+            if (gpu && fairMeshes && visible > 0) {
+                frame.particleMeshes = PARTICLE_MESHES;
+                PARTICLE_MESHES.beginFrame(NEAREST_FIRST, visible, frame);
+            }
             int processed = 0;
             while (processed < visible && frame.fits(4)) {
                 if (frame.particleMeshes != null) PARTICLE_MESHES.beginGroup(processed);
