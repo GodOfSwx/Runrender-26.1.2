@@ -1,0 +1,22 @@
+{
+  "vdf_version": 2,
+  "id": "doma_audit:texture_alpha",
+  "initial_phase": "show",
+  "materials": {
+    "cyan": {"color": [0.1, 0.9, 1, 1], "blend": "ALPHA",
+             "texture": "minecraft:textures/block/white_stained_glass.png"},
+    "coral": {"color": [1, 0.25, 0.12, 1], "blend": "ALPHA",
+              "texture": "minecraft:textures/block/white_stained_glass.png"}
+  },
+  "phases": {
+    "show": {
+      "duration": 20,
+      "elements": [
+        {"id": "cyan", "kind": "MESH", "duration": 20, "material": "cyan",
+         "offset": [-0.32, 0, -0.45], "mesh": {"resource": "doma_audit:models/vfx/alpha_card.obj", "shading": 0}},
+        {"id": "coral", "kind": "MESH", "duration": 20, "material": "coral",
+         "offset": [0.32, 0, 0.45], "mesh": {"resource": "doma_audit:models/vfx/alpha_card.obj", "shading": 0}}
+      ]
+    }
+  }
+}

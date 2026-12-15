@@ -229,6 +229,7 @@ public final class VfxChunkTrackingGameTest {
                 owner.chunkSender.dropChunk(owner.player, to);
                 owner.player.setChunkTrackingView(ChunkTrackingView.of(from, 12));
                 assertHandoff(test, owner, left, both, joined, target, true);
+                assertStageMotionTracking(test, owner, left, both, joined, target);
             } finally {
                 for (var viewer : observers) {
                     viewer.player.setChunkTrackingView(ChunkTrackingView.EMPTY);
@@ -242,6 +243,46 @@ public final class VfxChunkTrackingGameTest {
             level.removePlayerImmediately(owner.player, Entity.RemovalReason.DISCARDED);
         }
         test.succeed();
+    }
+
+    private static void assertStageMotionTracking(GameTestHelper test, Viewer owner, Viewer left, Viewer both,
+                                                  Viewer joined, Vec3 target) {
+        var level = test.getLevel();
+        var source = VfxAnchor.world(level, target.x, target.y, target.z, 0, 0);
+        long id = VfxServerRuntime.startMoving(Identifier.parse("runrender:void_orb_drop"), source, Map.of(), 30);
+        long fork = -1;
+        try {
+            var before = joined.start(id);
+            long tick = level.getGameTime();
+            var ids = List.of(id);
+            var center = owner.player.position();
+            var orbit = new VfxPayloads.OrbitMotion(3, 3, 90, 0, 0.5, 12);
+            var motion = new VfxPayloads.Motion(tick, owner.player.getId(), orbit);
+            var spin = VfxPayloads.Control.motion(id, tick, center, null, motion);
+            for (var viewer : List.of(owner, left, both, joined)) viewer.received.clear();
+            VfxServerRuntime.changeMotion(id, center, null, owner.player, orbit);
+            test.assertValueEqual(List.of(spin), both.fixture(ids), "Overlap keeps the existing ID");
+            test.assertValueEqual(List.of(spin), owner.fixture(ids), "Self is included exactly once");
+            test.assertValueEqual(List.of(VfxPayloads.Control.stop(id)), joined.fixture(ids), "World-only watcher leaves");
+            var start = left.start(id);
+            test.assertTrue(start.history().equals(List.of(spin)) && start.anchorPose().equals(before.anchorPose())
+                    && start.startGameTime() == before.startGameTime() && start.orbit() == null,
+                    "New entity watcher receives moving world source and timed orbit");
+            fork = VfxServerRuntime.forkPlayback(level, id);
+            var clone = left.start(fork);
+            test.assertTrue(clone.startGameTime() == start.startGameTime() && clone.anchorPose().instanceId() == fork
+                            && clone.history().equals(List.of(VfxPayloads.Control.motion(fork, tick, center, null, motion))),
+                    "Fork rebinding changes IDs without losing motion or resetting the clock");
+            for (var viewer : List.of(owner, left, both, joined)) viewer.received.clear();
+            VfxServerRuntime.freezeWorldPosition(id, target);
+            var hold = VfxPayloads.Control.motion(id, tick, target, null, new VfxPayloads.Motion(tick, -1, orbit));
+            test.assertValueEqual(List.of(hold), both.fixture(ids), "Overlap holds the orbital center");
+            test.assertValueEqual(List.of(spin, hold), joined.start(id).history(), "Restored world watcher replays both changes");
+            test.assertValueEqual(List.of(VfxPayloads.Control.stop(id)), left.fixture(ids), "Entity-only watcher leaves");
+        } finally {
+            VfxServerRuntime.stop(id);
+            if (fork > 0) VfxServerRuntime.stop(fork);
+        }
     }
 
     private static void assertHandoff(GameTestHelper test, Viewer owner, Viewer left, Viewer both,

@@ -484,17 +484,20 @@ public final class VdfWorkbenchScreen extends Screen {
         reloadBtn.active = false;
         VdfAssetCatalog.reloadAsync(minecraft.getResourceManager(), minecraft).whenCompleteAsync((snap, error) -> {
             reloadInFlight = false;
+            if (minecraft == null || minecraft.screen != this) return;
             if (error != null) {
                 if (minecraft.player != null) {
                     minecraft.player.sendSystemMessage(Component.literal("Lỗi tải lại VDF: " + error.getMessage()));
                 }
-                if (minecraft.screen == this) {
-                    syncDynamicState();
-                }
+                syncDynamicState();
                 return;
             }
-            if (current != null) {
-                var entry = findEntry(current.asset());
+            if (snap == null || snap.generation() != VdfAssetCatalog.generation()) {
+                syncDynamicState();
+                return;
+            }
+            if (current != null && current == ClientVfxManager.selectedPlayback()) {
+                var entry = snap.byId().get(current.asset());
                 String reloadNotice = null;
                 if (entry == null) {
                     reloadNotice = "Thiếu VDF " + current.asset() + " · Đang giữ bản xem trước";
@@ -509,9 +512,7 @@ public final class VdfWorkbenchScreen extends Screen {
             }
             builtForAsset = null;
             builtForPlayback = null;
-            if (minecraft.screen == this) {
-                rebuildWidgets();
-            }
+            rebuildWidgets();
         }, minecraft);
     }
 

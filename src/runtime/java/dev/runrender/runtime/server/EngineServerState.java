@@ -200,6 +200,9 @@ final class EngineServerState {
             long releaseTick
     ) {}
 
+    // Transition siblings keep cast identity without retargeting a stationary intermediate stage.
+    record TransitionSibling(UUID castLockedTargetUuid, String entrySignal) {}
+
     record PendingSalvo(
             ServerLevel level,
             UUID casterUuid,
@@ -215,7 +218,8 @@ final class EngineServerState {
             long releaseTick,
             int comboStepIndex,
             long sustainSessionId,
-            boolean trackCasterEyes
+            boolean trackCasterEyes,
+            TransitionSibling sibling
     ) {
         PendingSalvo(
                 ServerLevel level,
@@ -233,7 +237,7 @@ final class EngineServerState {
                 int comboStepIndex
         ) {
             this(level, casterUuid, casterRef, spec, stageIndex, context, slot, eyes, baseAim, sweepAim,
-                    lockedTargetUuid, releaseTick, comboStepIndex, 0L, false);
+                    lockedTargetUuid, releaseTick, comboStepIndex, 0L, false, null);
         }
 
         PendingSalvo(
@@ -251,7 +255,7 @@ final class EngineServerState {
                 long releaseTick
         ) {
             this(level, casterUuid, casterRef, spec, stageIndex, context, slot, eyes, baseAim, sweepAim,
-                    lockedTargetUuid, releaseTick, 0, 0L, false);
+                    lockedTargetUuid, releaseTick, 0, 0L, false, null);
         }
     }
 

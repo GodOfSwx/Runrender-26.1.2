@@ -104,12 +104,32 @@ final class StageDetectorRunner {
         }
 
         double reach = radius + (det.chain().active() ? det.chain().maxHops() * det.chain().range() + 1.5 : 0.0);
-        if (reach <= 0.0 && directEntityId < 0) return;
-
-        AABB box = new AABB(hitPos.x - Math.max(1.0, reach), hitPos.y - Math.max(1.0, reach), hitPos.z - Math.max(1.0, reach),
-                hitPos.x + Math.max(1.0, reach), hitPos.y + Math.max(1.0, reach), hitPos.z + Math.max(1.0, reach));
-        List<Entity> nearby = collectNearby(level, box, caster, casterUuid, spec, inst, false);
-        collectChainStageRelays(st, level, inst, caster, det.chain(), hitPos.x, hitPos.y, hitPos.z, Math.max(1.0, reach));
+        List<Entity> nearby;
+        Vec3 searchOrigin = hitPos;
+        if (radius <= 0.0) {
+            // A sweep hits the inflated box. The real victim may be several blocks from hitPos;
+            // revalidate its identity, not a second, arbitrarily smaller contact radius.
+            if (directEntityId < 0) return;
+            Entity direct = caster != null && caster.getId() == directEntityId ? caster : level.getEntity(directEntityId);
+            if (!(direct instanceof LivingEntity) || direct.level() != level
+                    || (inst != null && inst.context.shouldExclude(direct.getUUID()))
+                    || !SkillAimQueries.canTarget(caster, casterUuid, direct, spec.targetFilter())) return;
+            if (det.chain().active()) {
+                // Chain distances start at the seed's real bounds, not the projectile's center.
+                AABB seed = direct.getBoundingBox();
+                searchOrigin = seed.getCenter();
+                nearby = collectNearby(level, seed.inflate(reach), caster, casterUuid, spec, inst, false);
+            } else {
+                nearby = List.of(direct);
+            }
+        } else {
+            double extent = Math.max(1.0, reach);
+            AABB box = new AABB(hitPos.x - extent, hitPos.y - extent, hitPos.z - extent,
+                    hitPos.x + extent, hitPos.y + extent, hitPos.z + extent);
+            nearby = collectNearby(level, box, caster, casterUuid, spec, inst, false);
+        }
+        collectChainStageRelays(st, level, inst, caster, det.chain(),
+                searchOrigin.x, searchOrigin.y, searchOrigin.z, Math.max(1.0, reach));
         if (nearby.isEmpty() && st.chainStageRelaysScratch.isEmpty()) return;
 
         long now = level.getGameTime();

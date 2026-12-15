@@ -567,9 +567,17 @@ public final class ClientVfxManager {
             }
             return;
         }
-        boolean priority = game.player != null && ((msg.anchorMode() != VfxPayloads.ANCHOR_WORLD
-                && msg.anchorEntityId() == game.player.getId())
-                || game.player.distanceToSqr(msg.x(), msg.y(), msg.z()) <= PRIORITY_DISTANCE_SQ);
+        int priorityEntity = msg.anchorMode() == VfxPayloads.ANCHOR_WORLD ? -1 : msg.anchorEntityId();
+        double px = msg.x(), py = msg.y(), pz = msg.z();
+        for (int i = msg.history().size() - 1; i >= 0; i--) {
+            var input = msg.history().get(i);
+            if (input.motion() == null) continue;
+            priorityEntity = input.motion().entityId();
+            px = input.targetPoint().x; py = input.targetPoint().y; pz = input.targetPoint().z;
+            break;
+        }
+        boolean priority = game.player != null && (priorityEntity == game.player.getId()
+                || game.player.distanceToSqr(px, py, pz) <= PRIORITY_DISTANCE_SQ);
         if (!SYNCED_BUDGET.tryStart(SYNCED.size(), existing != null, priority)) return;
 
         try {
@@ -609,7 +617,7 @@ public final class ClientVfxManager {
         VfxPlayback pb = SYNCED.get(msg.instanceId());
         if (pb == null) return;
         switch (msg.action()) {
-            case SIGNAL, SET_PARAM, ANCHOR_POSE, WORLD_POSITION, REDIRECT -> {
+            case SIGNAL, SET_PARAM, ANCHOR_POSE, WORLD_POSITION, REDIRECT, MOTION -> {
                 pb.acceptSyncedInput(msg);
                 if (msg.action() == VfxPayloads.ControlAction.SIGNAL
                         && "hit".equals(msg.textArg())

@@ -1,0 +1,26 @@
+{
+  "vdf_version": 2,
+  "id": "doma_audit:motion_handoff",
+  "initial_phase": "show",
+  "materials": {
+    "amber": {"color": [1.0, 0.65, 0.18, 0.95], "blend": "ADDITIVE"},
+    "mint": {"color": [0.22, 1.0, 0.75, 0.9], "blend": "ADDITIVE"}
+  },
+  "phases": {
+    "show": {
+      "duration": 21.5,
+      "elements": [
+        {"id": "marker_xy", "kind": "PLANE", "duration": 21.5, "material": "amber",
+         "plane": {"width": 0.5, "height": 0.5}},
+        {"id": "marker_yz", "kind": "PLANE", "duration": 21.5, "material": "amber",
+         "rotationDeg": [0, 90, 0], "plane": {"width": 0.5, "height": 0.5}},
+        {"id": "marker_xz", "kind": "PLANE", "duration": 21.5, "material": "amber",
+         "rotationDeg": [90, 0, 0], "plane": {"width": 0.5, "height": 0.5}},
+        {"id": "trail", "kind": "RIBBON", "duration": 21.5, "material": "mint",
+         "ribbon": {"maxPoints": 128, "spacing": 0.08, "lifetime": 0.95,
+                    "facing": "TUBE", "tubeSides": 5,
+                    "widthOverLife": [[0, 0.1], [1, 0.015]]}}
+      ]
+    }
+  }
+}

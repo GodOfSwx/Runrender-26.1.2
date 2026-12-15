@@ -245,6 +245,24 @@ final class ServerLifecycleRegressionTest {
     }
 
     @Test
+    void overflowKeepsTheCurrentMotionButLetsASubsequentSourceSupersedeIt() {
+        var history = new ArrayList<VfxPayloads.Control>();
+        var orbit = new VfxPayloads.OrbitMotion(3, 3, 360, 0, 0, 2);
+        var motion = VfxPayloads.Control.motion(1, 101, Vec3.ZERO, null, new VfxPayloads.Motion(101, 42, orbit));
+        VfxServerRuntime.appendHistoryCapped(history, motion);
+        for (int i = 0; i < VfxPayloads.MAX_HISTORY + 10; i++) {
+            VfxServerRuntime.appendHistoryCapped(history, VfxPayloads.Control.setParam(1, 102 + i, "power", i));
+        }
+        assertEquals(VfxPayloads.MAX_HISTORY, history.size());
+        assertEquals(motion, history.getFirst());
+        var detach = VfxPayloads.Control.motion(1, 200, Vec3.ZERO, new Vec3(0, 0, 1), new VfxPayloads.Motion(200, -1, null));
+        VfxServerRuntime.appendHistoryCapped(history, detach);
+        assertEquals(VfxPayloads.MAX_HISTORY, history.size());
+        assertFalse(history.contains(motion));
+        assertEquals(detach, history.getLast());
+    }
+
+    @Test
     void historyDropsOldestControlWhenOverCapacity() {
         var history = new ArrayList<VfxPayloads.Control>();
         for (int i = 0; i < VfxPayloads.MAX_HISTORY; i++) {

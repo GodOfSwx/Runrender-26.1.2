@@ -234,7 +234,7 @@ final class StageRunner {
                             now + slot.delayTicks(),
                             comboStepIndex,
                             sustainSessionId,
-                            true
+                            true, null
                     ));
                     anyStarted = true;
                     continue;
@@ -284,7 +284,7 @@ final class StageRunner {
             LivingEntity lockedTarget
     ) {
         return launchSlotInstance(st, level, caster, spec, stageIndex, context, slot, existingVfxId,
-                sustainSessionId, comboStepIndex, now, baseOrigin, baseAim, sweepAim, lockedTarget, true);
+                sustainSessionId, comboStepIndex, now, baseOrigin, baseAim, sweepAim, lockedTarget, true, null);
     }
 
     private static boolean launchSlotInstance(
@@ -303,7 +303,8 @@ final class StageRunner {
             Vec3 baseAim,
             Vec3 sweepAim,
             LivingEntity lockedTarget,
-            boolean projectFromOrigin
+            boolean projectFromOrigin,
+            EngineServerState.TransitionSibling sibling
     ) {
         SkillStageSpec stage = spec.stages().get(stageIndex);
         UUID casterUuid = caster != null ? caster.getUUID() : null;
@@ -317,6 +318,7 @@ final class StageRunner {
         inst.stageIndex = stageIndex;
         inst.comboStepIndex = comboStepIndex;
         inst.context = context;
+        if (sibling != null) inst.castLockedTargetUuid = sibling.castLockedTargetUuid();
         if (st.tracing(inst)) st.trace.event(now, "slot stage=" + stage.id() + " activeId=" + inst.activeId);
         inst.sustainSessionId = sustainSessionId;
         inst.phaseAngleDeg = slot.phaseAngleDeg();
@@ -341,6 +343,11 @@ final class StageRunner {
         if (!StageInitializer.initStage(st, inst, sp, true, projectFromOrigin, slotOrigin, initAim, slotSweep, lockedTarget, now)) {
             if (inst.vfxInstanceId > 0L) VfxServerRuntime.stop(inst.vfxInstanceId);
             return false;
+        }
+        if (sibling != null && stage.motion() instanceof SkillMotionSpec.Orbit
+                && inst.vfxInstanceId > 0L && !sibling.entrySignal().isBlank()) {
+            // This sibling already started on its own orbit. A targeted signal would freeze it.
+            signal(st, inst, now, sibling.entrySignal(), null, null);
         }
         return true;
     }
@@ -444,7 +451,9 @@ final class StageRunner {
                     rawSlot.offsetX(), rawSlot.offsetY(), rawSlot.offsetZ(),
                     slotDir.x, slotDir.y, slotDir.z, rawSlot.phaseAngleDeg(), 0);
             launchSlotInstance(st, salvo.level(), caster, salvo.spec(), salvo.stageIndex(), salvo.context(),
-                    liveSlot, -1L, salvo.sustainSessionId(), salvo.comboStepIndex(), now, origin, aim, salvo.sweepAim(), locked);
+                    liveSlot, -1L, salvo.sustainSessionId(), salvo.comboStepIndex(), now, origin, aim, salvo.sweepAim(), locked,
+                    salvo.sibling() == null || !(salvo.spec().stages().get(salvo.stageIndex()).motion() instanceof SkillMotionSpec.Orbit),
+                    salvo.sibling());
         }
     }
 
@@ -568,6 +577,7 @@ final class StageRunner {
         int nextIdx = inst.spec.indexOfStage(target.nextStageId());
         if (nextIdx < 0) return TransitionResult.REJECTED;
         st.stageInteractions.clearStage(inst.activeId);
+        boolean wasOrbit = inst.stage().motion() instanceof SkillMotionSpec.Orbit;
         inst.context = nextContext;
         inst.stageIndex = nextIdx;
         SkillStageSpec nextStage = inst.stage();
@@ -617,19 +627,19 @@ final class StageRunner {
         }
         String sig = !target.vfxSignal().isBlank() ? target.vfxSignal() : nextStage.onEnterVfxSignal();
         Vec3 p = new Vec3(inst.posX, inst.posY, inst.posZ);
-        if (inst.vfxInstanceId > 0L) {
-            VfxServerRuntime.moveWorld(inst.vfxInstanceId, p);
-            double r = inst.scaledDetectorRadius();
-            if (r > 0.0) {
-                VfxServerRuntime.setParam(inst.vfxInstanceId, "radius", r);
-                VfxServerRuntime.setParam(inst.vfxInstanceId, "diameter", r * 2.0);
-            }
-            double nextSec = Math.max(0.5, nextStage.cadence().totalTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND
-                    + inst.spec.vfx().tailSeconds());
-            VfxServerRuntime.extendMinimumSeconds(inst.vfxInstanceId, nextSec);
-            if (!sig.isBlank()) {
-                Vec3 vfxFwd = stageVfxForward(nextStage, inst.dirX, inst.dirY, inst.dirZ);
-                signal(st, inst, now, sig, p, vfxFwd);
+        boolean toOrbit = nextStage.motion() instanceof SkillMotionSpec.Orbit;
+        LivingEntity orbitLock = toOrbit && inst.castLockedTargetUuid != null
+                && inst.level.getEntity(inst.castLockedTargetUuid) instanceof LivingEntity locked
+                && locked.isAlive() && !locked.isRemoved() ? locked : null;
+        // Orbit resolves its actual world point and tangent in initStage. Other
+        // stages (including instant contact) keep their existing pre-init ordering.
+        if (!toOrbit && inst.vfxInstanceId > 0L) {
+            boolean detach = wasOrbit && nextStage.motion() instanceof SkillMotionSpec.Stationary;
+            if (!detach) VfxServerRuntime.moveWorld(inst.vfxInstanceId, p);
+            publishStageEntry(st, inst, now, sig, p, nextStage.cadence().totalTicks() / ThreeBeatEnvelope.TICKS_PER_SECOND);
+            if (detach) {
+                VfxServerRuntime.changeMotion(inst.vfxInstanceId, p,
+                        stageVfxForward(nextStage, inst.dirX, inst.dirY, inst.dirZ), null, null);
             }
         }
         ServerPlayer sp = caster instanceof ServerPlayer pCaster ? pCaster : null;
@@ -640,23 +650,34 @@ final class StageRunner {
         }
         Vec3 initAim = nextStage.motion() instanceof SkillMotionSpec.Orbit ? baseDir : new Vec3(inst.dirX, inst.dirY, inst.dirZ);
         if (!StageInitializer.initStage(st, inst, sp, false, p, initAim,
-                new Vec3(inst.dirX, 0.0, inst.dirZ), null, now)) {
+                new Vec3(inst.dirX, 0.0, inst.dirZ), orbitLock, now)) {
             abortAfterPairCleanup(st, inst);
             return TransitionResult.REJECTED;
         }
+        if (inst.vfxInstanceId > 0L && nextStage.motion() instanceof SkillMotionSpec.Orbit orbit) {
+            var motion = StageInitializer.orbitMotion(inst, orbit);
+            var startPoint = new Vec3(inst.posX, inst.posY, inst.posZ);
+            publishStageEntry(st, inst, now, sig, startPoint, motion.durationSeconds());
+            Entity owner = inst.orbitAnchorLost ? null
+                    : orbit.anchor() == SkillMotionSpec.Orbit.AnchorMode.CASTER ? sp : orbitLock;
+            VfxServerRuntime.changeMotion(inst.vfxInstanceId,
+                    new Vec3(inst.orbitCenterX, inst.orbitCenterY, inst.orbitCenterZ), null, owner, motion);
+        }
         if (patternSlots.size() > 1) {
+            var sibling = new EngineServerState.TransitionSibling(inst.castLockedTargetUuid, sig);
             for (int s = 1; s < patternSlots.size(); s++) {
                 SpawnPatternCalculator.SpawnSlot extra = patternSlots.get(s);
                 if (extra.delayTicks() > 0) {
                     st.pendingSalvos.add(new EngineServerState.PendingSalvo(
                             inst.level, inst.casterUuid, inst.casterRef, inst.spec,
                             nextIdx, nextContext, extra, baseOrigin, baseDir,
-                            new Vec3(baseDir.x, 0.0, baseDir.z), null, now + extra.delayTicks(),
-                            inst.comboStepIndex, inst.sustainSessionId, false));
+                            new Vec3(baseDir.x, 0.0, baseDir.z), orbitLock == null ? null : orbitLock.getUUID(),
+                            now + extra.delayTicks(),
+                            inst.comboStepIndex, inst.sustainSessionId, false, sibling));
                 } else {
                     launchSlotInstance(st, inst.level, caster, inst.spec, nextIdx, nextContext,
                             extra, -1L, inst.sustainSessionId, inst.comboStepIndex, now, baseOrigin, baseDir,
-                            new Vec3(baseDir.x, 0.0, baseDir.z), null);
+                            new Vec3(baseDir.x, 0.0, baseDir.z), orbitLock, !toOrbit, sibling);
                 }
             }
         }
@@ -664,6 +685,20 @@ final class StageRunner {
         // An instant sweep can finish during successful initialization. Keep its VFX tail.
         st.recasts.disarmIfId(inst.casterUuid, inst.spec.id(), inst.activeId);
         return TransitionResult.COMPLETED;
+    }
+
+    private static void publishStageEntry(EngineServerState st, StageInstance inst, long now,
+                                          String signalName, Vec3 point, double duration) {
+        double r = inst.stage().motion() instanceof SkillMotionSpec.Orbit orbit
+                ? orbit.hitRadius() * inst.context.radiusMultiplier() : inst.scaledDetectorRadius();
+        if (r > 0.0) {
+            VfxServerRuntime.setParam(inst.vfxInstanceId, "radius", r);
+            VfxServerRuntime.setParam(inst.vfxInstanceId, "diameter", r * 2.0);
+        }
+        VfxServerRuntime.extendMinimumSeconds(inst.vfxInstanceId, Math.max(0.5, duration + inst.spec.vfx().tailSeconds()));
+        if (!signalName.isBlank()) {
+            signal(st, inst, now, signalName, point, stageVfxForward(inst.stage(), inst.dirX, inst.dirY, inst.dirZ));
+        }
     }
 
     static void stopSustainedStages(EngineServerState st, UUID casterUuid, long sessionId) {
@@ -858,11 +893,11 @@ final class StageRunner {
                             now + slot.delayTicks(),
                             comboStepIndex,
                             0L,
-                            false));
+                            false, null));
                     anyStarted = true;
                 } else {
                     if (launchSlotInstance(st, level, caster, spec, stageIndex, context, slot,
-                            -1L, 0L, comboStepIndex, now, safeOrigin, safeAim, sweepAim, target, projectFromOrigin)) {
+                            -1L, 0L, comboStepIndex, now, safeOrigin, safeAim, sweepAim, target, projectFromOrigin, null)) {
                         anyStarted = true;
                     }
                 }

@@ -16,7 +16,6 @@ import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuSampler;
 import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
-import com.mojang.blaze3d.textures.TextureFormat;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormatElement;
@@ -30,7 +29,6 @@ import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
-import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -54,7 +52,6 @@ final class DistortionPipeline {
             .withVertexFormat(DefaultVertexFormat.ENTITY, VertexFormat.Mode.TRIANGLES)
             .build();
 
-    private static final int INITIAL_QUADS = 512;
     private static final int MAX_QUADS = VfxFrameBudget.MAX_DISTORTION_QUADS;
     private static final VertexFormat FORMAT = DefaultVertexFormat.ENTITY;
     private static final int STRIDE = FORMAT.getVertexSize();
@@ -69,14 +66,8 @@ final class DistortionPipeline {
     private static final Vector3f SCRATCH_ZERO = new Vector3f();
     private static final Matrix4f SCRATCH_IDENTITY = new Matrix4f();
 
-    private static GpuTexture snapshotTexture;
-    private static GpuTextureView snapshotView;
-    private static int snapshotW, snapshotH;
-
-    private static GpuBuffer vertexBuffer;
-    private static GpuBuffer indexBuffer;
-    private static ByteBuffer cpuVertices;
-    private static int quadCapacity;
+    private static final ScreenQuadBuffers BUFFERS = new ScreenQuadBuffers(
+            "runrender_distortion", "runrender_distortion_snapshot", STRIDE, MAX_QUADS);
 
     private DistortionPipeline() {}
 
@@ -98,29 +89,7 @@ final class DistortionPipeline {
     }
 
     private static void releaseAllOnRenderThread() {
-        if (snapshotView != null) {
-            snapshotView.close();
-            snapshotView = null;
-        }
-        if (snapshotTexture != null) {
-            snapshotTexture.close();
-            snapshotTexture = null;
-        }
-        snapshotW = 0;
-        snapshotH = 0;
-        if (vertexBuffer != null) {
-            vertexBuffer.close();
-            vertexBuffer = null;
-        }
-        if (indexBuffer != null) {
-            indexBuffer.close();
-            indexBuffer = null;
-        }
-        if (cpuVertices != null) {
-            MemoryUtil.memFree(cpuVertices);
-            cpuVertices = null;
-        }
-        quadCapacity = 0;
+        BUFFERS.clear();
     }
 
     static boolean isAvailable() {
@@ -176,13 +145,14 @@ final class DistortionPipeline {
             depthTarget = null;
         }
 
-        ensureSnapshot(device, srcTexture.getFormat(), w, h);
-        GpuBuffer vertices = ensureVertexBuffer(device, totalQuads);
+        GpuTextureView snapshotView = BUFFERS.ensureSnapshot(device, srcTexture.getFormat(), w, h);
+        GpuBuffer vertices = BUFFERS.ensureVertexBuffer(device, totalQuads);
 
         // Extract camera right & up from cameraModelView in case a wave requests cameraFacing
         double camRx = cameraModelView.m00(), camRy = cameraModelView.m10(), camRz = cameraModelView.m20();
         double camUx = cameraModelView.m01(), camUy = cameraModelView.m11(), camUz = cameraModelView.m21();
 
+        ByteBuffer cpuVertices = BUFFERS.cpuVertices();
         cpuVertices.clear();
         int writtenQuads = 0;
         for (int g = 0; g < geometries.size(); g++) {
@@ -198,7 +168,7 @@ final class DistortionPipeline {
         int gpuToken = VfxPerfMonitor.beginGpuPass(VfxPerfMonitor.GPU_PASS_DISTORTION);
         try {
             var encoder = device.createCommandEncoder();
-            encoder.copyTextureToTexture(srcTexture, snapshotTexture, 0, 0, 0, 0, 0, w, h);
+            encoder.copyTextureToTexture(srcTexture, snapshotView.texture(), 0, 0, 0, 0, 0, w, h);
             encoder.writeToBuffer(vertices.slice(0, (long) writtenQuads * 4 * STRIDE), cpuVertices);
 
             GpuBufferSlice transformSlice = RenderSystem.getDynamicUniforms()
@@ -218,7 +188,7 @@ final class DistortionPipeline {
                 pass.setUniform("DynamicTransforms", transformSlice);
                 pass.bindTexture("Sampler0", snapshotView, sampler);
                 pass.setVertexBuffer(0, vertices);
-                pass.setIndexBuffer(indexBuffer, VertexFormat.IndexType.SHORT);
+                pass.setIndexBuffer(BUFFERS.indices(), VertexFormat.IndexType.SHORT);
                 pass.drawIndexed(0, 0, writtenQuads * 6, 1);
             }
         } finally {
@@ -234,7 +204,7 @@ final class DistortionPipeline {
     ) {
         int facets = Math.clamp(draw.facets, 8, 64);
         double uniScale = (Math.abs(draw.sx) + Math.abs(draw.sy) + Math.abs(draw.sz)) / 3.0;
-        if (uniScale <= 1e-6 || draw.duration <= 1e-6 || quadCount + facets * 2 > quadCapacity) {
+        if (uniScale <= 1e-6 || draw.duration <= 1e-6 || quadCount + facets * 2 > BUFFERS.capacity()) {
             return quadCount;
         }
 
@@ -314,6 +284,7 @@ final class DistortionPipeline {
             float u0, float v0,
             double nx, double ny, double nz
     ) {
+        ByteBuffer cpuVertices = BUFFERS.cpuVertices();
         int off = vertIdx * STRIDE;
         cpuVertices.putFloat(off + OFF_POS, (float) x);
         cpuVertices.putFloat(off + OFF_POS + 4, (float) y);
@@ -380,61 +351,5 @@ final class DistortionPipeline {
         if (v >= hi) return 1.0;
         double t = (v - lo) / (hi - lo);
         return t * t * (3.0 - 2.0 * t);
-    }
-
-    private static void ensureSnapshot(GpuDevice device, TextureFormat format, int w, int h) {
-        if (snapshotTexture != null && snapshotW == w && snapshotH == h && snapshotTexture.getFormat() == format) {
-            return;
-        }
-        if (snapshotView != null) {
-            snapshotView.close();
-            snapshotView = null;
-        }
-        if (snapshotTexture != null) {
-            snapshotTexture.close();
-            snapshotTexture = null;
-        }
-        snapshotTexture = device.createTexture(
-                () -> "runrender_distortion_snapshot",
-                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
-                format, w, h, 1, 1);
-        snapshotView = device.createTextureView(snapshotTexture);
-        snapshotW = w;
-        snapshotH = h;
-    }
-
-    static GpuBuffer ensureVertexBuffer(GpuDevice device, int neededQuads) {
-        int required = Math.clamp(neededQuads, INITIAL_QUADS, MAX_QUADS);
-        if (required <= quadCapacity && vertexBuffer != null && indexBuffer != null) {
-            return vertexBuffer;
-        }
-        int newCap = Integer.highestOneBit(required - 1) << 1;
-        if (vertexBuffer != null) vertexBuffer.close();
-        if (indexBuffer != null) indexBuffer.close();
-        if (cpuVertices != null) MemoryUtil.memFree(cpuVertices);
-
-        quadCapacity = newCap;
-        cpuVertices = MemoryUtil.memAlloc(newCap * 4 * STRIDE);
-        vertexBuffer = device.createBuffer(() -> "runrender_distortion_vbo",
-                GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, (long) newCap * 4 * STRIDE);
-
-        ByteBuffer idxBuf = MemoryUtil.memAlloc(newCap * 6 * 2);
-        try {
-            for (int q = 0; q < newCap; q++) {
-                int v = q * 4;
-                idxBuf.putShort((short) v);
-                idxBuf.putShort((short) (v + 1));
-                idxBuf.putShort((short) (v + 2));
-                idxBuf.putShort((short) v);
-                idxBuf.putShort((short) (v + 2));
-                idxBuf.putShort((short) (v + 3));
-            }
-            idxBuf.flip();
-            indexBuffer = device.createBuffer(() -> "runrender_distortion_ibo",
-                    GpuBuffer.USAGE_INDEX, idxBuf);
-        } finally {
-            MemoryUtil.memFree(idxBuf);
-        }
-        return vertexBuffer;
     }
 }

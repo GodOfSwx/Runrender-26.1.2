@@ -60,6 +60,7 @@ final class StageInitializer {
         CastOriginSpec originSpec = spec.resolvedCastOrigin();
         Identifier assetId = EngineHudSync.resolveAssetId(st, StageRunner.LOGGER, spec.vfx().asset());
 
+        if (initialCast && lockedTarget != null) inst.castLockedTargetUuid = lockedTarget.getUUID();
         inst.stageStartTick = now;
         inst.resolvedDetectorRadius = EngineExprSupport.evalDetectorRadius(
                 st, spec, stage, player != null ? player : CombatResolver.resolveCasterEntity(level, inst.casterUuid, inst.casterRef),
@@ -382,18 +383,19 @@ final class StageInitializer {
                     anchorTarget = lockedTarget;
                 }
 
-                if (anchorTarget != null && anchorTarget.isAlive() && !anchorTarget.isRemoved()) {
+                if (anchorTarget != null && anchorTarget.level() == level && anchorTarget.isAlive() && !anchorTarget.isRemoved()) {
                     inst.orbitAnchorUuid = anchorTarget.getUUID();
                     inst.orbitCenterX = anchorTarget.getX();
                     inst.orbitCenterY = anchorTarget.getY();
                     inst.orbitCenterZ = anchorTarget.getZ();
                     inst.orbitAnchorLost = false;
                 } else if (orbit.anchor() == SkillMotionSpec.Orbit.AnchorMode.LOCKED_TARGET
-                        && orbit.onAnchorLost() == SkillMotionSpec.Orbit.OnAnchorLost.EXPIRE && initialCast) {
+                        && orbit.onAnchorLost() == SkillMotionSpec.Orbit.OnAnchorLost.EXPIRE) {
                     return false;
                 } else {
+                    anchorTarget = null;
                     inst.orbitAnchorUuid = null;
-                    Vec3 fixedCenter = initialCast
+                    Vec3 fixedCenter = projectFromOrigin
                             ? new Vec3(eyes.x, player != null ? player.getY() : eyes.y, eyes.z)
                             : new Vec3(inst.posX, inst.posY, inst.posZ);
                     inst.orbitCenterX = fixedCenter.x;
@@ -424,10 +426,7 @@ final class StageInitializer {
                             ? VfxAnchor.entity(anchorTarget)
                             : VfxAnchor.world(level, inst.orbitCenterX, inst.orbitCenterY, inst.orbitCenterZ, 0.0f, 0.0f);
                     double hitR = orbit.hitRadius() * inst.context.radiusMultiplier();
-                    VfxPayloads.OrbitMotion orbitMsg = new VfxPayloads.OrbitMotion(
-                            orbit.startRadius(), orbit.endRadius(),
-                            orbit.angularSpeedDegPerSec() * inst.context.speedMultiplier(),
-                            inst.orbitBaseAngleDeg, orbit.heightOffset(), durSec);
+                    VfxPayloads.OrbitMotion orbitMsg = orbitMotion(inst, orbit);
                     inst.vfxInstanceId = VfxServerRuntime.startOrbit(assetId, vfxAnchor, orbitMsg,
                             Map.of("radius", hitR, "diameter", hitR * 2.0), life);
                 }
@@ -449,6 +448,12 @@ final class StageInitializer {
             }
         }
         return true;
+    }
+
+    static VfxPayloads.OrbitMotion orbitMotion(StageInstance inst, SkillMotionSpec.Orbit orbit) {
+        return new VfxPayloads.OrbitMotion(orbit.startRadius(), orbit.endRadius(),
+                orbit.angularSpeedDegPerSec() * inst.context.speedMultiplier(), inst.orbitBaseAngleDeg,
+                orbit.heightOffset(), orbit.flightDurationSeconds(inst.stage().cadence().totalTicks()));
     }
 
     private static void initTimedField(

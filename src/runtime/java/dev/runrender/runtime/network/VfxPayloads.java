@@ -41,7 +41,8 @@ public final class VfxPayloads {
         ANCHOR_POSE,
         WORLD_POSITION,
         REDIRECT,
-        EXTEND
+        EXTEND,
+        MOTION
     }
 
     public record OrbitMotion(
@@ -52,6 +53,15 @@ public final class VfxPayloads {
             double heightOffset,
             double durationSeconds
     ) {
+        public OrbitMotion {
+            if (!Double.isFinite(startRadius) || !Double.isFinite(endRadius)
+                    || startRadius <= 0 || endRadius <= 0 || !Double.isFinite(angularSpeedDegPerSec)
+                    || !Double.isFinite(baseAngleDeg) || !Double.isFinite(heightOffset)
+                    || !Double.isFinite(durationSeconds) || durationSeconds <= 0) {
+                throw new IllegalArgumentException("Invalid VFX orbit");
+            }
+        }
+
         static void encode(RegistryFriendlyByteBuf buf, OrbitMotion orbit) {
             buf.writeDouble(orbit.startRadius);
             buf.writeDouble(orbit.endRadius);
@@ -65,6 +75,15 @@ public final class VfxPayloads {
             return new OrbitMotion(
                     buf.readDouble(), buf.readDouble(), buf.readDouble(),
                     buf.readDouble(), buf.readDouble(), buf.readDouble());
+        }
+    }
+
+    /** A null orbit detaches to a stationary world pose. A center freeze keeps the original epoch. */
+    public record Motion(long epoch, int entityId, OrbitMotion orbit) {
+        public Motion {
+            if (epoch < 0 || entityId < -1 || (orbit == null && entityId != -1)) {
+                throw new IllegalArgumentException("Invalid VFX motion source");
+            }
         }
     }
 
@@ -110,6 +129,9 @@ public final class VfxPayloads {
                 throw new IllegalArgumentException("Non-finite VFX transform for instance " + instanceId);
             }
             for (Control input : history) {
+                if (input.motion() != null && input.motion().epoch() < startGameTime) {
+                    throw new IllegalArgumentException("VFX motion precedes start");
+                }
                 if (input.instanceId() != instanceId || input.action() == ControlAction.STOP
                         || input.action() == ControlAction.ANCHOR_POSE
                         || input.action() == ControlAction.WORLD_POSITION
@@ -245,7 +267,8 @@ public final class VfxPayloads {
             String textArg,
             double numericArg,
             Vec3 targetPoint,
-            Vec3 worldForward
+            Vec3 worldForward,
+            Motion motion
     ) implements CustomPacketPayload {
         public static final Type<Control> TYPE =
                 new Type<>(Identifier.fromNamespaceAndPath(RunRenderMod.ID, "vfx_control"));
@@ -253,8 +276,20 @@ public final class VfxPayloads {
         public static final StreamCodec<RegistryFriendlyByteBuf, Control> STREAM_CODEC =
                 StreamCodec.of(Control::encode, Control::decode);
 
+        public Control(long instanceId, ControlAction action, long gameTime, String textArg, double numericArg,
+                       Vec3 targetPoint, Vec3 worldForward) {
+            this(instanceId, action, gameTime, textArg, numericArg, targetPoint, worldForward, null);
+        }
+
         public Control {
             textArg = textArg == null ? "" : textArg;
+            if ((action == ControlAction.MOTION) != (motion != null)
+                    || motion != null && (!finite(targetPoint) || motion.epoch() > gameTime
+                    || !textArg.isEmpty() || numericArg != 0
+                    || (motion.orbit() != null ? worldForward != null
+                    : !finite(worldForward) || worldForward.lengthSqr() < 1e-8 || !Double.isFinite(worldForward.lengthSqr())))) {
+                throw new IllegalArgumentException("Invalid timed VFX motion");
+            }
             if (action == ControlAction.REDIRECT && (!finite(targetPoint) || !finite(worldForward)
                     || !Double.isFinite(numericArg) || numericArg < 0 || numericArg > 1)) {
                 throw new IllegalArgumentException("Invalid reflected flight pose");
@@ -275,6 +310,10 @@ public final class VfxPayloads {
 
         public static Control anchorPose(long id, long tick, Vec3 origin, Vec3 forward, String lengthParam, double length) {
             return new Control(id, ControlAction.ANCHOR_POSE, tick, lengthParam, length, origin, forward);
+        }
+
+        public static Control motion(long id, long tick, Vec3 center, Vec3 forward, Motion source) {
+            return new Control(id, ControlAction.MOTION, tick, "", 0, center, forward, source);
         }
 
         public static Control worldPosition(long id, long tick, Vec3 origin) {
@@ -322,6 +361,12 @@ public final class VfxPayloads {
             buf.writeDouble(msg.numericArg);
             writeOptionalVec(buf, msg.targetPoint);
             writeOptionalVec(buf, msg.worldForward);
+            if (msg.action == ControlAction.MOTION) {
+                buf.writeVarLong(msg.motion.epoch);
+                buf.writeVarInt(msg.motion.entityId);
+                buf.writeBoolean(msg.motion.orbit != null);
+                if (msg.motion.orbit != null) OrbitMotion.encode(buf, msg.motion.orbit);
+            }
         }
 
         private static Control decode(RegistryFriendlyByteBuf buf) {
@@ -330,7 +375,12 @@ public final class VfxPayloads {
             long gameTime = buf.readVarLong();
             String text = buf.readUtf(CatalogLimits.MAX_VFX_CONTROL_CHARS);
             double value = buf.readDouble();
-            return new Control(id, action, gameTime, text, value, readOptionalVec(buf), readOptionalVec(buf));
+            Vec3 target = readOptionalVec(buf);
+            Vec3 forward = readOptionalVec(buf);
+            Motion motion = action == ControlAction.MOTION
+                    ? new Motion(buf.readVarLong(), buf.readVarInt(), buf.readBoolean() ? OrbitMotion.decode(buf) : null)
+                    : null;
+            return new Control(id, action, gameTime, text, value, target, forward, motion);
         }
 
         private static void writeOptionalVec(RegistryFriendlyByteBuf buf, Vec3 vector) {
@@ -349,8 +399,8 @@ public final class VfxPayloads {
 
     @SubscribeEvent
     public static void register(RegisterPayloadHandlersEvent event) {
-        // Protocol 12: the catalog option byte now carries independent hold and dynamic-stat flags.
-        PayloadRegistrar registrar = event.registrar("12");
+        // Protocol 13: ordered changes of anchor motion in live controls and Start history.
+        PayloadRegistrar registrar = event.registrar("13");
         registrar.playToClient(Start.TYPE, Start.STREAM_CODEC, ClientPacketHandler::handleStart);
         registrar.playToClient(Control.TYPE, Control.STREAM_CODEC, ClientPacketHandler::handleControl);
         EnginePayloads.register(registrar);

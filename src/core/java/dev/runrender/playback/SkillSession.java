@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * Top-level runtime playback session orchestrating phase transitions, phase isolation,
@@ -22,7 +23,12 @@ public final class SkillSession {
 
     // Scheduled controls have no visit constraint (liveVisit == 0).
     private record Input(double time, SignalPayload signal, String parameter, double value,
-                         Vec3 origin, Vec3 forward, int liveVisit, boolean movingAnchor) {
+                         Vec3 origin, Vec3 forward, int liveVisit, boolean movingAnchor,
+                         Consumer<SpaceTransform> anchorChange) {
+        Input(double time, SignalPayload signal, String parameter, double value,
+              Vec3 origin, Vec3 forward, int liveVisit, boolean movingAnchor) {
+            this(time, signal, parameter, value, origin, forward, liveVisit, movingAnchor, null);
+        }
         Input(double time, SignalPayload signal, String parameter, double value) {
             this(time, signal, parameter, value, null, null, 0, false);
         }
@@ -250,7 +256,8 @@ public final class SkillSession {
         if (input.signal() != null) cachedEffectTimeline = -1.0;
         // A late control belongs to replay history, even if there were no
         // other consumed inputs. Keep the pending suffix at or after the cursor.
-        if (index < nextInput || input.time() < clock.effectTime()) nextInput++;
+        // The tick loop treats times within EPSILON as the same boundary.
+        if (index < nextInput || input.time() < clock.effectTime() - EPSILON) nextInput++;
     }
 
     /** Rotates a running flight path at a contact without restarting the phase or its trail. */
@@ -261,6 +268,16 @@ public final class SkillSession {
     public void scheduleAnchor(double effectTime, Vec3 origin, Vec3 forward, boolean movingAnchor) {
         if (origin == null || forward == null) throw new IllegalArgumentException("Missing flight pose");
         schedule(new Input(effectTime, null, null, 0, origin, forward, 0, movingAnchor));
+    }
+
+    /**
+     * Replayable change of motion source at a simulation boundary, in insertion order
+     * with signals and parameters. Apply only to the supplied transform: replay may
+     * run more than once and on another session. Never fire transient cues here.
+     */
+    public void scheduleAnchorChange(double effectTime, Consumer<SpaceTransform> change) {
+        if (change == null) throw new IllegalArgumentException("Missing anchor change");
+        schedule(new Input(effectTime, null, null, 0, null, null, 0, false, change));
     }
 
     private void recordLiveParam(double effectTime, String name, double value) {
@@ -358,6 +375,9 @@ public final class SkillSession {
                 nextInput++;
                 if (input.signal() != null) {
                     if (applySignal(input.signal())) anchorChanged = false; // New phase already sampled.
+                } else if (input.anchorChange() != null) {
+                    input.anchorChange().accept(space);
+                    anchorChanged = true;
                 } else if (input.origin() != null) {
                     Vec3 p = input.origin();
                     if (input.movingAnchor()) space.beginWorldMotion(p, input.forward());

@@ -45,7 +45,12 @@ final class StageMotionStepper {
         SkillStageSpec stage = inst.stage();
         SkillMotionSpec motion = stage.motion();
         Entity caster = CombatResolver.resolveCasterEntity(inst.level, inst.casterUuid, inst.casterRef);
-        if (inst.sustainSessionId > 0L && inst.vfxInstanceId > 0L && (now - inst.stageStartTick) % 40L == 0L) {
+        boolean beamContact = motion instanceof SkillMotionSpec.CasterAttached && inst.cadence == null
+                && stage.detector().shape() == DetectorSpec.Shape.RAY_CAPSULE;
+        // Repeated contact beams retire separately. Their authored delay + tail already covers
+        // the one shot; a session keepalive would outlive the stage that can stop it.
+        if (inst.sustainSessionId > 0L && inst.vfxInstanceId > 0L && (now - inst.stageStartTick) % 40L == 0L
+                && (!beamContact || inst.spec.sustain().repeatIntervalTicks() == 0)) {
             VfxServerRuntime.extendMinimumSeconds(inst.vfxInstanceId, 8.0);
         }
 
@@ -272,7 +277,6 @@ final class StageMotionStepper {
                 if (inst.cadence != null && inst.cadence.isExpired(now)) {
                     return StageRunner.handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().expireRoutes(), true);
                 }
-                boolean beamContact = inst.cadence == null && stage.detector().shape() == DetectorSpec.Shape.RAY_CAPSULE;
                 boolean beamDue = beamContact && now >= inst.endTick;
                 if (beamDue && inst.sustainSessionId > 0L && inst.spec.sustain().repeatIntervalTicks() == 0) {
                     return StageRunner.handleTransitionOrStop(st, inst, sp, listIndex, now, stage.transitions().expireRoutes(), true);

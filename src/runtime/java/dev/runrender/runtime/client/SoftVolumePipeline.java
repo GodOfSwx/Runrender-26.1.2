@@ -16,7 +16,6 @@ import com.mojang.blaze3d.textures.FilterMode;
 import com.mojang.blaze3d.textures.GpuSampler;
 import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
-import com.mojang.blaze3d.textures.TextureFormat;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormatElement;
@@ -30,7 +29,6 @@ import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.joml.Vector3f;
 import org.joml.Vector4f;
-import org.lwjgl.system.MemoryUtil;
 
 import java.nio.ByteBuffer;
 import java.util.List;
@@ -61,7 +59,6 @@ final class SoftVolumePipeline {
             .withVertexFormat(DefaultVertexFormat.POSITION_COLOR, VertexFormat.Mode.TRIANGLES)
             .build();
 
-    private static final int INITIAL_QUADS = 512;
     private static final int MAX_QUADS = VfxFrameBudget.MAX_SOFT_QUADS;
     private static final VertexFormat FORMAT = DefaultVertexFormat.POSITION_COLOR;
     private static final int STRIDE = FORMAT.getVertexSize();
@@ -72,14 +69,8 @@ final class SoftVolumePipeline {
     private static final Vector3f SCRATCH_ZERO = new Vector3f();
     private static final Matrix4f SCRATCH_IDENTITY = new Matrix4f();
 
-    private static GpuTexture depthSnapshot;
-    private static GpuTextureView depthSnapshotView;
-    private static int snapshotW, snapshotH;
-
-    private static GpuBuffer vertexBuffer;
-    private static GpuBuffer indexBuffer;
-    private static ByteBuffer cpuVertices;
-    private static int quadCapacity;
+    private static final ScreenQuadBuffers BUFFERS = new ScreenQuadBuffers(
+            "runrender_soft_volume", "runrender_soft_volume_depth", STRIDE, MAX_QUADS);
 
     private SoftVolumePipeline() {}
 
@@ -142,29 +133,7 @@ final class SoftVolumePipeline {
     }
 
     private static void releaseAllOnRenderThread() {
-        if (depthSnapshotView != null) {
-            depthSnapshotView.close();
-            depthSnapshotView = null;
-        }
-        if (depthSnapshot != null) {
-            depthSnapshot.close();
-            depthSnapshot = null;
-        }
-        snapshotW = 0;
-        snapshotH = 0;
-        if (vertexBuffer != null) {
-            vertexBuffer.close();
-            vertexBuffer = null;
-        }
-        if (indexBuffer != null) {
-            indexBuffer.close();
-            indexBuffer = null;
-        }
-        if (cpuVertices != null) {
-            MemoryUtil.memFree(cpuVertices);
-            cpuVertices = null;
-        }
-        quadCapacity = 0;
+        BUFFERS.clear();
     }
 
     static void renderAll(List<VfxGeometry> geometries, Matrix4fc cameraModelView) {
@@ -199,18 +168,19 @@ final class SoftVolumePipeline {
         int w = srcDepth.getWidth(0);
         int h = srcDepth.getHeight(0);
 
-        ensureDepthSnapshot(device, srcDepth.getFormat(), w, h);
-        GpuBuffer vertices = ensureVertexBuffer(device, totalQuads);
+        GpuTextureView depthSnapshotView = BUFFERS.ensureSnapshot(device, srcDepth.getFormat(), w, h);
+        GpuBuffer vertices = BUFFERS.ensureVertexBuffer(device, totalQuads);
 
+        ByteBuffer cpuVertices = BUFFERS.cpuVertices();
         cpuVertices.clear();
         int writtenQuads = 0;
-        for (int g = 0; g < geometries.size() && writtenQuads < quadCapacity; g++) {
+        for (int g = 0; g < geometries.size() && writtenQuads < BUFFERS.capacity(); g++) {
             VfxGeometry geom = geometries.get(g);
             int qCount = geom.softVolumeQuadCount();
             if (qCount <= 0) continue;
             float[] pos = geom.softVolumePositions();
             int[] col = geom.softVolumeColors();
-            int limit = Math.min(qCount, quadCapacity - writtenQuads);
+            int limit = Math.min(qCount, BUFFERS.capacity() - writtenQuads);
             for (int q = 0; q < limit; q++) {
                 int pBase = q * 12;
                 int cBase = q * 4;
@@ -228,7 +198,7 @@ final class SoftVolumePipeline {
         int gpuToken = VfxPerfMonitor.beginGpuPass(VfxPerfMonitor.GPU_PASS_SOFT_VOLUME);
         try {
             var encoder = device.createCommandEncoder();
-            encoder.copyTextureToTexture(srcDepth, depthSnapshot, 0, 0, 0, 0, 0, w, h);
+            encoder.copyTextureToTexture(srcDepth, depthSnapshotView.texture(), 0, 0, 0, 0, 0, w, h);
             encoder.writeToBuffer(vertices.slice(0, (long) writtenQuads * 4 * STRIDE), cpuVertices);
 
             GpuBufferSlice transformSlice = RenderSystem.getDynamicUniforms()
@@ -248,7 +218,7 @@ final class SoftVolumePipeline {
                 pass.setUniform("DynamicTransforms", transformSlice);
                 pass.bindTexture("Sampler0", depthSnapshotView, depthSampler);
                 pass.setVertexBuffer(0, vertices);
-                pass.setIndexBuffer(indexBuffer, VertexFormat.IndexType.SHORT);
+                pass.setIndexBuffer(BUFFERS.indices(), VertexFormat.IndexType.SHORT);
                 pass.drawIndexed(0, 0, writtenQuads * 6, 1);
             }
         } finally {
@@ -257,6 +227,7 @@ final class SoftVolumePipeline {
     }
 
     private static void writeVert(int vertIdx, float x, float y, float z, int argb) {
+        ByteBuffer cpuVertices = BUFFERS.cpuVertices();
         int off = vertIdx * STRIDE;
         cpuVertices.putFloat(off + OFF_POS, x);
         cpuVertices.putFloat(off + OFF_POS + 4, y);
@@ -275,62 +246,5 @@ final class SoftVolumePipeline {
         if (diff <= 0.0) return 0.0;
         double t = Math.clamp(diff / fadeRange, 0.0, 1.0);
         return t * t * (3.0 - 2.0 * t);
-    }
-
-    private static void ensureDepthSnapshot(GpuDevice device, TextureFormat format, int w, int h) {
-        if (depthSnapshot != null && snapshotW == w && snapshotH == h && depthSnapshot.getFormat() == format) {
-            return;
-        }
-        if (depthSnapshotView != null) {
-            depthSnapshotView.close();
-            depthSnapshotView = null;
-        }
-        if (depthSnapshot != null) {
-            depthSnapshot.close();
-            depthSnapshot = null;
-        }
-        depthSnapshot = device.createTexture(
-                () -> "runrender_soft_volume_depth",
-                GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
-                format, w, h, 1, 1);
-        depthSnapshotView = device.createTextureView(depthSnapshot);
-        snapshotW = w;
-        snapshotH = h;
-    }
-
-    private static GpuBuffer ensureVertexBuffer(GpuDevice device, int neededQuads) {
-        int required = Math.clamp(neededQuads, INITIAL_QUADS, MAX_QUADS);
-        if (required <= quadCapacity && vertexBuffer != null && indexBuffer != null) {
-            return vertexBuffer;
-        }
-        int newCap = Integer.highestOneBit(required - 1) << 1;
-        if (newCap > MAX_QUADS) newCap = MAX_QUADS;
-        if (vertexBuffer != null) vertexBuffer.close();
-        if (indexBuffer != null) indexBuffer.close();
-        if (cpuVertices != null) MemoryUtil.memFree(cpuVertices);
-
-        quadCapacity = newCap;
-        cpuVertices = MemoryUtil.memAlloc(newCap * 4 * STRIDE);
-        vertexBuffer = device.createBuffer(() -> "runrender_soft_volume_vbo",
-                GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, (long) newCap * 4 * STRIDE);
-
-        ByteBuffer idxBuf = MemoryUtil.memAlloc(newCap * 6 * 2);
-        try {
-            for (int q = 0; q < newCap; q++) {
-                int v = q * 4;
-                idxBuf.putShort((short) v);
-                idxBuf.putShort((short) (v + 1));
-                idxBuf.putShort((short) (v + 2));
-                idxBuf.putShort((short) v);
-                idxBuf.putShort((short) (v + 2));
-                idxBuf.putShort((short) (v + 3));
-            }
-            idxBuf.flip();
-            indexBuffer = device.createBuffer(() -> "runrender_soft_volume_ibo",
-                    GpuBuffer.USAGE_INDEX, idxBuf);
-        } finally {
-            MemoryUtil.memFree(idxBuf);
-        }
-        return vertexBuffer;
     }
 }

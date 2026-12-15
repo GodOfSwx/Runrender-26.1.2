@@ -37,6 +37,26 @@ final class SkillPlaybackTest {
             """;
 
     @Test
+    void scheduledAnchorChangeRetainsSignalOrderAndReplaysWithTheSession() {
+        var definition = VdfJsonReader.load(TIMED_EFFECT);
+        var space = new SpaceTransform.MutableOrigin();
+        space.set(0, 0, 0, 0);
+        var session = SkillSession.create(definition, space);
+        session.start();
+        assertThrows(IllegalArgumentException.class, () -> session.scheduleAnchorChange(0, null));
+        session.scheduleSignal(0.25, new SignalPayload("hit", java.util.Map.of(), new Vec3(3, 0, 0), null));
+        session.scheduleAnchorChange(0.25, anchor -> anchor.anchorToWorld(8, 0, 0));
+        session.tickBuffered(0.25);
+        assertEquals("impact", session.currentPhaseId());
+        assertEquals(8.0, session.currentSnapshot().elements().x(0));
+        session.seekTo(0.2, 1.0 / 120);
+        assertEquals(0.0, space.originX());
+        session.seekTo(0.25, 1.0 / 120);
+        assertEquals(8.0, space.originX());
+        assertEquals(8.0, session.currentSnapshot().elements().x(0));
+    }
+
+    @Test
     void tickUsesTheRemainderAfterHandoffAndSamplesTheTerminalPose() {
         var definition = VdfJsonReader.load(TIMED_EFFECT);
         var single = SkillSession.create(definition);

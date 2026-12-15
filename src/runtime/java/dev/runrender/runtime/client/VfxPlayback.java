@@ -3,6 +3,7 @@ package dev.runrender.runtime.client;
 import dev.runrender.engine.rules.OrbitMotionMath;
 import dev.runrender.engine.rules.ThreeBeatEnvelope;
 import dev.runrender.model.CoordSpace;
+import dev.runrender.model.Epsilons;
 import dev.runrender.model.Orientation;
 import dev.runrender.model.SkillDefinition;
 import dev.runrender.model.VisualSpec.Ribbon.Style;
@@ -65,6 +66,7 @@ public final class VfxPlayback {
     private long catchupTargetTick = Long.MIN_VALUE;
     private long lastCatchupGameTime = Long.MIN_VALUE;
     private boolean replaySyncedInputs;
+    private boolean boundaryInputs;
     private boolean pendingStartCue;
     private boolean heldAtEnd;
     private boolean plainEntityAttachment;
@@ -73,6 +75,8 @@ public final class VfxPlayback {
     private VfxPayloads.Control pendingWorldPosition;
     private VfxPayloads.Control appliedWorldPosition;
     private long worldPositionTick = Long.MIN_VALUE;
+    private long latestMotionTick = Long.MIN_VALUE;
+    private VfxPayloads.Start castSource;
 
     VfxPlayback(
             long id,
@@ -217,7 +221,7 @@ public final class VfxPlayback {
         boolean synced = serverStartTick != Long.MIN_VALUE;
         long gameTime = synced ? level.getGameTime() : 0L;
         if (synced && gameTime >= serverExpiryTick) return false;
-        if (synced && session.state() == SkillSession.State.COMPLETED && !replaySyncedInputs) {
+        if (synced && session.state() == SkillSession.State.COMPLETED && !replaySyncedInputs && !boundaryInputs) {
             simulatedServerTick = Math.max(simulatedServerTick, gameTime);
             return true;
         }
@@ -294,6 +298,7 @@ public final class VfxPlayback {
         plainEntityAttachment = start.anchorMode() != VfxPayloads.ANCHOR_WORLD
                 && start.anchorPose() == null && start.orbit() == null;
         if (heldAtEnd) session.holdIsolatedEnd();
+        castSource = start;
         serverStartTick = start.startGameTime();
         serverExpiryTick = start.expiresAtGameTime();
         simulatedServerTick = serverStartTick;
@@ -337,6 +342,7 @@ public final class VfxPlayback {
         // even if the entity leaves before this control is processed by the next simulation step.
         if (input.targetPoint() != null) plainEntityAttachment = false;
         if (input.action() == VfxPayloads.ControlAction.WORLD_POSITION) {
+            if (input.gameTime() <= latestMotionTick) return; // An old moving source cannot freeze a new orbit.
             if (space.orbitMotion != null) {
                 if (input.gameTime() >= worldPositionTick) {
                     worldPositionTick = input.gameTime();
@@ -369,14 +375,20 @@ public final class VfxPlayback {
                 if (!definition.params().containsKey(input.textArg())) return;
                 session.scheduleParam(elapsed, input.textArg(), input.numericArg());
             }
+            case MOTION -> {
+                if (input.motion().epoch() < serverStartTick || input.gameTime() < latestMotionTick) return;
+                latestMotionTick = input.gameTime();
+                long epochOffset = input.motion().epoch() - serverStartTick;
+                session.scheduleAnchorChange(elapsed, transform ->
+                        ((DynamicSpace) transform).changeMotion(input, epochOffset));
+            }
             case REDIRECT -> session.scheduleAnchor(elapsed + input.numericArg() * TICK_SECONDS,
                     toCoreVector(input.targetPoint()), toCoreVector(input.worldForward()), isWorldTurn(input, startHistory));
             case STOP, ANCHOR_POSE, WORLD_POSITION, EXTEND -> throw new IllegalArgumentException("Unexpected timed VFX input");
         }
         boolean atTickStart = input.action() != VfxPayloads.ControlAction.REDIRECT || input.numericArg() == 0;
-        if (input.gameTime() < simulatedServerTick || input.gameTime() == simulatedServerTick && atTickStart) {
-            replaySyncedInputs = true;
-        }
+        if (input.gameTime() < simulatedServerTick) replaySyncedInputs = true;
+        if (input.gameTime() == simulatedServerTick && atTickStart) boundaryInputs = true;
     }
 
     private boolean isWorldTurn(VfxPayloads.Control turn, boolean startHistory) {
@@ -411,6 +423,21 @@ public final class VfxPlayback {
                 refreshAnchorFrame();
             }
             pendingWorldPosition = null;
+        }
+        if (boundaryInputs) {
+            boundaryInputs = false;
+            // A motion change can arrive after this client's tick. Flush the ordered
+            // controls at dt=0 instead of hiding a long-lived instance during a rewind.
+            // A competing automatic transition / completion still requires replay.
+            if (!replaySyncedInputs && latestMotionTick == simulatedServerTick
+                    && session.state() == SkillSession.State.RUNNING && !session.isTrailingDrain()
+                    && (session.phaseTime() > Epsilons.TIME || simulatedServerTick == serverStartTick)
+                    && Math.abs(session.effectTime() - (simulatedServerTick - serverStartTick) * TICK_SECONDS) <= Epsilons.TIME) {
+                session.tick(0.0);
+                captureInitialSubSnapshots();
+            } else {
+                replaySyncedInputs = true;
+            }
         }
         // A forward gap does not invalidate the simulation. Only newly inserted historical
         // inputs rewind it; SkillSession retains the ordered input timeline across the reset.
@@ -623,7 +650,10 @@ public final class VfxPlayback {
             if (syncSubstepPose && !space.handoffFrozen) {
                 double subFrac = (double) (s + 1) / SUBSTEPS_PER_TICK;
                 if (space.orbitMotion != null) {
-                    space.applyOrbitSubstep((space.orbitTickOffset + subFrac) * TICK_SECONDS, subFrac);
+                    double tick = space.orbitTickOffset - space.orbitEpochOffset;
+                    double elapsed = tickDuration == TICK_SECONDS ? (tick + subFrac) * TICK_SECONDS
+                            : tick * TICK_SECONDS + subFrac * tickDuration;
+                    space.applyOrbitSubstep(elapsed, subFrac);
                 } else {
                     space.applySubstepFraction(subFrac);
                 }
@@ -636,7 +666,54 @@ public final class VfxPlayback {
         }
     }
 
+    // A late correction replays from cast, never from the motion active at receipt.
+    // Restore the original source before SkillSession resets and consumes tick-zero inputs.
+    private void rewindMotion(double targetSeconds) {
+        space.anchorEntityId = castSource.anchorEntityId();
+        if (castSource.anchorMode() == VfxPayloads.ANCHOR_WORLD) space.anchorEntityId = -1;
+        space.orbitMotion = null;
+        space.orbitEpochOffset = 0;
+        space.changedMotion = false;
+        space.hasLivePose = false;
+        space.serverPose = false;
+        space.serverWorldMotion = false;
+        space.resetForReplay();
+        var pose = castSource.anchorPose();
+        if (castSource.orbit() != null) {
+            Vec3 center = new Vec3(castSource.x(), castSource.y(), castSource.z());
+            space.configureOrbit(castSource.orbit(), center);
+            if (pose != null && pose.action() == VfxPayloads.ControlAction.WORLD_POSITION) {
+                space.freezeOrbitCenter(pose.targetPoint());
+            }
+            space.syncWithEntity(space.terrainLevel);
+            space.applyOrbitSubstep(0.0, 1.0);
+        } else if (pose != null && pose.action() == VfxPayloads.ControlAction.WORLD_POSITION) {
+            space.serverWorldMotion = true;
+            var latest = appliedWorldPosition != null ? appliedWorldPosition : pose;
+            space.useWorldPosition(latest.targetPoint());
+        } else {
+            space.syncWithEntity(space.terrainLevel);
+            if (appliedBeamState != null) applyBeamState(appliedBeamState);
+        }
+        session.seekTo(0.0, SUBSTEP_SECONDS);
+        captureInitialSubSnapshots();
+        // Network catch-up calls this only at t=0, then uses its normal per-update limit.
+        // A manual seek must also sample intermediate motion, not only its final pose.
+        for (long i = 0; i * TICK_SECONDS < targetSeconds && session.state() == SkillSession.State.RUNNING; i++) {
+            double dt = Math.min(TICK_SECONDS, targetSeconds - i * TICK_SECONDS);
+            if (dt < 1e-10) break;
+            space.orbitTickOffset = i;
+            space.shiftTickAnchor();
+            stepOneGameTickWithSubsteps(dt, space.hasMotionSource() || space.orbitMotion != null);
+        }
+    }
+
     private void seekSessionWithSubsteps(double targetSeconds) {
+        if (latestMotionTick != Long.MIN_VALUE) {
+            if (!Double.isFinite(targetSeconds)) throw new IllegalArgumentException("Non-finite seek");
+            rewindMotion(targetSeconds);
+            return;
+        }
         if (targetSeconds < TICK_SECONDS) {
             if (space.orbitMotion != null) {
                 space.applyOrbitSubstep(targetSeconds, 1.0);
@@ -777,7 +854,7 @@ public final class VfxPlayback {
                         BooleanSupplier distortionAvailable) {
         geometry.begin(state, frame);
         if (state.pos != null) geometry.setCameraSortDistanceSq(cameraDistanceSq(state));
-        if (isRenderable() && (appliedBeamState == null || appliedBeamState.numericArg() > 0.0)) {
+        if (isRenderable() && (space.changedMotion || appliedBeamState == null || appliedBeamState.numericArg() > 0.0)) {
             float alpha = session.state() == SkillSession.State.PAUSED ? 1.0F : Math.clamp(fraction, 0.0F, 1.0F);
             float scaled = alpha * SUBSTEPS_PER_TICK;
             int subIdx = Math.min(SUBSTEPS_PER_TICK - 1, (int) scaled);
@@ -1257,7 +1334,7 @@ public final class VfxPlayback {
     static final class DynamicSpace implements SpaceTransform {
         final Vec3 initialOrigin;
         final Placement initialPlacement;
-        final int anchorEntityId;
+        int anchorEntityId;
         final boolean fromEyes;
         private final LevelTerrainSampler terrainSampler = new LevelTerrainSampler();
         private ClientLevel terrainLevel;
@@ -1279,6 +1356,8 @@ public final class VfxPlayback {
         private double prevOrbitCenterX, prevOrbitCenterY, prevOrbitCenterZ;
         private double orbitCenterX, orbitCenterY, orbitCenterZ;
         private long orbitTickOffset;
+        private long orbitEpochOffset;
+        private boolean changedMotion;
         private final double[] orbitPoseScratch = new double[6];
         private static final double[] IDENTITY_BASIS = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         private float fixedEntityYaw = Float.NaN;
@@ -1460,6 +1539,31 @@ public final class VfxPlayback {
         public boolean sweepBlocks(double x, double y, double z, double endX, double endY, double endZ,
                                    SurfaceContact out) {
             return BlockSurfaceSweep.current().sweep(terrainLevel, x, y, z, endX, endY, endZ, out);
+        }
+
+        void changeMotion(VfxPayloads.Control input, long epochOffset) {
+            var source = input.motion();
+            changedMotion = true;
+            anchorEntityId = source.entityId();
+            handoffFrozen = false;
+            serverPose = false;
+            serverWorldMotion = false;
+            followWorld = false;
+            orbitEpochOffset = epochOffset;
+            if (source.orbit() == null) {
+                orbitMotion = null;
+                Vec3 p = input.targetPoint();
+                anchorToWorld(p.x, p.y, p.z, toCoreVector(input.worldForward()));
+            } else {
+                configureOrbit(source.orbit(), input.targetPoint());
+                if (input.gameTime() != source.epoch()) {
+                    applyOrbitSubstep((input.gameTime() - source.epoch()) * TICK_SECONDS, 1.0);
+                }
+                // Live: the transition point is authoritative at t=0. During late
+                // catch-up subsequent samples can use the currently tracked center.
+                syncWithEntity(terrainLevel);
+            }
+            captureBothTickAnchors();
         }
 
         void configureOrbit(VfxPayloads.OrbitMotion orbit, Vec3 initialCenter) {

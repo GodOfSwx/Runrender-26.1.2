@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "id": "doma_audit:motion_handoff",
+  "display_name": "Motion Handoff Audit",
+  "energy_cost": 0,
+  "cooldown_ticks": 0,
+  "stages": [
+    {
+      "id": "still",
+      "motion": {"mode": "STATIONARY", "cast_range": 7, "ground": {"anchor_to_surface": false}},
+      "detector": {"shape": "NONE"},
+      "cadence": {"mode": "PERIODIC", "interval_ticks": 20, "duration_ticks": 80},
+      "transitions": {"on_expire": "orbit"}
+    },
+    {
+      "id": "orbit",
+      "motion": {"mode": "ORBIT", "anchor": "FIXED_POINT", "start_radius": 3,
+                 "end_radius": 3, "angular_speed_deg_per_sec": 90, "height_offset": 0.25},
+      "detector": {"shape": "NONE"},
+      "cadence": {"mode": "PERIODIC", "interval_ticks": 20, "duration_ticks": 240},
+      "transitions": {"on_expire": "settle"}
+    },
+    {
+      "id": "settle",
+      "motion": {"mode": "STATIONARY", "cast_range": 0, "ground": {"anchor_to_surface": false}},
+      "detector": {"shape": "NONE"},
+      "cadence": {"mode": "PERIODIC", "interval_ticks": 20, "duration_ticks": 100}
+    }
+  ],
+  "vfx": {"asset": "doma_audit:motion_handoff", "tail_seconds": 1.5}
+}

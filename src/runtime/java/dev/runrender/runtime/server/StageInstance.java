@@ -57,6 +57,7 @@ final class StageInstance {
 
     double orbitBaseAngleDeg;
     double orbitCenterX, orbitCenterY, orbitCenterZ;
+    UUID castLockedTargetUuid;
     UUID orbitAnchorUuid;
     boolean orbitAnchorLost;
 
@@ -120,6 +121,13 @@ final class StageInstance {
         this.comboStepIndex = from.comboStepIndex;
         this.resolvedDetectorRadius = from.resolvedDetectorRadius;
         this.phaseAngleDeg = from.phaseAngleDeg;
+        this.castLockedTargetUuid = from.castLockedTargetUuid;
+        this.orbitBaseAngleDeg = from.orbitBaseAngleDeg;
+        this.orbitCenterX = from.orbitCenterX;
+        this.orbitCenterY = from.orbitCenterY;
+        this.orbitCenterZ = from.orbitCenterZ;
+        this.orbitAnchorUuid = from.orbitAnchorUuid;
+        this.orbitAnchorLost = from.orbitAnchorLost;
         this.posX = from.posX; this.posY = from.posY; this.posZ = from.posZ;
         capturePrevPos(); // no collision sweep over the parent's already-travelled segment
         this.velX = from.velX; this.velY = from.velY; this.velZ = from.velZ;

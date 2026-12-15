@@ -14,6 +14,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
@@ -208,6 +209,11 @@ public final class VfxServerRuntime {
                 src.loopIsolated, src.startGameTime, src.expiresAtGameTime, src.anchorMode, src.entityId,
                 src.x, src.y, src.z, src.yaw, src.pitch, src.params, src.rightOffset, src.upOffset, src.forwardOffset,
                 src.holdAtEnd, src.orbit);
+        copy.motion = src.motion;
+        if (src.replayAnchor != null) {
+            var a = src.replayAnchor;
+            copy.replayAnchor = new ReplayAnchor(a.mode(), a.entity(), a.pose() == null ? null : rebind(id, a.pose()));
+        }
         for (var c : src.history) copy.history.add(rebind(id, c));
         if (src.anchorPose != null) copy.anchorPose = rebind(id, src.anchorPose);
         var start = copy.toStartPayload();
@@ -224,7 +230,60 @@ public final class VfxServerRuntime {
     }
 
     private static VfxPayloads.Control rebind(long id, VfxPayloads.Control c) {
-        return new VfxPayloads.Control(id, c.action(), c.gameTime(), c.textArg(), c.numericArg(), c.targetPoint(), c.worldForward());
+        return new VfxPayloads.Control(id, c.action(), c.gameTime(), c.textArg(), c.numericArg(), c.targetPoint(), c.worldForward(), c.motion());
+    }
+
+    // Tracking follows the current motion. Start must still reconstruct the *original*
+    // anchor first, or a new watcher would orbit retroactively from the cast tick.
+    private record ReplayAnchor(byte mode, int entity, VfxPayloads.Control pose) {}
+
+    static synchronized void changeMotion(long id, Vec3 point, Vec3 forward, Entity owner,
+                                          VfxPayloads.OrbitMotion orbit) {
+        var entry = findEntry(id);
+        if (entry == null) return;
+        if (owner != null && owner.level() != entry.level) throw new IllegalArgumentException("Wrong motion level");
+        long now = entry.level.getGameTime();
+        changeMotion(entry, point, forward, owner, new VfxPayloads.Motion(now, owner == null ? -1 : owner.getId(), orbit));
+    }
+
+    private static void changeMotion(ActiveEntry entry, Vec3 point, Vec3 forward, Entity owner,
+                                     VfxPayloads.Motion motion) {
+        var control = VfxPayloads.Control.motion(entry.id, entry.level.getGameTime(), point, forward, motion);
+        var oldOwner = entry.anchorMode == VfxPayloads.ANCHOR_WORLD ? null : entry.level.getEntity(entry.entityId);
+        var previous = motionWatchers(entry, oldOwner);
+        if (entry.replayAnchor == null) {
+            entry.replayAnchor = new ReplayAnchor(entry.anchorMode, entry.entityId, entry.anchorPose);
+        }
+        entry.motion = motion;
+        entry.anchorMode = owner == null ? VfxPayloads.ANCHOR_WORLD : VfxPayloads.ANCHOR_ENTITY;
+        entry.entityId = motion.entityId();
+        entry.chunkPos = ChunkPos.containing(BlockPos.containing(point));
+        entry.anchorPose = null;
+        appendHistoryCapped(entry.history, control);
+        var next = motionWatchers(entry, owner);
+        VfxPayloads.Start start = null;
+        for (var player : next) {
+            if (previous.contains(player)) PacketDistributor.sendToPlayer(player, control);
+            else {
+                if (start == null) start = entry.toStartPayload();
+                PacketDistributor.sendToPlayer(player, start);
+            }
+        }
+        for (var player : previous) {
+            if (!next.contains(player)) PacketDistributor.sendToPlayer(player, VfxPayloads.Control.stop(entry.id));
+        }
+    }
+
+    private static Set<ServerPlayer> motionWatchers(ActiveEntry entry, Entity owner) {
+        var map = entry.level.getChunkSource().chunkMap;
+        if (owner == null && entry.anchorMode != VfxPayloads.ANCHOR_WORLD) {
+            // Removed owner: seenBy is no longer reliable. Re-send Start at the new center.
+            return Set.of();
+        }
+        var players = new LinkedHashSet<>(owner == null
+                ? map.getPlayers(entry.chunkPos, false) : map.getPlayersWatching(owner));
+        if (owner instanceof ServerPlayer self) players.add(self);
+        return players;
     }
 
     public static synchronized void moveWorld(long id, Vec3 origin) {
@@ -237,6 +296,11 @@ public final class VfxServerRuntime {
     public static synchronized void freezeWorldPosition(long id, Vec3 origin) {
         ActiveEntry entry = findEntry(id);
         if (entry == null || origin == null) return;
+        if (entry.motion != null && entry.motion.orbit() != null) {
+            // HOLD_LAST_POSITION changes ownership, not the angular/radial clock.
+            changeMotion(entry, origin, null, null, new VfxPayloads.Motion(entry.motion.epoch(), -1, entry.motion.orbit()));
+            return;
+        }
         if (entry.anchorMode != VfxPayloads.ANCHOR_WORLD) {
             Entity oldEntity = entry.level.getEntity(entry.entityId);
             entry.anchorMode = VfxPayloads.ANCHOR_WORLD;
@@ -438,12 +502,19 @@ public final class VfxServerRuntime {
             }
         }
         while (history.size() >= VfxPayloads.MAX_HISTORY) {
-            history.removeFirst();
+            // Overflow is approximate, but never strand a late watcher in a superseded
+            // motion mode. Keep the latest change and otherwise evict oldest first.
+            boolean keepFirst = history.getFirst().motion() != null && control.motion() == null;
+            for (int i = 1; keepFirst && i < history.size(); i++) {
+                if (history.get(i).motion() != null) keepFirst = false;
+            }
+            history.remove(keepFirst ? 1 : 0);
         }
         history.add(control);
     }
 
-    @SubscribeEvent
+    // Let the engine turn a departed orbit anchor into HOLD_LAST_POSITION before expiry.
+    @SubscribeEvent(priority = EventPriority.LOW)
     public static synchronized void onServerTick(ServerTickEvent.Post event) {
         VfxServerState st = SESSIONS.peek(event.getServer());
         if (st == null || st.active.isEmpty()) return;
@@ -524,6 +595,24 @@ public final class VfxServerRuntime {
     }
 
     @SubscribeEvent
+    public static synchronized void onStopTracking(PlayerEvent.StopTracking event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)
+                || !(event.getTarget().level() instanceof ServerLevel level)
+                || player == event.getTarget() || player.level() != level || player.connection == null
+                || !player.connection.isAcceptingMessages()) return;
+        var st = SESSIONS.peek(level.getServer());
+        if (st == null) return;
+        for (var entry : st.active.values()) {
+            // Plain entity attachments have their own client-side lifetime. A transitioned
+            // orbit was originally a world effect, so the previous source cannot retire it.
+            if (entry.motion != null && entry.level == level && entry.anchorMode != VfxPayloads.ANCHOR_WORLD
+                    && entry.entityId == event.getTarget().getId()) {
+                PacketDistributor.sendToPlayer(player, VfxPayloads.Control.stop(entry.id));
+            }
+        }
+    }
+
+    @SubscribeEvent
     public static synchronized void onServerStarting(ServerStartingEvent event) {
         MinecraftServer server = event.getServer();
         lastActiveServer = server;
@@ -575,6 +664,8 @@ public final class VfxServerRuntime {
         final VfxPayloads.OrbitMotion orbit;
         final List<VfxPayloads.Control> history = new ArrayList<>();
         VfxPayloads.Control anchorPose;
+        ReplayAnchor replayAnchor;
+        VfxPayloads.Motion motion;
 
         ActiveEntry(
                 long id, ServerLevel level, ResourceKey<Level> dimension, ChunkPos chunkPos, Identifier asset,
@@ -615,8 +706,10 @@ public final class VfxServerRuntime {
         VfxPayloads.Start toStartPayload() {
             return new VfxPayloads.Start(
                     id, asset, isolatedPhase, loopIsolated, startGameTime, expiresAtGameTime,
-                    anchorMode, entityId, x, y, z, yaw, pitch, params, history,
-                    forwardOffset, holdAtEnd, anchorPose, rightOffset, upOffset, orbit);
+                    replayAnchor == null ? anchorMode : replayAnchor.mode(),
+                    replayAnchor == null ? entityId : replayAnchor.entity(),
+                    x, y, z, yaw, pitch, params, history, forwardOffset, holdAtEnd,
+                    replayAnchor == null ? anchorPose : replayAnchor.pose(), rightOffset, upOffset, orbit);
         }
     }
 }

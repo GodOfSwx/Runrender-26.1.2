@@ -24,3 +24,11 @@ Trước khi triển khai: định nghĩa chuyển motion có mốc tick và th�
 - Không đổi render/shader, cap mesh hay chất lượng. Kiểm riêng bộ chia mesh với mesh thường + hạt, rồi mới quyết định nhập.
 - GPU resize/reload đồng thời cần test môi trường tài nguyên và client. Lỗi alpha texture cần cảnh hai lớp đảo thứ tự, không suy từ số đỉnh.
 - Chưa đặt hợp đồng mới cho cooldown gốc 0 hoặc cửa sổ recast một tick. Không ghép các quyết định gameplay chưa thống nhất vào thay đổi bảo toàn hành vi.
+
+## Đợt nối tiếp: A14 và các lỗi đã tái hiện
+
+- [A14](A14-MOTION.md): đồng bộ đổi nguồn chuyển động theo tick với ID hiện tại. Server và mọi client phải dùng cùng bản mod (protocol 13). Giữ giới hạn replay và mô phỏng 120 Hz.
+- Catalog VDF chỉ phát hành lượt reload còn hiệu lực, không để lượt cũ xóa cache hoặc ghi đè preview.
+- Distortion/Soft Volume thay cả bộ đệm theo giao dịch. Kiểm thử giả lập lỗi ở buffer chỉ mục và texture view không thay cho thử GPU thật.
+- Va chạm trực tiếp xác nhận lại đúng entity ở bán kính lớn; không nới splash. Beam một lần trong sustain lặp hết theo delay và tail riêng, không nhận keepalive 8 giây.
+- [Fixture và checklist một lượt trên client](../packs/audit-client-motion/README.md) bao gồm chuyển neo, reload/resize và chẩn đoán texture alpha. Texture alpha chưa sửa. Bộ chia mesh chỉ nằm ở nhánh thử riêng.

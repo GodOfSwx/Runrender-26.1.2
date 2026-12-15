@@ -979,6 +979,131 @@ final class SyncedVfxPlaybackTest {
         assertTrue(hold.sessionTickCount() <= 20 * VfxPlayback.SUBSTEPS_PER_TICK);
     }
 
+    @Test
+    void timedMotionChangesUseStageClockForLiveDelayedAndLatePlaybacks() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","initial_phase":"idle",
+                 "params":{"radius":{"default":1,"min":0,"max":8}},
+                 "phases":{
+                   "idle":{"duration":2,"elements":[{"id":"base","duration":2,"plane":{"width":1,"height":1}}],
+                     "transitions":[{"on":"SIGNAL","signal":"go","to":"spin"}]},
+                   "spin":{"duration":3,"elements":[{"id":"marker","duration":3,"plane":{"width":1,"height":1}}]}
+                }}
+                """);
+        var center = new Vec3(5, 64, 2);
+        var orbit = new VfxPayloads.OrbitMotion(3, 3, 360, 0, 1, 2);
+        var param = VfxPayloads.Control.setParam(1, 105, "radius", 3);
+        var signal = VfxPayloads.Control.signal(1, 105, "go", new Vec3(5, 65, 5), new Vec3(-1, 0, 0));
+        var spin = VfxPayloads.Control.motion(1, 105, center, null, new VfxPayloads.Motion(105, -1, orbit));
+        var inputs = List.of(param, signal, spin);
+        // A fresh sibling starts at stage time zero with an untargeted signal, not another MOTION.
+        var siblingStart = new VfxPayloads.Start(1, Identifier.parse(def.id()), "", false, 105, 180,
+                VfxPayloads.ANCHOR_WORLD, -1, 5, 64, 2, 0, 0, Map.of("radius", 3.0),
+                List.of(VfxPayloads.Control.signal(1, 105, "go", null)), 0, false, null, 0, 0, orbit);
+        var sibling = playback(def);
+        sibling.configureOrbit(orbit, center);
+        sibling.beginSynced(wire(VfxPayloads.Start.STREAM_CODEC, siblingStart), 110);
+        assertEquals("spin", sibling.currentPhase());
+        assertWorldMarker(sibling, 1, 2, 2);
+        for (boolean moving : new boolean[]{false, true}) {
+            var pose = moving ? VfxPayloads.Control.worldPosition(1, 100, new Vec3(1, 10, 3)) : null;
+            var live = playback(def);
+            var delayed = playback(def);
+            var late = playback(def);
+            live.beginSynced(moving ? movingStart(pose) : start(List.of()), 104);
+            delayed.beginSynced(moving ? movingStart(pose) : start(List.of()), 108);
+            for (var input : inputs) {
+                live.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, input));
+                delayed.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, input));
+            }
+            live.advanceSynced(105);
+            assertEquals("spin", live.currentPhase());
+            assertEquals(0.25, live.effectTime(), 1e-9);
+            assertWorldMarker(live, 1, 5, 5);
+            live.acceptSyncedInput(VfxPayloads.Control.worldPosition(1, 104, new Vec3(100, 10, 100)));
+            var start = new VfxPayloads.Start(1, Identifier.parse(def.id()), "", false, 100, 180,
+                    VfxPayloads.ANCHOR_WORLD, -1, 0, 0, 0, 0, 0, Map.of(), inputs, 0, false, pose);
+            late.beginSynced(wire(VfxPayloads.Start.STREAM_CODEC, start), 110);
+            for (var pb : List.of(live, delayed, late)) {
+                pb.advanceSynced(110);
+                assertEquals("spin", pb.currentPhase());
+                assertEquals(3, pb.paramValue("radius"));
+                assertEquals(0.25, pb.phaseTime(), 1e-9);
+                assertEquals(65, pb.worldAnchorPosition().y, 1e-9);
+                assertWorldMarker(pb, 1, 2, 2);
+                pb.advanceSynced(115);
+                assertWorldMarker(pb, 1, 5, -1);
+                pb.seekTo(0);
+                assertEquals("idle", pb.currentPhase());
+                assertEquals(moving ? pose.targetPoint() : Vec3.ZERO, pb.worldAnchorPosition());
+                pb.seekTo(0.5);
+                assertWorldMarker(pb, 1, 2, 2);
+            }
+        }
+    }
+
+    @Test
+    void sameClockMotionDoesNotHideLongLivedEffectsOrRestartTheirParticles() {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:sync","params":{"radius":{"default":1,"min":0,"max":8}},
+                 "phases":{"live":{"duration":20,"elements":[
+                  {"id":"marker","duration":20,"plane":{"width":1,"height":1}},
+                  {"id":"dust","duration":20,"material":{"texture":"test:dust.png","blend":"ALPHA"},
+                   "emit":{"burst":2,"particle":{"capacity":8,"lifetime":10,"space":"WORLD"}}}
+                 ]}}}
+                """);
+        var pb = playback(def);
+        pb.beginSynced(new VfxPayloads.Start(1, Identifier.parse(def.id()), "", false, 100, 600,
+                VfxPayloads.ANCHOR_WORLD, -1, 0, 0, 0, 0, 0, Map.of(), List.of()), 100);
+        for (int i = 101; i <= 180; i++) pb.advanceSynced(i);
+        int before = pb.sessionTickCount();
+        var orbit = new VfxPayloads.OrbitMotion(3, 3, 360, 0, 0, 12);
+        var spin = VfxPayloads.Control.motion(1, 180, new Vec3(5, 64, 2), null, new VfxPayloads.Motion(180, 42, orbit));
+        pb.acceptSyncedInput(VfxPayloads.Control.setParam(1, 180, "radius", 3));
+        pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, spin));
+        pb.advanceSynced(180);
+        assertTrue(pb.isRenderable());
+        assertTrue(pb.isEntityAnchored());
+        assertEquals(before + 1, pb.sessionTickCount());
+        assertEquals(3, pb.paramValue("radius"));
+        assertEquals(4, pb.effectTime(), 1e-9);
+        assertWorldMarker(pb, 1, 5, 5);
+        assertEquals(2, pb.geometry().particles);
+        var dust = vertexBounds(pb.geometry().batch(Identifier.parse("test:dust.png"), false));
+        assertEquals(0, dust.avgX(), 1e-5);
+        assertEquals(0, dust.avgZ(), 1e-5);
+
+        // Anchor loss changes the center but must not restart the orbit.
+        pb.acceptSyncedInput(VfxPayloads.Control.motion(1, 185, new Vec3(12, 70, 4), null,
+                new VfxPayloads.Motion(180, -1, orbit)));
+        pb.advanceSynced(185);
+        assertFalse(pb.isEntityAnchored());
+        assertWorldMarker(pb, 1, 9, 4);
+        for (int i = 186; i <= 420; i++) pb.advanceSynced(i);
+        var stationary = VfxPayloads.Control.motion(1, 420, new Vec3(7, 69, -2), new Vec3(1, 0, 0),
+                new VfxPayloads.Motion(420, -1, null));
+        pb.acceptSyncedInput(wire(VfxPayloads.Control.STREAM_CODEC, stationary));
+        pb.advanceSynced(420);
+        assertTrue(pb.isRenderable());
+        assertEquals(16, pb.effectTime(), 1e-8);
+        pb.advanceSynced(425);
+        assertWorldMarker(pb, 0.5f, 7, -2);
+        assertEquals(stationary.targetPoint(), pb.worldAnchorPosition());
+    }
+
+    @Test
+    void motionPayloadRejectsBrokenClocksAndInvalidAnchorData() {
+        var orbit = new VfxPayloads.OrbitMotion(2, 2, 90, 0, 0, 4);
+        assertThrows(IllegalArgumentException.class, () -> new VfxPayloads.OrbitMotion(2, 2, Double.NaN, 0, 0, 4));
+        assertThrows(IllegalArgumentException.class, () -> new VfxPayloads.Motion(102, 42, null));
+        assertThrows(IllegalArgumentException.class, () -> VfxPayloads.Control.motion(1, 102, Vec3.ZERO,
+                null, new VfxPayloads.Motion(103, 42, orbit)));
+        assertThrows(IllegalArgumentException.class, () -> VfxPayloads.Control.motion(1, 102, Vec3.ZERO,
+                Vec3.ZERO, new VfxPayloads.Motion(102, -1, null)));
+        assertThrows(IllegalArgumentException.class, () -> start(List.of(VfxPayloads.Control.motion(1, 102,
+                Vec3.ZERO, null, new VfxPayloads.Motion(99, -1, orbit)))));
+    }
+
     private static VfxPlayback orbitWithHandoff(List<VfxPayloads.Control> history, long now) {
         var def = VdfJsonReader.load("""
                 {"vdf_version":2,"id":"test:orbit_handoff","initial_phase":"spin","phases":{

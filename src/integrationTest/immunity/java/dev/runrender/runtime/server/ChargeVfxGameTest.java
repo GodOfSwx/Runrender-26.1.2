@@ -31,6 +31,10 @@ public final class ChargeVfxGameTest {
 
     // Move only the test entry's deadline, not the shared world clock. Inspect the actual
     // late-join payload without adding a production API that exposes mutable server state.
+    static VfxPayloads.Start snapshot(long id) {
+        return snapshot(id, null);
+    }
+
     private static VfxPayloads.Start snapshot(long id, Long deadline) {
         try {
             var lookup = VfxServerRuntime.class.getDeclaredMethod("findEntry", long.class);

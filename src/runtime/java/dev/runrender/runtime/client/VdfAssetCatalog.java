@@ -6,16 +6,16 @@ import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.SkillDefinition;
 import dev.runrender.model.VisualSpec;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.PreparableReloadListener;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
-import net.minecraft.server.packs.resources.SimplePreparableReloadListener;
 import net.minecraft.util.Util;
-import net.minecraft.util.profiling.ProfilerFiller;
 import org.slf4j.Logger;
 
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 
 /** Discovers and parses v2 VDF assets from client ResourceManager cleanly with async prepare/apply snapshots. */
@@ -49,43 +49,68 @@ public final class VdfAssetCatalog {
     // A complete scan may be empty. Loading a single preview also advances generation.
     private static volatile boolean scanned;
 
+    // Guarded by the catalog monitor. A pack reload owns the resource lifecycle:
+    // a single preview or a Workbench refresh must not cancel its apply.
+    private static long packRequest;
+    private static long workbenchRequest;
+
     private VdfAssetCatalog() {}
 
-    public static SimplePreparableReloadListener<Map<Identifier, Entry>> createReloadListener() {
-        return new SimplePreparableReloadListener<>() {
-            @Override
-            protected Map<Identifier, Entry> prepare(ResourceManager rm, ProfilerFiller profiler) {
-                return loadFromResources(rm);
-            }
-
-            @Override
-            protected void apply(Map<Identifier, Entry> prepared, ResourceManager rm, ProfilerFiller profiler) {
-                applyPrepared(prepared);
-            }
+    public static PreparableReloadListener createReloadListener() {
+        // Claim before scheduling prepare: background workers may run in reverse order.
+        return (state, background, barrier, main) -> {
+            long request = beginPackReload();
+            return CompletableFuture.supplyAsync(() -> loadFromResources(state.resourceManager()), background)
+                    .thenCompose(barrier::wait)
+                    .thenAcceptAsync(prepared -> applyPackReload(request, prepared), main);
         };
     }
 
+    private static synchronized long beginPackReload() {
+        workbenchRequest++;
+        return ++packRequest;
+    }
+
+    private static synchronized void applyPackReload(long request, Map<Identifier, Entry> prepared) {
+        if (request == packRequest) applyPrepared(prepared);
+    }
+
+    /** A superseded Workbench request completes with null, without touching render resources. */
     public static CompletableFuture<CatalogSnapshot> reloadAsync(ResourceManager rm, Executor mainThreadExecutor) {
+        long request;
+        synchronized (VdfAssetCatalog.class) {
+            request = ++workbenchRequest;
+        }
         return CompletableFuture.supplyAsync(() -> loadFromResources(rm), Util.backgroundExecutor())
-                .thenApplyAsync(VdfAssetCatalog::applyPrepared, mainThreadExecutor);
+                .handleAsync((prepared, error) -> {
+                    synchronized (VdfAssetCatalog.class) {
+                        if (request != workbenchRequest) return null;
+                        if (error instanceof CompletionException failure) throw failure;
+                        if (error != null) throw new CompletionException(error);
+                        return applyPrepared(prepared);
+                    }
+                }, mainThreadExecutor);
     }
 
     public static void reload(ResourceManager rm) {
-        applyPrepared(loadFromResources(rm));
+        long request = beginPackReload();
+        applyPackReload(request, loadFromResources(rm));
     }
 
     static synchronized CatalogSnapshot applyPrepared(Map<Identifier, Entry> prepared) {
-        releaseRenderResources();
         Map<Identifier, Entry> copy = Collections.unmodifiableMap(new LinkedHashMap<>(prepared));
         List<Entry> list = List.copyOf(copy.values());
         CatalogSnapshot next = new CatalogSnapshot(copy, list, snapshot.generation() + 1L);
+        releaseRenderResources();
         snapshot = next;
         scanned = true;
         SkillVdfContractAudit.auditLoadedCatalogs();
         return next;
     }
 
-    static void releaseRenderResources() {
+    static synchronized void releaseRenderResources() {
+        // Logout and publication both retire callbacks from the previous resource set.
+        workbenchRequest++;
         ObjMeshCache.clear();
         VfxGeometry.clearTextureCache();
         DistortionPipeline.clear();
@@ -186,6 +211,7 @@ public final class VdfAssetCatalog {
             if (snapshot != prev) throw new IOException("VDF catalog changed while loading " + assetId);
             Map<Identifier, Entry> nextMap = new LinkedHashMap<>(prev.byId());
             nextMap.put(assetId, next);
+            workbenchRequest++;
             snapshot = new CatalogSnapshot(Collections.unmodifiableMap(nextMap), List.copyOf(nextMap.values()),
                     prev.generation() + 1L, budget.bytesUsed());
         }

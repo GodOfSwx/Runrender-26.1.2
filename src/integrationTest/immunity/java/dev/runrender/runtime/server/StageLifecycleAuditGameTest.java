@@ -3,6 +3,7 @@ package dev.runrender.runtime.server;
 import com.mojang.authlib.GameProfile;
 import dev.runrender.engine.definition.SkillJsonReader;
 import dev.runrender.engine.rules.OrbitMotionMath;
+import dev.runrender.runtime.network.VfxPayloads;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
@@ -38,9 +39,107 @@ public final class StageLifecycleAuditGameTest {
             assertRing(test, player, count, 360, false);
             assertRing(test, player, count, 120, true);
         }
+        assertMotionEntry(test, player);
+        assertLockedSibling(test, player);
         assertBeam(test, player, 0);
         assertBeam(test, player, 4);
         test.succeed();
+    }
+
+    private static void assertMotionEntry(GameTestHelper test, FakePlayer player) {
+        var skill = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:motion_audit","stages":[
+                  {"id":"idle","motion":{"mode":"STATIONARY","cast_range":0,"ground":{"anchor_to_surface":false}},
+                   "detector":{"shape":"NONE"},"transitions":{"on_expire":"spin"}},
+                  {"id":"spin","on_enter_vfx_signal":"go","spawn_pattern":{"mode":"RING","count":2},
+                   "motion":{"mode":"ORBIT","anchor":"FIXED_POINT","start_radius":3,"end_radius":3,"hit_radius":0.8},
+                   "detector":{"shape":"NONE"},"cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":4},
+                   "transitions":{"on_expire":"land"}},
+                  {"id":"land","motion":{"mode":"STATIONARY","cast_range":0},"detector":{"shape":"NONE"}}
+                 ],"vfx":{"asset":"runrender:void_orb_drop"}}
+                """);
+        var st = new EngineServerState();
+        long now = test.getLevel().getGameTime();
+        try {
+            test.assertTrue(StageRunner.launch(st, player, skill, 1, -1, now), "Launch stationary source");
+            var first = st.activeStages.getFirst();
+            long id = first.vfxInstanceId;
+            double elevated = first.posY;
+            test.assertTrue(StageRunner.switchToStage(st, first, player, first.stage().transitions().onExpire(), now),
+                    "Transition to fixed orbit");
+            test.assertTrue(id == first.vfxInstanceId && st.activeStages.size() == 2
+                            && elevated == first.orbitCenterY && elevated == st.activeStages.getLast().orbitCenterY,
+                    "Elevated fixed-point center is shared by reused and spawned slots");
+            assertFreshOrbitSignal(test, st.activeStages.getLast());
+            var start = ChargeVfxGameTest.snapshot(id);
+            var events = start.history();
+            var motion = events.getLast();
+            test.assertTrue(events.size() == 4 && events.get(0).numericArg() == 0.8 && events.get(1).numericArg() == 1.6
+                            && events.get(2).action() == VfxPayloads.ControlAction.SIGNAL
+                            && events.get(2).targetPoint().equals(new Vec3(first.posX, first.posY, first.posZ))
+                            && motion.action() == VfxPayloads.ControlAction.MOTION && motion.motion().epoch() == now
+                            && motion.motion().orbit().baseAngleDeg() == first.orbitBaseAngleDeg
+                            && motion.targetPoint().y == elevated && motion.motion().entityId() == -1,
+                    "The ordered entry snapshot matches actual stage t=0: " + events);
+            test.assertTrue(StageRunner.switchToStage(st, first, player, first.stage().transitions().onExpire(), now),
+                    "Return to stationary without requiring a signal");
+            var detach = ChargeVfxGameTest.snapshot(id).history().getLast();
+            test.assertTrue(first.vfxInstanceId == id && detach.action() == VfxPayloads.ControlAction.MOTION
+                            && detach.motion().orbit() == null && detach.targetPoint().equals(new Vec3(first.posX, first.posY, first.posZ)),
+                    "Detach keeps ID and exact point");
+        } finally {
+            for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+        }
+    }
+
+    private static void assertFreshOrbitSignal(GameTestHelper test, StageInstance sibling) {
+        var start = ChargeVfxGameTest.snapshot(sibling.vfxInstanceId);
+        var events = start.history();
+        test.assertTrue(start.orbit() != null && events.size() == 1
+                        && events.getFirst().action() == VfxPayloads.ControlAction.SIGNAL
+                        && events.getFirst().textArg().equals("go") && events.getFirst().targetPoint() == null,
+                "Fresh sibling enters the same phase without replacing its own orbit");
+    }
+
+    private static void assertLockedSibling(GameTestHelper test, FakePlayer player) {
+        var skill = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:locked_sibling_audit","stages":[
+                  {"id":"idle","motion":{"mode":"STATIONARY","cast_range":0,"ground":{"anchor_to_surface":false}},
+                   "detector":{"shape":"NONE"},"transitions":{"on_expire":"split"}},
+                  {"id":"split","motion":{"mode":"STATIONARY","cast_range":0,"ground":{"anchor_to_surface":false}},
+                   "spawn_pattern":{"mode":"STAGGERED_SALVO","count":2,"stagger_interval_ticks":1},
+                   "detector":{"shape":"NONE"},"cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":4},
+                   "transitions":{"on_expire":"spin"}},
+                  {"id":"spin","on_enter_vfx_signal":"go",
+                   "spawn_pattern":{"mode":"STAGGERED_SALVO","count":2,"stagger_interval_ticks":1},
+                   "motion":{"mode":"ORBIT","anchor":"LOCKED_TARGET","start_radius":3,"end_radius":3,"on_anchor_lost":"EXPIRE"},
+                   "detector":{"shape":"NONE"},"cadence":{"mode":"PERIODIC","duration_ticks":40,"interval_ticks":4}}
+                 ],"vfx":{"asset":"runrender:void_orb_drop"}}
+                """);
+        var st = new EngineServerState();
+        var target = test.spawnWithNoFreeWill(EntityType.HUSK, 0, 155, 4);
+        var level = test.getLevel();
+        long now = level.getGameTime();
+        try {
+            test.assertTrue(StageRunner.launch(st, player, skill, 0, 1, -1, 0, now,
+                    player.getEyePosition(), player.getViewVector(1), null, target), "Launch with a cast lock");
+            var first = st.activeStages.getFirst();
+            test.assertTrue(StageRunner.switchToStage(st, first, player, first.stage().transitions().onExpire(), now),
+                    "Split stationary stage");
+            StageRunner.stepAll(level.getServer(), st, now + 1);
+            var sibling = st.activeStages.getLast();
+            test.assertTrue(st.activeStages.size() == 2 && target.getUUID().equals(sibling.castLockedTargetUuid),
+                    "Delayed stationary sibling retains original cast lock");
+            test.assertTrue(StageRunner.switchToStage(st, sibling, player, sibling.stage().transitions().onExpire(), now + 1)
+                            && target.getUUID().equals(sibling.orbitAnchorUuid), "Locked orbit uses the retained target");
+            StageRunner.stepAll(level.getServer(), st, now + 2);
+            test.assertTrue(st.activeStages.size() == 3 && target.getUUID().equals(st.activeStages.getLast().orbitAnchorUuid),
+                    "Delayed orbit keeps the same live target");
+            assertFreshOrbitSignal(test, st.activeStages.getLast());
+        } finally {
+            for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+            target.discard();
+        }
     }
 
     private static void assertRing(GameTestHelper test, FakePlayer player, int count, int spread, boolean transition) {
