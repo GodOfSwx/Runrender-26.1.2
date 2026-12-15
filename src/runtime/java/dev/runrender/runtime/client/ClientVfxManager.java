@@ -418,6 +418,18 @@ public final class ClientVfxManager {
         return match;
     }
 
+    // Defer the drawer choice until F8 opens: a short-lived command may already have ended.
+    static void rememberCommandPreview(int id) {
+        selectedLocalId = id;
+    }
+
+    static void selectWorkbenchPreview() {
+        // A later drawer click replaces the command ID or clears it for an unplayed selection.
+        VfxPlayback preview = LOCAL.get(selectedLocalId);
+        if (preview == null) preview = selectedPlayback();
+        if (preview != null) selectLocal(Math.toIntExact(preview.id()));
+    }
+
     static void selectLocal(int id) {
         var preview = LOCAL.get(id);
         if (preview == null) return;
@@ -667,7 +679,7 @@ public final class ClientVfxManager {
         VfxPlayback pb = new VfxPlayback(
                 id, asset, def, null, false, -1, false, center, placement, Map.of());
         LOCAL.put(id, pb);
-        selectedLocalId = id;
+        rememberCommandPreview(id);
         activeWorld = game.level;
         return pb;
     }
@@ -705,7 +717,7 @@ public final class ClientVfxManager {
         int firstId = nextLocalId;
         nextLocalId += pending.size();
         LOCAL.putAll(pending);
-        selectedLocalId = firstId + pending.size() - 1;
+        rememberCommandPreview(firstId + pending.size() - 1);
         activeWorld = game.level;
         String ids = pending.keySet().stream().map(String::valueOf).collect(Collectors.joining(", "));
         source.sendSuccess(() -> Component.translatable("commands.runrender.preview.started", ids), false);

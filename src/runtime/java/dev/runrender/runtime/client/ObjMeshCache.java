@@ -1,11 +1,15 @@
 package dev.runrender.runtime.client;
 
+import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.logging.LogUtils;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.server.packs.resources.ResourceProvider;
+import net.minecraft.util.PngInfo;
 import org.slf4j.Logger;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
@@ -15,9 +19,13 @@ import java.util.concurrent.ConcurrentHashMap;
 /** Thread-safe cache of baked {@link ObjMesh} instances resolved from client resource packs. */
 public final class ObjMeshCache {
     private static final Logger LOGGER = LogUtils.getLogger();
+    // Bound both the encoded input and the decoded RGBA image on the first texture bind.
+    private static final int MAX_ALPHA_PROBE_BYTES = 4 * 1024 * 1024;
+    private static final int MAX_ALPHA_PROBE_PIXELS = 1024 * 1024;
     private static volatile Generation generation = new Generation();
 
     private static final class Generation {
+        final Map<Identifier, Boolean> translucent = new ConcurrentHashMap<>();
         final Map<Identifier, ObjMesh> normal = new ConcurrentHashMap<>();
         final Map<Identifier, ObjMesh> flipped = new ConcurrentHashMap<>();
         final Map<Identifier, Map<String, Optional<Identifier>>> textures = new ConcurrentHashMap<>();
@@ -39,6 +47,32 @@ public final class ObjMeshCache {
     static int cachedMeshCountForTest() {
         var current = generation;
         return current.normal.size() + current.flipped.size();
+    }
+
+    /** One classification per pack generation, shared by explicit and OBJ map_Kd textures. */
+    static boolean hasTranslucentTexels(ResourceProvider resources, Identifier id) {
+        var cache = generation.translucent;
+        Boolean cached = cache.get(id);
+        if (cached != null) return cached;
+        // Construct the capturing loader only on a miss. Retired loads cannot populate the next generation.
+        return cache.computeIfAbsent(id, key -> probeAlpha(resources, key));
+    }
+
+    private static boolean probeAlpha(ResourceProvider resources, Identifier id) {
+        try (var input = resources.open(id)) {
+            byte[] bytes = input.readNBytes(MAX_ALPHA_PROBE_BYTES + 1);
+            if (bytes.length > MAX_ALPHA_PROBE_BYTES) return false;
+            var info = PngInfo.fromBytes(bytes);
+            if (info.width() <= 0 || info.height() <= 0
+                    || (long) info.width() * info.height() > MAX_ALPHA_PROBE_PIXELS) return false;
+            try (var image = NativeImage.read(bytes)) {
+                // Alpha 0/255 alone is a cutout: the shader already discards the holes.
+                return image.computeTransparency().hasTranslucent();
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Missing, unsupported or unreadable pack resources retain the original tint-only policy.
+            return false;
+        }
     }
 
     public static Identifier resolveDefaultTexture(ResourceManager rm, Identifier objId, String mapKd) {

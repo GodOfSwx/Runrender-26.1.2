@@ -77,6 +77,7 @@ public final class VdfWorkbenchScreen extends Screen {
     @Override
     protected void init() {
         finishScrub();
+        boolean opening = layout == null;
         scale = VdfWorkbenchLayout.uiScale(width, height);
         scaledTips.clear();
         // Keep the search box stationary when a filter changes the visible row count.
@@ -177,6 +178,10 @@ public final class VdfWorkbenchScreen extends Screen {
                     syncSlidersFromState();
                 }, "Đưa góc xoay Yaw về 0°.", null);
 
+        if (opening || ClientVfxManager.getSelectedAsset() == null) {
+            listOffset = selectOnOpen(filteredEntries(), layout.rows());
+        }
+
         for (int a = 0; a < 4; a++) {
             double initVal = readAxis(a);
             sliders[a] = addRenderableWidget(new TransformSlider(
@@ -187,10 +192,6 @@ public final class VdfWorkbenchScreen extends Screen {
                     a, initVal));
         }
 
-        if (ClientVfxManager.getSelectedAsset() == null) {
-            var list = filteredEntries();
-            if (!list.isEmpty()) ClientVfxManager.setSelectedAsset(list.getFirst().id());
-        }
         if (parameters != null) attachParameters();
         syncDynamicState();
         setFocused(null);
@@ -265,6 +266,20 @@ public final class VdfWorkbenchScreen extends Screen {
         cachedQuery = q;
         listOffset = clampListOffset(listOffset, frozen.size(), layout.rows());
         return frozen;
+    }
+
+    static int selectOnOpen(List<VdfAssetCatalog.Entry> entries, int rows) {
+        ClientVfxManager.selectWorkbenchPreview();
+        Identifier selected = ClientVfxManager.getSelectedAsset();
+        if (selected == null) {
+            if (!entries.isEmpty()) ClientVfxManager.setSelectedAsset(entries.getFirst().id());
+        } else {
+            // Reveal a matching row without clearing a search that hides the active preview.
+            for (int i = rows; i < entries.size(); i++) {
+                if (selected.equals(entries.get(i).id())) return i - rows + 1;
+            }
+        }
+        return 0;
     }
 
     static int clampListOffset(int offset, int entryCount, int visibleRows) {

@@ -29,7 +29,9 @@ import net.minecraft.client.renderer.DynamicUniformStorage;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.renderer.texture.SimpleTexture;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceProvider;
 import net.minecraft.util.ARGB;
 import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
 import org.joml.Matrix4f;
@@ -187,6 +189,7 @@ final class GpuMeshCache {
         }
 
         var texMgr = mc.getTextureManager();
+        var resources = mc.getResourceManager();
         ensureWhiteTexture(mc);
 
         var dynamicUniforms = RenderSystem.getDynamicUniforms();
@@ -217,8 +220,7 @@ final class GpuMeshCache {
                     resolvedSamplers[idx] = sampler;
 
                     boolean negDet = (draw.sx * draw.sy * draw.sz) < 0.0;
-                    boolean translucent = !draw.additive && (ARGB.alpha(draw.argb) < TRANSLUCENT_ALPHA_THRESHOLD
-                            || (draw.dissolve > 0.0f && draw.mesh.inverseHeight() == 0.0f));
+                    boolean translucent = needsTranslucentPass(draw, absTex, resources);
                     RenderPipeline pipeline = selectPipeline(draw.additive, translucent, !negDet);
                     resolvedPipelines[idx] = pipeline;
 
@@ -501,7 +503,18 @@ final class GpuMeshCache {
         }
     }
 
-    private static RenderPipeline selectPipeline(boolean additive, boolean translucent, boolean cull) {
+    /** Both pipeline selection and the far-to-near sort must agree with gpu_mesh.fsh: tint.a * tex.a. */
+    static boolean needsTranslucentPass(VfxGeometry.GpuMeshDraw draw, AbstractTexture bound, ResourceProvider resources) {
+        if (draw.additive) return false;
+        if (ARGB.alpha(draw.argb) < TRANSLUCENT_ALPHA_THRESHOLD
+                || (draw.dissolve > 0.0f && draw.mesh.inverseHeight() == 0.0f)) return true;
+        // Only plain SimpleTexture reliably samples the named resource as-is. A mod can bind a
+        // dynamic or transformed texture under the same ID; never infer its alpha from unrelated bytes.
+        return draw.texture != null && bound.getClass() == SimpleTexture.class
+                && ObjMeshCache.hasTranslucentTexels(resources, ((SimpleTexture) bound).resourceId());
+    }
+
+    static RenderPipeline selectPipeline(boolean additive, boolean translucent, boolean cull) {
         if (additive) {
             return ADDITIVE;
         }

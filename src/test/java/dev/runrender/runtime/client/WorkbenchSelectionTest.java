@@ -103,6 +103,97 @@ final class WorkbenchSelectionTest {
     }
 
     @Test
+    void firstOpenKeepsThePlayingPreviewAheadOfTheFirstPinnedEntry() {
+        var b = doubleClick(B, 9);
+        b.setPaused(true);
+        b.stepTicks(3);
+        ClientVfxManager.setSelectedAsset(null);
+        ClientVfxManager.rememberCommandPreview(Math.toIntExact(b.id()));
+        ClientVfxManager.togglePin(A);
+        try {
+            int offset = VdfWorkbenchScreen.selectOnOpen(List.of(entry(A), entry(B)), 1);
+            assertEquals(B, ClientVfxManager.getSelectedAsset());
+            assertSame(b, ClientVfxManager.selectedPlayback());
+            assertEquals(1, offset);
+            assertTrue(ClientVfxManager.isPinned(A));
+            assertTrue(b.isPaused());
+            assertEquals(0.15, b.effectTime(), 1e-8);
+            assertEquals(List.of(b), ClientVfxManager.activeLocalList());
+        } finally {
+            ClientVfxManager.togglePin(A);
+        }
+    }
+
+    @Test
+    void commandIdBeatsAnOlderSelectionEvenWhenSearchHidesItButNotANewerDrawerChoice() {
+        var a = doubleClick(A, 1);
+        var b = start(B, VdfAssetCatalogTest.singleResource(SOURCE.formatted(B)), "show", true);
+        assertNotNull(b);
+        singleClick(A);
+        ClientVfxManager.rememberCommandPreview(Math.toIntExact(b.id()));
+        String previousQuery = ClientVfxManager.getSearchText();
+        ClientVfxManager.setSearchText("test:a");
+        try {
+            assertEquals(0, VdfWorkbenchScreen.selectOnOpen(List.of(entry(A)), 1));
+            assertSame(b, ClientVfxManager.selectedPlayback());
+            assertEquals(B, ClientVfxManager.getSelectedAsset());
+            assertEquals("show", ClientVfxManager.getSelectedPhaseFilter());
+            assertEquals("test:a", ClientVfxManager.getSearchText());
+            singleClick(A);
+            VdfWorkbenchScreen.selectOnOpen(List.of(entry(A)), 1);
+            assertSame(a, ClientVfxManager.selectedPlayback());
+            assertNull(ClientVfxManager.getSelectedPhaseFilter());
+        } finally {
+            ClientVfxManager.setSearchText(previousQuery);
+        }
+    }
+
+    @Test
+    void stoppedCommandFallsBackToAnotherPreviewOnlyIfNoDrawerAssetWasChosen() {
+        var a = doubleClick(A, 1);
+        var b = doubleClick(B, 2);
+        ClientVfxManager.setSelectedAsset(null);
+        ClientVfxManager.stopLocal(Math.toIntExact(b.id()));
+        VdfWorkbenchScreen.selectOnOpen(List.of(entry(B), entry(A)), 2);
+        assertSame(a, ClientVfxManager.selectedPlayback());
+        assertEquals(A, ClientVfxManager.getSelectedAsset());
+        singleClick(B);
+        ClientVfxManager.rememberCommandPreview(Math.toIntExact(a.id()));
+        ClientVfxManager.stopLocal(Math.toIntExact(a.id()));
+        VdfWorkbenchScreen.selectOnOpen(List.of(entry(A), entry(B)), 2);
+        assertEquals(B, ClientVfxManager.getSelectedAsset());
+        assertNull(ClientVfxManager.selectedPlayback());
+    }
+
+    @Test
+    void brokenOrRemovedCatalogEntryDoesNotDetachTheLivePreview() {
+        var b = doubleClick(B, 9);
+        ClientVfxManager.setSelectedAsset(null);
+        assertNull(start(B, VdfAssetCatalogTest.singleResource("{"), null, false));
+        VdfAssetCatalog.applyPrepared(Map.of(A, entry(A)));
+        VdfWorkbenchScreen.selectOnOpen(VdfAssetCatalog.list(null), 3);
+        assertSame(b, ClientVfxManager.selectedPlayback());
+        assertEquals(B, ClientVfxManager.getSelectedAsset());
+        assertNull(VdfAssetCatalog.entry(B));
+        assertTrue(ClientVfxManager.reloadPreview(b, entry(B).definition()));
+        assertEquals(b.id(), ClientVfxManager.selectedPlayback().id());
+    }
+
+    @Test
+    void openingWithoutAPreviewDefaultsOnlyAnEmptySelectionAndNeverStealsAnUnplayedDraft() {
+        VdfWorkbenchScreen.selectOnOpen(List.of(), 1);
+        assertNull(ClientVfxManager.getSelectedAsset());
+        VdfWorkbenchScreen.selectOnOpen(List.of(entry(B), entry(A)), 1);
+        assertEquals(B, ClientVfxManager.getSelectedAsset());
+        var b = doubleClick(B, 3);
+        singleClick(A);
+        VdfWorkbenchScreen.selectOnOpen(List.of(entry(B)), 1);
+        assertEquals(A, ClientVfxManager.getSelectedAsset());
+        assertNull(ClientVfxManager.selectedPlayback());
+        assertSame(b, ClientVfxManager.localPreview(b.id()));
+    }
+
+    @Test
     void pausedTransformReplaysOnceWithFinalXyzAndYawAndExtractsAtTheSameCursor() throws Exception {
         var playback = pausedAfterHandoff();
         var marker = playback.editingAnchor();
