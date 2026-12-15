@@ -44,6 +44,28 @@ final class RibbonSplineTest {
     }
 
     @Test
+    void curvesAfterFallbackMatchIsolatedControlWindows() {
+        double[][] points = {{0, 0}, {0.4, 0.1}, {2, 1}, {3, 1}, {3, 1}, {4, 2}, {4.1, 3},
+                {4, 5}, {3, 6}, {3.5, 4}, {3, 2}, {1.5, 1}, {0, 0}};
+        for (int steps = 2; steps <= 4; steps++) {
+            var whole = new RibbonSpline().smooth(ribbon(steps, 0, points), 0);
+            // Probe adjacent curves, then resume after a duplicate (3-4) and a reversal (8-9).
+            for (int a : new int[] {1, 5, 6, 9, 10}) {
+                // Duplicating the first control point forces the previous span to use a chord.
+                double[][] local = {points[a - 1], points[a - 1], points[a], points[a + 1], points[a + 2]};
+                var isolated = new RibbonSpline().smooth(ribbon(steps, 0, local), 0);
+                // Only the duplicated span has no interior points.
+                int at = a < 4 ? steps * a : steps * (a - 1) + 1;
+                for (int j = 0; j <= steps; j++) {
+                    assertEquals(isolated.x(1 + steps + j), whole.x(at + j));
+                    assertEquals(isolated.z(1 + steps + j), whole.z(at + j));
+                }
+            }
+            assertEquals(11 * steps + 2, whole.pointCount());
+        }
+    }
+
+    @Test
     void twoPointsRemainLinearAndCapReducesSubdivisionsWithoutDroppingEndpoints() {
         var spline = new RibbonSpline();
         assertEquals(2, spline.smooth(ribbon(4, 0, new double[][] {{0, 0}, {2, 1}}), 0).pointCount());

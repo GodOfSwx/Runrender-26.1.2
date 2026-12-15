@@ -24,6 +24,8 @@ public final class RibbonSpline {
                 false, null, RibbonBuffer.FACING_SURFACE, source.tubeSides(strip), 0);
         float softness = source.edgeSoftness(strip);
         copyPoint(source, start, out, softness, source.dist(end));
+        int cachedFor = -1;
+        double cachedLeft = 0, cachedMid = 0;
         for (int a = start; a < end; a++) {
             int b = a + 1;
             int p = Math.max(start, a - 1);
@@ -44,15 +46,34 @@ public final class RibbonSpline {
                 double nextSq = bx * bx + by * by + bz * bz;
                 boolean curved = prevSq >= MIN_SEGMENT_SQ && nextSq >= MIN_SEGMENT_SQ
                         && ax * x + ay * y + az * z > 0 && bx * x + by * y + bz * z > 0;
-                // Knot increments are sqrt(chord length), i.e. centripetal alpha = 0.5.
-                double left = curved ? Math.sqrt(Math.sqrt(prevSq)) : 1;
-                double mid = curved ? Math.sqrt(Math.sqrt(spanSq)) : 1;
-                double right = curved ? Math.sqrt(Math.sqrt(nextSq)) : 1;
+                double t0x = 0, t0y = 0, t0z = 0, t1x = 0, t1y = 0, t1z = 0;
+                if (curved) {
+                    // Adjacent segments share two centripetal knot increments (sqrt of chord length).
+                    // A skipped or linear segment leaves cachedFor behind, invalidating both.
+                    double left, mid;
+                    if (a == cachedFor) {
+                        left = cachedLeft;
+                        mid = cachedMid;
+                    } else {
+                        mid = Math.sqrt(Math.sqrt(spanSq));
+                        left = a == start ? mid : Math.sqrt(Math.sqrt(prevSq));
+                    }
+                    double right = b == end ? mid : Math.sqrt(Math.sqrt(nextSq));
+                    cachedFor = b;
+                    cachedLeft = mid;
+                    cachedMid = right;
+                    t0x = tangent0(ax, x, left, mid);
+                    t0y = tangent0(ay, y, left, mid);
+                    t0z = tangent0(az, z, left, mid);
+                    t1x = tangent1(x, bx, mid, right);
+                    t1y = tangent1(y, by, mid, right);
+                    t1z = tangent1(z, bz, mid, right);
+                }
                 for (int j = 1; j < steps; j++) {
                     double t = (double) j / steps;
-                    double dx = curved ? offset(ax, x, bx, left, mid, right, t) : t * x;
-                    double dy = curved ? offset(ay, y, by, left, mid, right, t) : t * y;
-                    double dz = curved ? offset(az, z, bz, left, mid, right, t) : t * z;
+                    double dx = curved ? offset(x, t0x, t1x, t) : t * x;
+                    double dy = curved ? offset(y, t0y, t1y, t) : t * y;
+                    double dz = curved ? offset(z, t0z, t1z, t) : t * z;
                     double u = (dx * x + dy * y + dz * z) / spanSq;
                     // Bound local overshoot without pretending a spline can fix self-crossing inputs.
                     double ex = dx - t * x, ey = dy - t * y, ez = dz - t * z;
@@ -70,9 +91,15 @@ public final class RibbonSpline {
         return scratch;
     }
 
-    private static double offset(double prev, double chord, double next, double a, double b, double c, double t) {
-        double tangent0 = b * (prev / a - (prev + chord) / (a + b)) + chord;
-        double tangent1 = chord + b * (next / c - (chord + next) / (b + c));
+    private static double tangent0(double prev, double chord, double a, double b) {
+        return b * (prev / a - (prev + chord) / (a + b)) + chord;
+    }
+
+    private static double tangent1(double chord, double next, double b, double c) {
+        return chord + b * (next / c - (chord + next) / (b + c));
+    }
+
+    private static double offset(double chord, double tangent0, double tangent1, double t) {
         double u = 1 - t;
         return t * t * (3 - 2 * t) * chord + t * u * (u * tangent0 - t * tangent1);
     }
