@@ -14,6 +14,8 @@ final class VfxFrameCapture {
             + "gpu_raymarch_ns,gpu_soft_ns,trail_lod_on,particle_trail_points_skipped,ribbon_segments_skipped";
     private static final int LOD_FLAG = 25;
     private static final int COLUMNS = 28;
+    private static final String TICK_HEADER = "client_tick_count,client_tick_elapsed_ns,vfx_playback_tick_ns";
+    private static final int TICK_COLUMNS = 3;
     private static final int GPU_STATUS = 19;
     private static final int GPU_MESH = 21;
     static final int GPU_NONE = 0, GPU_PENDING = 1, GPU_COMPLETE = 2, GPU_DROPPED = 3, GPU_CANCELED = 4;
@@ -23,6 +25,7 @@ final class VfxFrameCapture {
     private long[] rows;
     private long[] volumeRows;
     private long[] geometryRows;
+    private long[] tickRows;
     private int size;
     private boolean recording;
     private long firstSeq, lastPostNs;
@@ -35,6 +38,7 @@ final class VfxFrameCapture {
     boolean isRecording() { return recording; }
     boolean isRecordingVolume() { return recording && volumeRows != null; }
     boolean isRecordingGeometry() { return recording && geometryRows != null; }
+    boolean isRecordingTicks() { return recording && tickRows != null; }
     int size() { return size; }
     boolean isFull() { return size == capacity; }
 
@@ -42,11 +46,14 @@ final class VfxFrameCapture {
 
     void start(boolean volume) { start(volume, false); }
 
-    void start(boolean volume, boolean geometry) {
+    void start(boolean volume, boolean geometry) { start(volume, geometry, false); }
+
+    void start(boolean volume, boolean geometry, boolean ticks) {
         if (size != 0 || recording) throw new IllegalStateException("Save or discard the previous capture first");
         if (rows == null) rows = new long[Math.multiplyExact(capacity, COLUMNS)];
         volumeRows = volume ? new long[Math.multiplyExact(capacity, VfxVolumeFrameSample.COLUMNS)] : null;
         geometryRows = geometry ? new long[Math.multiplyExact(capacity, VfxGeometryFrameSample.COLUMNS)] : null;
+        tickRows = ticks ? new long[Math.multiplyExact(capacity, TICK_COLUMNS)] : null;
         firstSeq = lastPostNs = 0L;
         recording = true;
     }
@@ -59,6 +66,7 @@ final class VfxFrameCapture {
         rows = null;
         volumeRows = null;
         geometryRows = null;
+        tickRows = null;
     }
 
     void recordCpu(long seq, long epoch, long postNs, boolean vertexTiming, long vertexNs, int calls,
@@ -93,6 +101,10 @@ final class VfxFrameCapture {
         rows[i] = gpuMask;
         int lod = (size - 1) * COLUMNS + LOD_FLAG;
         rows[lod] = rows[lod + 1] = rows[lod + 2] = 0L;
+        if (tickRows != null) {
+            int tick = (size - 1) * TICK_COLUMNS;
+            tickRows[tick] = tickRows[tick + 1] = tickRows[tick + 2] = -1L;
+        }
         if (isFull()) stop();
     }
 
@@ -118,6 +130,16 @@ final class VfxFrameCapture {
         int i = (size - 1) * COLUMNS;
         if (rows[i] != seq || rows[i + 1] != epoch) return;
         sample.copyTo(geometryRows, (size - 1) * VfxGeometryFrameSample.COLUMNS);
+    }
+
+    void recordTimingDetail(long seq, long epoch, int ticks, long tickNs, long playbackNs) {
+        if (tickRows == null || size == 0) return;
+        int i = (size - 1) * COLUMNS;
+        if (rows[i] != seq || rows[i + 1] != epoch) return;
+        int offset = (size - 1) * TICK_COLUMNS;
+        tickRows[offset] = ticks;
+        tickRows[offset + 1] = tickNs;
+        tickRows[offset + 2] = playbackNs;
     }
 
     void recordGpu(long seq, long epoch, long meshNs, long distortionNs, long raymarchNs, long softNs) {
@@ -173,6 +195,10 @@ final class VfxFrameCapture {
             out.write(',');
             out.write(VfxGeometryFrameSample.HEADER);
         }
+        if (tickRows != null) {
+            out.write(',');
+            out.write(TICK_HEADER);
+        }
         out.write('\n');
         for (int row = 0; row < size; row++) {
             int i = row * COLUMNS;
@@ -202,6 +228,14 @@ final class VfxFrameCapture {
                 for (int j = 0; j < VfxGeometryFrameSample.COLUMNS; j++) {
                     out.write(',');
                     out.write(Long.toString(geometryRows[geometryOffset + j]));
+                }
+            }
+            if (tickRows != null) {
+                int tickOffset = row * TICK_COLUMNS;
+                for (int j = 0; j < TICK_COLUMNS; j++) {
+                    out.write(',');
+                    long value = tickRows[tickOffset + j];
+                    if (value >= 0) out.write(Long.toString(value));
                 }
             }
             out.write('\n');

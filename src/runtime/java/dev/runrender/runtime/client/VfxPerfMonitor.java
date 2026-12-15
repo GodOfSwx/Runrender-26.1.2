@@ -9,8 +9,10 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.resources.Identifier;
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import net.neoforged.neoforge.client.gui.VanillaGuiLayers;
@@ -51,6 +53,7 @@ public final class VfxPerfMonitor {
     private static final VfxVolumeFrameSample VOLUME_SAMPLE = new VfxVolumeFrameSample();
     private static final VfxGeometryFrameSample GEOMETRY_SAMPLE = new VfxGeometryFrameSample();
     private static final VfxFrameCapture CAPTURE = new VfxFrameCapture(VfxFrameCapture.CAPACITY);
+    private static final VfxTickFrameSample TICK_SAMPLE = new VfxTickFrameSample();
     private static ThreadMXBean heapMeter;
 
     enum HeapStage {
@@ -188,6 +191,7 @@ public final class VfxPerfMonitor {
         frameDeltaEmaMs = 0.0;
 
         clearCpuFrame();
+        TICK_SAMPLE.reset();
         PLAYBACK_CPU.reset();
         line4 = "";
         cpuCursor = 0;
@@ -246,6 +250,16 @@ public final class VfxPerfMonitor {
             }
             drawHudCentered(g, mc.font, g.guiWidth(), 8, Integer.MAX_VALUE, 32);
         });
+    }
+
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public static void onClientTickPre(ClientTickEvent.Pre event) {
+        if (CAPTURE.isRecordingTicks()) TICK_SAMPLE.beginTick(System.nanoTime());
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void onClientTickPost(ClientTickEvent.Post event) {
+        if (CAPTURE.isRecordingTicks()) TICK_SAMPLE.endTick(System.nanoTime());
     }
 
     @SubscribeEvent
@@ -372,10 +386,15 @@ public final class VfxPerfMonitor {
     static boolean startCapture(boolean volume) { return startCapture(volume, false); }
 
     static boolean startCapture(boolean volume, boolean geometry) {
+        return startCapture(volume, geometry, false);
+    }
+
+    static boolean startCapture(boolean volume, boolean geometry, boolean ticks) {
         if (!enabled || CAPTURE.isRecording() || CAPTURE.size() != 0) return false;
         VOLUME_SAMPLE.clear();
         GEOMETRY_SAMPLE.clear();
-        CAPTURE.start(volume || geometry, geometry);
+        TICK_SAMPLE.reset();
+        CAPTURE.start(volume || geometry, geometry, ticks);
         return true;
     }
 
@@ -401,6 +420,8 @@ public final class VfxPerfMonitor {
         int gpuState = !validGpuBucket ? VfxFrameCapture.GPU_NONE
                 : FRAME_DROPPED[slot] ? VfxFrameCapture.GPU_DROPPED
                 : FRAME_SUBMITTED[slot] > 0 ? VfxFrameCapture.GPU_PENDING : VfxFrameCapture.GPU_NONE;
+        // recordCpu can stop recording when it writes the last slot.
+        boolean ticks = CAPTURE.isRecordingTicks();
         CAPTURE.recordCpu(currentGpuFrameSeq, resetEpoch, postNs, vertexTiming, frameVertexCpuNs,
                 frameVertexCalls, framePlainVertices, frameTexturedVertices, PLAYBACK_CPU.currentInterpolation(),
                 PLAYBACK_CPU.currentGeometry(), frameSubmitCpuNs, frameExtractSubmitCpuNs,
@@ -409,6 +430,7 @@ public final class VfxPerfMonitor {
         CAPTURE.recordTrailLod(currentGpuFrameSeq, resetEpoch, trailLodEnabled, frameTrailLodPoints, frameRibbonLodSegments);
         CAPTURE.recordVolume(currentGpuFrameSeq, resetEpoch, VOLUME_SAMPLE);
         CAPTURE.recordGeometry(currentGpuFrameSeq, resetEpoch, GEOMETRY_SAMPLE);
+        if (ticks) TICK_SAMPLE.finishInterval(CAPTURE, currentGpuFrameSeq, resetEpoch);
     }
 
     static long beginGeometrySample(long afterInterpolation) {
@@ -452,7 +474,9 @@ public final class VfxPerfMonitor {
 
     static void endTick(long startNs) {
         if (startNs == 0L || !enabled) return;
-        recordTickSample(System.nanoTime() - startNs);
+        long elapsed = System.nanoTime() - startNs;
+        if (CAPTURE.isRecordingTicks()) TICK_SAMPLE.notePlayback(elapsed);
+        recordTickSample(elapsed);
     }
 
     static void endExtract(long startNs, int effectCount, List<VfxGeometry> geometries) {

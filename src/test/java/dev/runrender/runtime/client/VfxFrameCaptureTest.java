@@ -168,4 +168,93 @@ final class VfxFrameCaptureTest {
         assertEquals(40, csv(trace).get(1).size()); // Volume-only format remains fixed.
     }
 
+
+    @Test
+    void tickCaptureSeparatesUnfencedZeroOneAndMultipleCompleteTickIntervals() throws Exception {
+        var trace = new VfxFrameCapture(5);
+        var sample = new VfxTickFrameSample();
+        trace.start(false, false, true);
+        assertTrue(trace.isRecordingTicks());
+
+        sample.beginTick(5);
+        sample.notePlayback(4);
+        sample.endTick(15);
+        cpu(trace, 100, 1, 20, false, VfxFrameCapture.GPU_NONE, 0);
+        sample.finishInterval(trace, 100, 1); // Ignore the first, unfenced interval.
+
+        cpu(trace, 101, 1, 30, false, VfxFrameCapture.GPU_NONE, 0);
+        sample.finishInterval(trace, 101, 1); // This is a measured zero, not a blank.
+
+        sample.beginTick(35);
+        sample.notePlayback(5);
+        sample.endTick(45);
+        cpu(trace, 102, 1, 50, false, VfxFrameCapture.GPU_NONE, 0);
+        sample.finishInterval(trace, 102, 1);
+
+        sample.beginTick(55);
+        sample.notePlayback(3);
+        sample.endTick(60);
+        sample.beginTick(70);
+        sample.notePlayback(7);
+        sample.notePlayback(2);
+        sample.endTick(85);
+        cpu(trace, 103, 1, 90, false, VfxFrameCapture.GPU_NONE, 0);
+        sample.finishInterval(trace, 103, 1);
+
+        sample.beginTick(93);
+        sample.endTick(99);
+        cpu(trace, 104, 1, 105, false, VfxFrameCapture.GPU_NONE, 0);
+        assertFalse(trace.isRecordingTicks());
+        sample.finishInterval(trace, 104, 1); // The final row is still writable.
+        var rows = csv(trace);
+        assertEquals(List.of("client_tick_count", "client_tick_elapsed_ns", "vfx_playback_tick_ns"),
+                rows.getFirst().subList(28, 31));
+        assertEquals(List.of("", "", ""), rows.get(1).subList(28, 31));
+        assertEquals(List.of("0", "0", "0"), rows.get(2).subList(28, 31));
+        assertEquals(List.of("1", "10", "5"), rows.get(3).subList(28, 31));
+        assertEquals(List.of("2", "20", "12"), rows.get(4).subList(28, 31));
+        assertEquals(List.of("1", "6", "0"), rows.get(5).subList(28, 31));
+
+        trace.discard();
+        trace.start();
+        cpu(trace, 105, 1, 150, false, VfxFrameCapture.GPU_NONE, 0);
+        assertEquals(28, csv(trace).getFirst().size());
+    }
+
+    @Test
+    void incompleteAndResetTickIntervalsStayBlankAndRecover() throws Exception {
+        var trace = new VfxFrameCapture(5);
+        var sample = new VfxTickFrameSample();
+        trace.start(false, false, true);
+        cpu(trace, 100, 1, 20, false, VfxFrameCapture.GPU_NONE, 0);
+        sample.finishInterval(trace, 100, 1);
+
+        sample.endTick(25); // Orphaned Post.
+        cpu(trace, 101, 1, 30, false, VfxFrameCapture.GPU_NONE, 0);
+        sample.finishInterval(trace, 101, 1);
+
+        sample.beginTick(32); // Orphaned Pre.
+        sample.notePlayback(3);
+        cpu(trace, 102, 1, 40, false, VfxFrameCapture.GPU_NONE, 0);
+        sample.finishInterval(trace, 102, 1);
+
+        sample.reset();
+        sample.beginTick(45);
+        sample.endTick(49);
+        cpu(trace, 103, 2, 50, false, VfxFrameCapture.GPU_NONE, 0);
+        sample.finishInterval(trace, 103, 2);
+
+        sample.beginTick(55);
+        sample.endTick(60);
+        cpu(trace, 104, 2, 65, false, VfxFrameCapture.GPU_NONE, 0);
+        trace.recordTimingDetail(104, 1, 99, 99, 99); // Wrong epoch must not write this row.
+        assertEquals(List.of("", "", ""), csv(trace).get(5).subList(28, 31));
+        sample.finishInterval(trace, 104, 2);
+
+        var rows = csv(trace);
+        for (int row = 1; row <= 4; row++) {
+            assertEquals(List.of("", "", ""), rows.get(row).subList(28, 31));
+        }
+        assertEquals(List.of("1", "5", "0"), rows.get(5).subList(28, 31));
+    }
 }

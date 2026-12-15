@@ -178,7 +178,9 @@ public final class ClientVfxManager {
                                 .then(Commands.literal("volume")
                                         .executes(ctx -> capturePerfCommand(ctx.getSource(), "start-volume")))
                                 .then(Commands.literal("geometry")
-                                        .executes(ctx -> capturePerfCommand(ctx.getSource(), "start-geometry"))))
+                                        .executes(ctx -> capturePerfCommand(ctx.getSource(), "start-geometry")))
+                                .then(Commands.literal("ticks")
+                                        .executes(ctx -> capturePerfCommand(ctx.getSource(), "start-ticks"))))
                         .then(Commands.literal("save").executes(ctx -> capturePerfCommand(ctx.getSource(), "save")))
                         .then(Commands.literal("discard").executes(ctx -> capturePerfCommand(ctx.getSource(), "discard"))));
         var preview = Commands.literal("preview")
@@ -274,15 +276,17 @@ public final class ClientVfxManager {
 
     private static int capturePerfCommand(CommandSourceStack source, String action) {
         switch (action) {
-            case "start", "start-volume", "start-geometry" -> {
+            case "start", "start-volume", "start-geometry", "start-ticks" -> {
                 boolean volume = action.equals("start-volume");
                 boolean geometry = action.equals("start-geometry");
-                if (!VfxPerfMonitor.startCapture(volume, geometry)) {
+                boolean ticks = action.equals("start-ticks");
+                if (!VfxPerfMonitor.startCapture(volume, geometry, ticks)) {
                     source.sendFailure(Component.literal("Bật /vdf perf on và lưu hoặc hủy lượt CSV trước khi bắt đầu."));
                     return 0;
                 }
                 source.sendSuccess(() -> Component.literal((geometry ? "Đang ghi CSV chi tiết geometry và volume."
                         : volume ? "Đang ghi CSV chi tiết volume."
+                        : ticks ? "Đang ghi CSV thời gian tick client và playback VFX."
                         : "Đang ghi frame CSV.") + " Dùng /vdf perf capture save để lưu."), false);
             }
             case "save" -> {

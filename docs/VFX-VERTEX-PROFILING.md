@@ -159,3 +159,42 @@ golden reference for rendering changes. It does not run Minecraft's render
 loop, apply the client frustum, draw with OpenGL, or test GPU shaders/Iris.
 The CSV intervals here are synthetic test-loop intervals; do not use their
 p99 to judge the 120 FPS target.
+
+## Optional client tick attribution
+
+`/vdf perf capture start ticks` appends three columns to the ordinary capture.
+The bounded 65,536-row buffer reserves an extra 1.5 MiB. The extra timers only
+run in this mode. The ordinary, volume, and geometry capture formats do not
+change.
+
+- `client_tick_count` is the number of complete NeoForge ClientTickEvent
+  Pre/Post pairs between consecutive render-frame Post events.
+- `client_tick_elapsed_ns` sums wall time between the highest-priority Pre
+  and lowest-priority Post observers for those ticks. This includes the usual
+  priority RunRender playback callback, not all possible tick callbacks.
+- `vfx_playback_tick_ns` is the existing playback HUD timer summed over those
+  same ticks (local and synced playback updates, and surrounding bookkeeping
+  in that callback). It is a **subset** of client tick elapsed time, not a new
+  render timer. Terrain/attached VFX and server simulation are outside this
+  playback timer.
+
+A valid interval with no completed tick records `0,0,0`. The first interval,
+an unmatched tick pair, or the interval spanning a profiler reset leaves the
+three fields blank. Do not treat blank as zero. Multiple completed ticks in a
+frame are reported as sums, not the duration of one tick.
+
+For a client baseline use **six synchronized, full-rate** `phase_cycle` on the
+forest map (fixed Front, 1080p, shader pack off, otherwise identical settings).
+Warm up using the same camera/effect path before each trial. Run
+`/vdf perf on`, `/vdf perf vertices off`, then
+`/vdf perf capture start ticks`. Record the replay onset against the CSV frame
+time, and use `/vdf perf capture save` after the effect ends. In the same client
+session also run a matched 0-VFX trial and repeat in reverse order. Compare
+ordinary capture versus tick capture at the same load to check probe overhead.
+
+Use replay-relative 5.25–5.75 s for stable particles and a separate stable
+Ribbon window, verified from the phase timeline; do not mix in the transitions.
+Group frames by 0, 1 and 2+ completed ticks, and quote the playback median for
+exactly one tick along with the sample count. For each run report whole-frame
+P99, frames above 8.33 ms, and stalls at or above 25 ms. Do not discard outliers
+or infer a tick P99 from a short window with only about ten ticks.
