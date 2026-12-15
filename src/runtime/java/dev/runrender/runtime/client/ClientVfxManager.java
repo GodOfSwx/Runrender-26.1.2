@@ -77,6 +77,11 @@ public final class ClientVfxManager {
     private static final int MAX_SYNCED = 64;
     private static final SyncedVfxBudget SYNCED_BUDGET = new SyncedVfxBudget(MAX_SYNCED, 8, 8, 2);
     private static final PlaybackFrustum FRUSTUM = new PlaybackFrustum();
+    // Test-branch A/B switch. Only the GPU path participates.
+    private static final boolean FAIR_PARTICLE_MESH = Boolean.parseBoolean(
+            System.getProperty("runrender.fairParticleMesh", "true"));
+    private static final ParticleMeshPlan PARTICLE_MESHES =
+            new ParticleMeshPlan(MAX_SYNCED + MAX_LOCAL, FRUSTUM);
     private static final VfxPlayback[] NEAREST_FIRST = new VfxPlayback[MAX_SYNCED + MAX_LOCAL];
     private static final double PRIORITY_DISTANCE_SQ = 16.0 * 16.0;
 
@@ -984,6 +989,14 @@ public final class ClientVfxManager {
     /** Spend the budget near-to-far, then draw far-to-near. Both sorts preserve equal-distance ties. */
     static int extractPlaybacks(Map<?, VfxPlayback> synced, Map<?, VfxPlayback> local,
                                 CameraRenderState camera, float fraction, List<VfxGeometry> out, VfxFrameBudget frame) {
+        return extractPlaybacks(synced, local, camera, fraction, out, frame,
+                GpuMeshCache.isGpuAvailable(), FAIR_PARTICLE_MESH);
+    }
+
+    // Exercise real extraction and budget accounting in headless tests without submitting GPU work.
+    static int extractPlaybacks(Map<?, VfxPlayback> synced, Map<?, VfxPlayback> local,
+                                CameraRenderState camera, float fraction, List<VfxGeometry> out, VfxFrameBudget frame,
+                                boolean gpu, boolean fairMeshes) {
         FRUSTUM.prepare(camera);
         int visible = collectVisible(synced, camera, 0);
         visible = collectVisible(local, camera, visible);
@@ -994,14 +1007,29 @@ public final class ClientVfxManager {
                 radialEstimate += NEAREST_FIRST[i].estimateRadials();
             }
             frame.planRadials(radialEstimate);
-            boolean gpu = GpuMeshCache.isGpuAvailable();
-            for (int i = 0; i < visible && frame.fits(4); i++) {
-                VfxGeometry g = NEAREST_FIRST[i].extract(camera, fraction, gpu, frame);
+            // Resolve ordinary GPU mesh and other shared-vertex costs before allocating
+            // to particle meshes. Counting particle candidates before extraction misses
+            // pressure introduced by ordinary meshes from later playbacks.
+            // Keep the same lifetime ranking even with a single playback. An unrelated
+            // plane entering the frustum must not switch a saturated group from FIFO to ranked.
+            if (gpu && fairMeshes && visible > 0) frame.particleMeshes = PARTICLE_MESHES;
+            int processed = 0;
+            while (processed < visible && frame.fits(4)) {
+                if (frame.particleMeshes != null) PARTICLE_MESHES.beginGroup(processed);
+                NEAREST_FIRST[processed++].extract(camera, fraction, gpu, frame);
+            }
+            if (frame.particleMeshes != null) {
+                PARTICLE_MESHES.finish(NEAREST_FIRST, processed, frame);
+            }
+            for (int i = 0; i < processed; i++) {
+                VfxGeometry g = NEAREST_FIRST[i].geometry();
                 if (g.hasGeometry() || g.hasDynamicLight() || g.droppedQuads() != 0) out.add(g);
             }
             sortBackToFront(out);
             return visible;
         } finally {
+            frame.particleMeshes = null;
+            PARTICLE_MESHES.clear();
             Arrays.fill(NEAREST_FIRST, 0, visible, null);
         }
     }

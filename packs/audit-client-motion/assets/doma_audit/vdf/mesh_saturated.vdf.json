@@ -1,0 +1,18 @@
+{
+  "vdf_version": 2,
+  "id": "doma_audit:mesh_saturated",
+  "initial_phase": "show",
+  "materials": {"blue": {"color": [0.2, 0.7, 1, 1], "blend": "ADDITIVE"}},
+  "phases": {
+    "show": {
+      "duration": 20,
+      "elements": [
+        {"id": "burst", "kind": "EMITTER", "duration": 20, "material": "blue",
+         "offset": [0, 0, 12],
+         "emit": {"burst": 600, "motion": {"shape": "BOX", "spread": [1.25, 1.25, 1.25], "seed": 27},
+                  "particle": {"capacity": 600, "lifetime": 20,
+                               "sizeOverLife": [[0, 0.05], [1, 0.05]], "mesh": {"shape": "CUBE"}}}}
+      ]
+    }
+  }
+}

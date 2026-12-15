@@ -1126,6 +1126,26 @@ public final class VfxPlayback {
         }
     }
 
+    void emitParticleMesh(int i, ObjMesh mesh, Identifier tex) {
+        var pb = interp.particles();
+        int argb = color(pb.a(i), pb.r(i), pb.g(i), pb.b(i));
+        float sz = pb.size(i);
+        setParticleBasis(pb, i);
+        float u = pb.u0(i), v = pb.v0(i);
+        geometry.gpuMesh(mesh, tex, pb.x(i), pb.y(i), pb.z(i), sz, sz, sz, particleBasis, 0,
+                argb, pb.meshShading(i), pb.meshRim(i), pb.additive(i), u, v, pb.u1(i) - u, pb.v1(i) - v);
+    }
+
+    private void setParticleBasis(ParticleBuffer pb, int i) {
+        if (pb.orientMode(i) == ParticleBuffer.ORIENT_VELOCITY) {
+            float[] basis = pb.rawBasis();
+            for (int k = 0; k < 9; k++) particleBasis[k] = basis[i * 9 + k];
+        } else {
+            Orientation.setIdentity(particleBasis, 0);
+            Orientation.rotateEuler(particleBasis, 0, pb.rotX(i), pb.rotY(i), pb.rotZ(i));
+        }
+    }
+
     private void submitParticles(ParticleBuffer pb, boolean useGpuMeshes, VfxFrameBudget frame) {
         int count = pb.count();
         Minecraft game = null;
@@ -1149,16 +1169,12 @@ public final class VfxPlayback {
                 if (tex == null && objMesh.defaultTextureMap() != null) {
                     tex = ObjMeshCache.resolveDefaultTexture(rm, meshId, objMesh.defaultTextureMap());
                 }
-                if (pb.orientMode(i) == ParticleBuffer.ORIENT_VELOCITY) {
-                    int basisOffset = i * 9;
-                    float[] renderBasis = pb.rawBasis();
-                    for (int element = 0; element < 9; element++) {
-                        particleBasis[element] = renderBasis[basisOffset + element];
-                    }
-                } else {
-                    Orientation.setIdentity(particleBasis, 0);
-                    Orientation.rotateEuler(particleBasis, 0, pb.rotX(i), pb.rotY(i), pb.rotZ(i));
+                if (frame != null && frame.particleMeshes != null && useGpuMeshes && objMesh.triangleCount() > 0) {
+                    frame.particleMeshes.offer(pb, i, objMesh, tex, argb);
+                    geometry.particles++;
+                    continue;
                 }
+                setParticleBasis(pb, i);
                 float u0 = pb.u0(i), v0 = pb.v0(i);
                 float du = pb.u1(i) - u0, dv = pb.v1(i) - v0;
                 boolean additive = pb.additive(i);

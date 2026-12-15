@@ -247,6 +247,23 @@ final class VfxFrameBudgetTest {
     }
 
     @Test
+    void particlePlannerUsesTheRemainderAfterOrdinaryMeshesAndOtherVertices() {
+        for (int i = 0; i < VfxFrameBudget.MAX_GPU_DRAWS - 4; i++) assertTrue(frame.tryGpuMesh(1));
+        assertTrue(frame.tryVertices(VfxFrameBudget.MAX_VERTICES - frame.usedVertices() - 600));
+        assertEquals(4, frame.remainingGpuDraws());
+        assertEquals(150, frame.remainingGpuMeshQuads());
+        int[] quads = {75, 75, 75, 5, 5, 5};
+        var allocator = new ParticleMeshAllocator(2, quads.length);
+        boolean[] planned = allocator.select(new int[]{3,3}, 2, quads, new long[]{0,1,2,0,1,2},
+                frame.remainingGpuDraws(), frame.remainingGpuMeshQuads());
+        assertArrayEquals(new boolean[]{true, false, false, true, true, true}, planned);
+        for (int j = 0; j < quads.length; j++) if (planned[j]) assertTrue(frame.tryGpuMesh(quads[j]));
+        assertEquals(0, frame.remainingGpuDraws());
+        assertEquals(60, frame.remainingGpuMeshQuads());
+        assertFalse(frame.limited());
+    }
+
+    @Test
     void nearestLocalAndSyncedEffectsWinButDrawBackToFrontWithStableTies() {
         var def = VdfJsonReader.load("""
                 {"vdf_version":2,"id":"test:near","phases":{"show":{"duration":1,

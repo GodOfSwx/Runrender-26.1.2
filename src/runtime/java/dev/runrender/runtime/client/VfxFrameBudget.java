@@ -11,6 +11,11 @@ final class VfxFrameBudget {
     static final int MAX_DISTORTION_QUADS = 8192;
     static final int RAYMARCH_QUADS = 12;
 
+    ParticleMeshPlan particleMeshes;
+
+    int remainingGpuDraws() { return MAX_GPU_DRAWS - gpuDraws; }
+    int remainingGpuMeshQuads() { return (MAX_VERTICES - vertices) / 4; }
+
     private int vertices, particles, gpuDraws, raymarchVolumes, softQuads, distortionQuads;
     private boolean limited;
     private int radialStride = 1;

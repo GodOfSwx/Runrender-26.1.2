@@ -1,0 +1,15 @@
+{
+  "vdf_version": 2,
+  "id": "doma_audit:mesh_plain_marker",
+  "initial_phase": "show",
+  "materials": {"amber": {"color": [1, 0.6, 0.2, 1], "blend": "ADDITIVE"}},
+  "phases": {
+    "show": {
+      "duration": 20,
+      "elements": [
+        {"id": "quad", "kind": "PLANE", "duration": 20, "material": "amber",
+         "offset": [16, 0, 8], "plane": {"width": 1, "height": 1}}
+      ]
+    }
+  }
+}

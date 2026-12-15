@@ -706,6 +706,11 @@ public final class VfxGeometry {
         volumeQuads++;
     }
 
+    void skipParticleMesh(int quads) {
+        droppedVertices += quads * 4;
+        frame.noteLimited();
+    }
+
     void noteVolumeTruncation() {
         droppedVertices += 4;
         if (frame != null) frame.noteLimited();

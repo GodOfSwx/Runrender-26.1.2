@@ -6,4 +6,11 @@ Pack này chỉ chứa fixture, không thay đổi dữ liệu game mặc địn
 2. **Reload và resize GPU.** Trong world thử, bấm nạp lại ở Workbench, đóng/mở lại rồi bấm F3+T. Kiểm danh sách và preview giữ bản mới, không báo kết quả từ màn hình đã đóng. Vào lại world và kiểm texture của fixture. Chạy Rift ở AUTO, đổi kích thước cửa sổ hoặc bật/tắt fullscreen ở lúc volume/khúc xạ đang hiện; chạy lại sau một lần reload tài nguyên. Ghi log nếu hiệu ứng mất, frame đen hoặc game báo lỗi. Lượt này chỉ kiểm tra đường GPU bình thường; không cần cố tình làm GPU hết bộ nhớ.
 3. **Texture alpha (chẩn đoán, chưa phải tiêu chí của bản sửa).** Chạy `/vdf play doma_audit:texture_alpha` trước phông có màu/hoa văn. So hai mặt trước/sau ở `/vdf shaders auto` (tắt shader pack) rồi `/vdf shaders vanilla`. Hai card mesh có tint đặc nhưng lấy alpha từ texture kính trắng; vùng giao nhau phải thấy cả hai lớp và đổi sắc chủ đạo khi đảo trước/sau. Chụp cùng góc cho hai chế độ; không ép GPU khi đang bật Iris. Trả chế độ về `/vdf shaders auto` khi xong.
 
-Gửi một lần: commit, 1 clip chuyển neo (nếu được), ảnh vùng giao nhau hai chế độ, và log **chỉ khi có lỗi**. Chưa cần benchmark FPS cho các mục đúng/sai này. Bài test bộ chia mesh dùng nhánh riêng và cảnh `phase_cycle` đã có, không bật trong các mục trên.
+Gửi một lần: commit, 1 clip chuyển neo (nếu được), ảnh vùng giao nhau hai chế độ, và log **chỉ khi có lỗi**. Chưa cần benchmark FPS cho các mục đúng/sai này. Trong cùng lượt có thể thêm bước bộ chia mesh dưới đây.
+
+
+## 4. Bộ chia mesh (chỉ trên nhánh test client)
+
+Dùng AUTO, shader pack tắt. Đứng yên và giữ nguyên hướng khi gọi lần lượt `/vdf play doma_audit:mesh_saturated` và `/vdf play doma_audit:mesh_plain_marker`. Cụm 600 mesh tĩnh nằm trước mặt. Lia nhẹ về phía marker vàng rồi trở lại, giữ cả cụm xanh trong tầm nhìn. Khi chỉ marker vàng vào/ra, các hạt xanh không được đổi đột ngột. Dùng `texture_alpha` như mesh thường đi kèm, hoặc chạy lại cảnh 6 `phase_cycle_rate60` đã có nếu cần kiểm cả sáu cụm. Không tăng cap hoặc giảm tốc độ phát hạt mặc định.
+
+Bộ chia mới mặc định bật trên nhánh test. Chỉ cần so thêm với `runClient -PrunrenderFairParticleMesh=false` nếu thấy nháy/mất cụm; xem [chi tiết A/B](../../docs/VFX-PARTICLE-MESH-BUDGET-AB.md).

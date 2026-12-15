@@ -67,6 +67,8 @@ neoForge {
         client {
             client()
             gameDirectory = project.file('run/client')
+            systemProperty 'runrender.fairParticleMesh',
+                    providers.gradleProperty('runrenderFairParticleMesh').getOrElse('true')
             // Comma-separated list of namespaces to load gametests from. Empty = all namespaces.
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
