@@ -93,12 +93,37 @@ public final class Orientation {
             double[] basis, int offset, EmitterSpec.MeshForwardAxis forwardAxis, double dRoll
     ) {
         if (dRoll == 0.0) return;
+        applyRoll(basis, offset, forwardAxis, Math.cos(dRoll), Math.sin(dRoll));
+    }
+
+    /** Per-simulator scratch for repeated mesh rolls. Not shared between simulation threads. */
+    public static final class RollCache {
+        private static final int SLOTS = 8;
+        private final double[] triples = new double[3 * SLOTS];
+
+        public void rotate(double[] basis, int offset, EmitterSpec.MeshForwardAxis forwardAxis, double dRoll) {
+            if (dRoll == 0.0) return;
+            // Hash only selects a slot. Match the exact signed angle, not emitter identity:
+            // a partial step or bounce can change the roll even within one emitter.
+            int hash = Double.hashCode(dRoll);
+            int slot = 3 * ((hash ^ (hash >>> 31)) & (SLOTS - 1));
+            if (triples[slot] != dRoll) {
+                triples[slot] = dRoll;
+                triples[slot + 1] = Math.cos(dRoll);
+                triples[slot + 2] = Math.sin(dRoll);
+            }
+            applyRoll(basis, offset, forwardAxis, triples[slot + 1], triples[slot + 2]);
+        }
+    }
+
+    private static void applyRoll(
+            double[] basis, int offset, EmitterSpec.MeshForwardAxis forwardAxis, double c, double s
+    ) {
         EmitterSpec.MeshForwardAxis axis = forwardAxis == null ? EmitterSpec.MeshForwardAxis.POS_Z : forwardAxis;
         int first = axis == EmitterSpec.MeshForwardAxis.POS_X ? 3
                 : axis == EmitterSpec.MeshForwardAxis.POS_Y ? 6 : 0;
         int second = axis == EmitterSpec.MeshForwardAxis.POS_X ? 6
                 : axis == EmitterSpec.MeshForwardAxis.POS_Y ? 0 : 3;
-        double c = Math.cos(dRoll), s = Math.sin(dRoll);
         for (int row = 0; row < 3; row++) {
             double a = basis[offset + first + row];
             double b = basis[offset + second + row];
