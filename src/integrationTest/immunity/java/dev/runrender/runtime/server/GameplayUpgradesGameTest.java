@@ -51,6 +51,7 @@ public final class GameplayUpgradesGameTest {
         register(event, "sustain_windup_lifecycle", GameplayUpgradesGameTest::sustainWindupLifecycle);
         register(event, "charge_catalog_reload", GameplayUpgradesGameTest::chargeCatalogReload);
         register(event, "windup_reload_refund", GameplayUpgradesGameTest::windupReloadRefund);
+        register(event, "overlapping_control_locks", GameplayUpgradesGameTest::overlappingControlLocks);
         register(event, "energy_hud_at_cap", GameplayUpgradesGameTest::energyHudAtCap);
         register(event, "buffered_charge_release", GameplayUpgradesGameTest::bufferedChargeRelease);
         register(event, "combo_windup_expiry", GameplayUpgradesGameTest::comboWindupExpiry);
@@ -182,6 +183,35 @@ public final class GameplayUpgradesGameTest {
                     "Next press casts the replacement without reselecting it");
         } finally {
             VfxServerRuntime.stop(vfx);
+            for (var stage : state.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+        }
+        test.succeed();
+    }
+
+    private static void overlappingControlLocks(GameTestHelper test) {
+        var player = setupArena(test, "LockReplace");
+        var state = new EngineServerState();
+        var id = player.getUUID();
+        var speed = player.getAttribute(Attributes.MOVEMENT_SPEED);
+        var modifier = Identifier.parse("runrender:cast_lock_move_scale");
+        var move = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"cast_phase":{"active_ticks":5,"lock_move":true},
+                 "stage":{"motion":{"mode":"STATIONARY"}},"vfx":{"asset":"runrender:void_orb_drop"}}
+                """, "test:move_lock");
+        var aim = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"cast_phase":{"active_ticks":20,"lock_aim":true},
+                 "stage":{"motion":{"mode":"STATIONARY"}},"vfx":{"asset":"runrender:void_orb_drop"}}
+                """, "test:aim_lock");
+        try {
+            test.assertTrue(CastCoordinator.castDirect(state, player, move, 0.0), "Move lock accepted");
+            test.assertTrue(speed.getModifier(modifier) != null, "First cast stops movement");
+            test.assertTrue(CastCoordinator.castDirect(state, player, aim, 0.0), "Aim lock accepted");
+            var hud = state.sentHuds.get(id);
+            test.assertTrue(hud.controlLockMask() == CastPhaseSpec.LOCK_AIM_BIT
+                    && hud.controlLockDurationTicks() == 20, "HUD reports only the replacement lock");
+            test.assertTrue(speed.getModifier(modifier) == null, "Aim-only cast releases movement immediately");
+        } finally {
+            CastCoordinator.clearControlLock(state, player);
             for (var stage : state.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
         }
         test.succeed();

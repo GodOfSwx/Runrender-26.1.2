@@ -519,7 +519,9 @@ final class StageInitializer {
             }
         }
 
-        if (player != null && !inst.context.cloneDescendant() && inst.spec.recast().enabled()) {
+        // An old field may transition after its caster has changed dimension.
+        if (player != null && player.level() == inst.level && !inst.context.cloneDescendant()
+                && inst.spec.recast().enabled()) {
             RecastSpec r = inst.spec.recast();
             boolean eligibleStage = stage.transitions().onRecast().isPresent()
                     || !stage.effects().recastDamageExpr().isConstant()

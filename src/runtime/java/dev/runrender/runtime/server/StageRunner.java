@@ -740,6 +740,7 @@ final class StageRunner {
             StageInstance inst = st.activeStages.get(i);
             if (inst.activeId != activeId) continue;
             if (inst.casterUuid != null && !inst.casterUuid.equals(player.getUUID())) continue;
+            if (inst.level != player.level()) return false;
 
             inst.resetStepOutcome();
             SkillStageSpec stage = inst.stage();

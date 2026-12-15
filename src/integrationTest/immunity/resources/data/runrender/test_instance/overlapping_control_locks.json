@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "function": "runrender:overlapping_control_locks",
+  "max_ticks": 160,
+  "required": true,
+  "structure": "minecraft:empty"
+}

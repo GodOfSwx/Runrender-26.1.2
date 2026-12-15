@@ -226,9 +226,54 @@ final class ServerLifecycleRegressionTest {
         assertEquals(36, particleCountAfterHalfSecond(watcherHistory));
     }
 
+    @Test
+    void lateWatcherKeepsTimedParameterAcrossHistoryLimit() {
+        var live = new ArrayList<VfxPayloads.Control>();
+        var history = new ArrayList<VfxPayloads.Control>();
+        for (int i = 0; i <= VfxPayloads.MAX_HISTORY; i++) {
+            var write = i == 0 ? VfxPayloads.Control.setParam(1, 2, "rate", 120)
+                    : VfxPayloads.Control.setParam(1, 2 + i, "other", i);
+            live.add(write);
+            VfxServerRuntime.appendHistoryCapped(history, write);
+            if (live.size() < VfxPayloads.MAX_HISTORY - 1) continue;
+            if (live.size() <= VfxPayloads.MAX_HISTORY) {
+                assertEquals(live, history);
+            } else {
+                assertEquals(VfxPayloads.MAX_HISTORY, history.size());
+                assertEquals(live.getFirst(), history.getFirst());
+                assertEquals(live.subList(2, live.size()), history.subList(1, history.size()));
+            }
+            assertEquals(particleCountAfterHalfSecond(live, 120), particleCountAfterHalfSecond(history, 120));
+        }
+    }
+
+    @Test
+    void overflowingMixedHistoryPreservesMotionAndTheNewestValueAtItsOwnTick() {
+        var history = new ArrayList<VfxPayloads.Control>();
+        var motion = VfxPayloads.Control.motion(1, 1, Vec3.ZERO, new Vec3(0, 0, 1), new VfxPayloads.Motion(1, -1, null));
+        var power = VfxPayloads.Control.setParam(1, 2, "power", 4);
+        VfxServerRuntime.appendHistoryCapped(history, motion);
+        VfxServerRuntime.appendHistoryCapped(history, power);
+        for (int i = 0; i < VfxPayloads.MAX_HISTORY; i++) {
+            VfxServerRuntime.appendHistoryCapped(history, VfxPayloads.Control.signal(1, 3 + i, "pulse", null));
+        }
+        assertEquals(motion, history.getFirst());
+        assertEquals(power, history.get(1));
+        var replacement = VfxPayloads.Control.setParam(1, 101, "power", 7);
+        VfxServerRuntime.appendHistoryCapped(history, replacement);
+        assertEquals(VfxPayloads.MAX_HISTORY, history.size());
+        assertFalse(history.contains(power));
+        assertEquals(replacement, history.getLast());
+        assertEquals(motion, history.getFirst());
+    }
+
     private static int particleCountAfterHalfSecond(List<VfxPayloads.Control> controls) {
+        return particleCountAfterHalfSecond(controls, 0);
+    }
+
+    private static int particleCountAfterHalfSecond(List<VfxPayloads.Control> controls, double expectedRate) {
         var definition = VdfJsonReader.load("""
-                {"vdf_version":2,"id":"test:history","params":{"rate":{"default":0,"max":120}},
+                {"vdf_version":2,"id":"test:history","params":{"rate":{"default":0,"max":120},"other":{"default":0,"max":100}},
                  "phases":{"p":{"duration":2,"elements":[{"id":"e","duration":2,
                  "emit":{"rate":{"param":"rate"},"particle":{"capacity":128,"lifetime":1}}}]}}}
                 """);
@@ -240,7 +285,7 @@ final class ServerLifecycleRegressionTest {
         for (int tick = 0; tick < 10; tick++) {
             for (int step = 0; step < 6; step++) session.tickBuffered(step == 5 ? 0.05 - 5 * substep : substep);
         }
-        assertEquals(0.0, session.param("rate"));
+        assertEquals(expectedRate, session.param("rate"));
         return session.currentSnapshot().particles().count();
     }
 

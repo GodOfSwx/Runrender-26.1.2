@@ -485,6 +485,7 @@ public final class EngineServerRuntime {
             EngineServerState st = state(player);
             st.immunity.endWindows(player.getUUID());
             UUID dimId = player.getUUID();
+            st.recasts.clearCaster(dimId);
             st.casterEchoes.remove(dimId);
             st.pendingSalvos.removeIf(p -> dimId.equals(p.casterUuid()));
             st.forcedMotions.remove(dimId);

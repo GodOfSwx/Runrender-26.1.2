@@ -502,15 +502,33 @@ public final class VfxServerRuntime {
             }
         }
         while (history.size() >= VfxPayloads.MAX_HISTORY) {
-            // Overflow is approximate, but never strand a late watcher in a superseded
-            // motion mode. Keep the latest change and otherwise evict oldest first.
-            boolean keepFirst = history.getFirst().motion() != null && control.motion() == null;
-            for (int i = 1; keepFirst && i < history.size(); i++) {
-                if (history.get(i).motion() != null) keepFirst = false;
-            }
-            history.remove(keepFirst ? 1 : 0);
+            history.remove(replayEvictionIndex(history, control));
         }
         history.add(control);
+    }
+
+    // Overflow is approximate: keep the latest motion and each parameter's latest write
+    // at its original position, not in Start.params (which would apply it at time zero).
+    // Search only a full, bounded history; no per-instance index or temporary collection.
+    private static int replayEvictionIndex(List<VfxPayloads.Control> history, VfxPayloads.Control incoming) {
+        int oldestTransient = -1;
+        for (int i = 0; i < history.size(); i++) {
+            var old = history.get(i);
+            if (old.motion() == null && old.action() != VfxPayloads.ControlAction.SET_PARAM) {
+                if (oldestTransient < 0) oldestTransient = i;
+                continue;
+            }
+            // Prefer a superseded write or motion over losing a signal or redirect.
+            for (int j = i + 1; j <= history.size(); j++) {
+                var newer = j == history.size() ? incoming : history.get(j);
+                if (newer.action() == old.action()
+                        && (old.motion() != null || old.textArg().equals(newer.textArg()))) return i;
+            }
+        }
+        if (oldestTransient >= 0) return oldestTransient;
+        // Distinct current values alone fill the packet. Drop the oldest parameter,
+        // never the sole surviving motion change.
+        return history.getFirst().motion() == null ? 0 : 1;
     }
 
     // Let the engine turn a departed orbit anchor into HOLD_LAST_POSITION before expiry.

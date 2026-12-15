@@ -994,6 +994,9 @@ final class CastCoordinator {
                 moveAttr.addOrUpdateTransientModifier(new AttributeModifier(
                         CAST_LOCK_MOVE_MODIFIER_ID, -1.0, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL));
             }
+        } else {
+            // The new lock replaces the previous mask and expiry, not just its HUD state.
+            removeLockMoveModifier(player);
         }
     }
 

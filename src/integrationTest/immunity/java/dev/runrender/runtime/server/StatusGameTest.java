@@ -14,10 +14,12 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.common.util.FakePlayer;
+import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.registries.RegisterEvent;
 
 @EventBusSubscriber(modid = "runrender")
@@ -25,6 +27,7 @@ public final class StatusGameTest {
     @SubscribeEvent
     public static void register(RegisterEvent event) {
         register(event, "stage_recast", StatusGameTest::stageRecast);
+        register(event, "dimension_recast", StatusGameTest::dimensionRecast);
         register(event, "expiry_recast", StatusGameTest::expiryRecast);
         register(event, "impulse_recast", StatusGameTest::impulseRecast);
         register(event, "instant_recast", StatusGameTest::instantRecast);
@@ -101,6 +104,49 @@ public final class StatusGameTest {
                     "Second press immediately removes the prompt and restores the base quote");
         } finally {
             VfxServerRuntime.stop(field.vfxInstanceId);
+        }
+        test.succeed();
+    }
+
+    private static void dimensionRecast(GameTestHelper test) {
+        var spec = SkillCatalog.get("runrender:zz_stage_recast_gt");
+        var player = caster(test, 60);
+        var id = player.getUUID();
+        var server = test.getLevel().getServer();
+        var destination = server.getLevel(Level.NETHER);
+        test.assertTrue(destination != null && destination != player.level(), "Need a different destination level");
+        var moved = new FakePlayer(destination, new GameProfile(id, "StatusTest"));
+        moved.connection.markClientLoaded();
+        var st = EngineServerRuntime.state(server);
+        long now = destination.getGameTime();
+        try {
+            test.assertTrue(spec != null && EngineHudSync.selectSkill(st, player, spec.id()), "Select field");
+            EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(
+                    spec.id(), EnginePayloads.InputAction.PRESS, 1));
+            var field = st.activeStages.stream().filter(s -> id.equals(s.casterUuid)).findFirst().orElseThrow();
+            test.assertTrue(st.recasts.isArmed(id, spec.id(), now), "Field is recastable before travel");
+            EngineServerRuntime.onPlayerChangedDimension(new PlayerEvent.PlayerChangedDimensionEvent(
+                    moved, player.level().dimension(), destination.dimension()));
+            test.assertTrue(!st.recasts.isArmed(id, spec.id(), now)
+                            && st.sentHuds.get(id).recastRemainingTicks() == 0,
+                    "Travel clears the old recast and its HUD prompt");
+
+            // Even a stale ready window must not dispatch a transition in another level.
+            st.recasts.arm(id, spec.id(), field.activeId, now, now + 10, spec.recast());
+            double before = st.energy.current(id, now);
+            EngineServerRuntime.handleInput(moved, new EnginePayloads.SkillInput(
+                    spec.id(), EnginePayloads.InputAction.PRESS, 2));
+            test.assertTrue(st.activeStages.contains(field) && field.stage().id().equals("field"),
+                    "Remote recast must leave the original field alone");
+            test.assertTrue(!st.recasts.isArmed(id, spec.id(), now), "Stale window retired");
+            test.assertValueEqual(before, st.energy.current(id, now), "Rejected recast refunded");
+        } finally {
+            st.activeStages.removeIf(s -> {
+                if (!id.equals(s.casterUuid)) return false;
+                VfxServerRuntime.stop(s.vfxInstanceId);
+                return true;
+            });
+            EngineServerRuntime.onPlayerLogout(new PlayerEvent.PlayerLoggedOutEvent(moved));
         }
         test.succeed();
     }
