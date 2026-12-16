@@ -66,4 +66,15 @@ final class RecastHudTest {
         var active = new ComboChainTracker.ActiveCombo(id, combo.id(), 1, 1, 30);
         assertEquals(2, EngineHudSync.activeSlot(state, id, null, combo, active, null, 12).energyCost());
     }
+
+    @Test
+    void singleTickRecastKeepsItsQuoteThroughTheOnlyReadyTick() {
+        state.recasts.arm(id, zone.id(), 23, 12, 12, zone.recast());
+        assertEquals(RecastTracker.Status.TOO_EARLY, state.recasts.peek(id, zone.id(), 11).status());
+        assertEquals(RecastTracker.Status.READY, state.recasts.peek(id, zone.id(), 12).status());
+        assertEquals(7, slot(12).energyCost());
+        assertEquals(13, slot(12).recastExpiresServerTick());
+        assertEquals(10, slot(13).energyCost());
+        assertEquals(0, slot(13).recastExpiresServerTick());
+    }
 }

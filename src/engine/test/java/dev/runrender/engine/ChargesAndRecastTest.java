@@ -90,4 +90,23 @@ final class ChargesAndRecastTest {
         assertEquals(77L, ready.activeId());
         assertFalse(tracker.isArmed(caster, skill, 106L));
     }
+
+    @Test
+    void equalRecastBoundsAllowExactlyOneTick() {
+        var tracker = new RecastTracker();
+        UUID caster = UUID.randomUUID();
+        String skill = "test:zone";
+        var spec = new RecastSpec(true, 5, 5, 0.0, true, "");
+        tracker.arm(caster, skill, 77L, 105L, 105L, spec);
+        assertEquals(RecastTracker.Status.TOO_EARLY, tracker.peek(caster, skill, 104L).status());
+        assertEquals(RecastTracker.Status.READY, tracker.peek(caster, skill, 105L).status());
+        assertEquals(0, tracker.remainingTicks(caster, skill, 105L));
+        assertEquals(77L, tracker.tryConsume(caster, skill, 105L).activeId());
+        assertFalse(tracker.isArmed(caster, skill, 105L));
+
+        tracker.arm(caster, skill, 78L, 105L, 105L, spec);
+        assertEquals(RecastTracker.Status.NOT_ARMED, tracker.peek(caster, skill, 106L).status());
+        tracker.arm(caster, skill, 79L, 105L, 104L, spec);
+        assertFalse(tracker.isArmed(caster, skill, 104L));
+    }
 }

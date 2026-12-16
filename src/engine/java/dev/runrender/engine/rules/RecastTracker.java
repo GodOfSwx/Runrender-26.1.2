@@ -28,8 +28,9 @@ public final class RecastTracker {
 
     private final Map<Key, Entry> armed = new HashMap<>();
 
+    /** Arms an inclusive recast interval; equal bounds allow exactly one tick. */
     public void arm(UUID caster, String skillId, long activeId, long minReadyTick, long expiresTick, RecastSpec spec) {
-        if (caster == null || skillId == null || spec == null || !spec.enabled() || expiresTick <= minReadyTick) {
+        if (caster == null || skillId == null || spec == null || !spec.enabled() || expiresTick < minReadyTick) {
             return;
         }
         armed.put(new Key(caster, skillId), new Entry(activeId, minReadyTick, expiresTick, spec));

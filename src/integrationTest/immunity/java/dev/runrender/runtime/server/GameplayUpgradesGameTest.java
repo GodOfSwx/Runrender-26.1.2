@@ -51,6 +51,7 @@ public final class GameplayUpgradesGameTest {
         register(event, "sustain_windup_lifecycle", GameplayUpgradesGameTest::sustainWindupLifecycle);
         register(event, "charge_catalog_reload", GameplayUpgradesGameTest::chargeCatalogReload);
         register(event, "windup_reload_refund", GameplayUpgradesGameTest::windupReloadRefund);
+        register(event, "windup_abandon_refund", GameplayUpgradesGameTest::windupAbandonRefund);
         register(event, "overlapping_control_locks", GameplayUpgradesGameTest::overlappingControlLocks);
         register(event, "energy_hud_at_cap", GameplayUpgradesGameTest::energyHudAtCap);
         register(event, "buffered_charge_release", GameplayUpgradesGameTest::bufferedChargeRelease);
@@ -213,6 +214,47 @@ public final class GameplayUpgradesGameTest {
         } finally {
             CastCoordinator.clearControlLock(state, player);
             for (var stage : state.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+        }
+        test.succeed();
+    }
+
+    private static void windupAbandonRefund(GameTestHelper test) {
+        var player = setupArena(test, "AbandonWindup");
+        var state = new EngineServerState();
+        state.energy.reconfigure(new SkillSpec.EngineResourceConfig(100.0, 0.0, ""));
+        var level = test.getLevel();
+        long now = level.getGameTime();
+        var id = player.getUUID();
+        var speed = player.getAttribute(Attributes.MOVEMENT_SPEED);
+        var modifier = Identifier.parse("runrender:cast_lock_move_scale");
+        var spec = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"energy_cost":11,
+                 "cast_phase":{"windup_ticks":8,"active_ticks":12,"lock_move":true},
+                 "stage":{"motion":{"mode":"STATIONARY"}},"vfx":{"asset":"runrender:void_orb_drop"}}
+                """, "test:abandoned_windup");
+        state.energy.trySpend(id, 7.0, now);
+        test.assertTrue(CastCoordinator.castDirect(state, player, spec, 0.0), "First windup accepted");
+        test.assertValueEqual(82.0, state.energy.current(id, now), "Energy was reserved");
+        // Same lifecycle cleanup called by the dimension-change handler.
+        CastCoordinator.clearPlayerCastState(state, player, now);
+        CastCoordinator.clearPlayerCastState(state, player, now);
+        test.assertValueEqual(93.0, state.energy.current(id, now), "Lifecycle cleanup refunded once");
+        test.assertTrue(!state.pendingWindups.containsKey(id) && speed.getModifier(modifier) == null,
+                "Lifecycle cleanup removed windup and movement lock");
+
+        test.assertTrue(CastCoordinator.castDirect(state, player, spec, 0.0), "Second windup accepted");
+        float health = player.getHealth();
+        try {
+            player.setHealth(0.0F); // Lose eligibility without dispatching lifecycle cleanup.
+            test.assertTrue(!EngineHudSync.canCast(player), "Player cannot cast at release");
+            CastCoordinator.stepWindups(level.getServer(), state, now + 8);
+            CastCoordinator.stepWindups(level.getServer(), state, now + 8);
+            test.assertValueEqual(93.0, state.energy.current(id, now + 8), "Invalid release refunded once");
+            test.assertTrue(state.pendingWindups.isEmpty() && state.activeStages.isEmpty(), "Neither cast launched");
+            test.assertTrue(state.controlLocks.isEmpty() && speed.getModifier(modifier) == null, "Invalid release removed lock");
+        } finally {
+            player.setHealth(health);
+            CastCoordinator.clearPlayerCastState(state, player, now + 8);
         }
         test.succeed();
     }
