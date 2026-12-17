@@ -1146,14 +1146,22 @@ public final class VfxPlayback {
         }
     }
 
-    void emitParticleMesh(int i, ObjMesh mesh, Identifier tex) {
+    void emitParticleMesh(int i, ObjMesh mesh, Identifier meshId, ResourceManager rm) {
         var pb = interp.particles();
+        var tex = particleMeshTexture(pb, i, mesh, meshId, rm);
         int argb = color(pb.a(i), pb.r(i), pb.g(i), pb.b(i));
         float sz = pb.size(i);
         setParticleBasis(pb, i);
         float u = pb.u0(i), v = pb.v0(i);
         geometry.gpuMesh(mesh, tex, pb.x(i), pb.y(i), pb.z(i), sz, sz, sz, particleBasis, 0,
                 argb, pb.meshShading(i), pb.meshRim(i), pb.additive(i), u, v, pb.u1(i) - u, pb.v1(i) - v);
+    }
+
+    private Identifier particleMeshTexture(ParticleBuffer pb, int i, ObjMesh mesh, Identifier meshId,
+                                           ResourceManager rm) {
+        var tex = texId(pb.texture(i));
+        return tex != null || mesh.defaultTextureMap() == null ? tex
+                : ObjMeshCache.resolveDefaultTexture(rm, meshId, mesh.defaultTextureMap());
     }
 
     private void setParticleBasis(ParticleBuffer pb, int i) {
@@ -1197,15 +1205,13 @@ public final class VfxPlayback {
                 geometry.particles++;
                 boolean gpuMesh = useGpuMeshes && objMesh.triangleCount() > 0;
                 if (plan != null && gpuMesh && !plan.inView(pb, i, objMesh)) continue;
-                var tex = texId(pb.texture(i));
-                if (tex == null && objMesh.defaultTextureMap() != null) {
-                    tex = ObjMeshCache.resolveDefaultTexture(rm, meshId, objMesh.defaultTextureMap());
-                }
                 if (plan != null && gpuMesh) {
+                    // Neither ranking nor budget needs the texture. Resolve it only for winners.
                     frame.admitParticle();
-                    plan.offer(pb, i, objMesh, tex);
+                    plan.offer(pb, i, objMesh, meshId, rm);
                     continue;
                 }
+                var tex = particleMeshTexture(pb, i, objMesh, meshId, rm);
                 setParticleBasis(pb, i);
                 float u0 = pb.u0(i), v0 = pb.v0(i);
                 float du = pb.u1(i) - u0, dv = pb.v1(i) - v0;

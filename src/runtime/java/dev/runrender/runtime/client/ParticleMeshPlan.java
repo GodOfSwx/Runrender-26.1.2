@@ -2,6 +2,7 @@ package dev.runrender.runtime.client;
 
 import dev.runrender.presentation.ParticleBuffer;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.resources.ResourceManager;
 
 import java.util.Arrays;
 
@@ -12,16 +13,18 @@ final class ParticleMeshPlan {
     private final ParticleMeshAllocator allocator;
     private final int[] particle = new int[CAP];
     private final ObjMesh[] mesh = new ObjMesh[CAP];
-    private final Identifier[] texture = new Identifier[CAP];
+    private final Identifier[] meshId = new Identifier[CAP];
+    private final ResourceManager[] resources;
     private final long[] rank = new long[CAP];
     private final int[] quads = new int[CAP];
     private final PlaybackFrustum frustum;
-    private int group, size;
+    private int group, groupsUsed, size;
     boolean deferVelocityBasis;
 
     ParticleMeshPlan(int groups, PlaybackFrustum frustum) {
         this.frustum = frustum;
         demand = new int[groups];
+        resources = new ResourceManager[groups];
         allocator = new ParticleMeshAllocator(groups, CAP);
     }
 
@@ -42,6 +45,7 @@ final class ParticleMeshPlan {
 
     void beginGroup(int index) {
         group = index;
+        groupsUsed = index + 1;
         demand[index] = 0;
     }
 
@@ -50,14 +54,15 @@ final class ParticleMeshPlan {
     }
 
     // The caller has reserved an admission for this visible candidate.
-    void offer(ParticleBuffer p, int i, ObjMesh obj, Identifier tex) {
+    void offer(ParticleBuffer p, int i, ObjMesh obj, Identifier id, ResourceManager rm) {
         particle[size] = i;
         mesh[size] = obj;
         quads[size] = obj.quadCount();
-        texture[size] = tex;
+        meshId[size] = id;
         rank[size] = priority(p.poolIndex(i), p.spawnEpoch(i), p.phaseVisit(i));
         size++;
-        demand[group]++;
+        // Preserve the resource context used to resolve this group's meshes.
+        if (demand[group]++ == 0) resources[group] = rm;
     }
 
     void finish(VfxPlayback[] playbacks, int count, VfxFrameBudget frame) {
@@ -69,7 +74,7 @@ final class ParticleMeshPlan {
             int end = start + demand[g];
             for (int j = start; j < end; j++) {
                 if (selected[j]) {
-                    playbacks[g].emitParticleMesh(particle[j], mesh[j], texture[j]);
+                    playbacks[g].emitParticleMesh(particle[j], mesh[j], meshId[j], resources[g]);
                 } else {
                     playbacks[g].geometry().skipParticleMesh(quads[j]);
                 }
@@ -80,8 +85,9 @@ final class ParticleMeshPlan {
 
     void clear() {
         Arrays.fill(mesh, 0, size, null);
-        Arrays.fill(texture, 0, size, null);
-        size = 0;
+        Arrays.fill(meshId, 0, size, null);
+        Arrays.fill(resources, 0, groupsUsed, null);
+        size = groupsUsed = 0;
     }
 
     // A live pool slot is unique within its playback. Break hash ties by that
