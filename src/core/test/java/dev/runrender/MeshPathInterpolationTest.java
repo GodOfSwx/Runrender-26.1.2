@@ -4,6 +4,7 @@ import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.SkillDefinition;
 import dev.runrender.model.VdfException;
 import dev.runrender.playback.SkillSession;
+import dev.runrender.presentation.FrameBuffer;
 import dev.runrender.presentation.RenderSnapshot;
 import dev.runrender.simulation.SpaceTransform;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,47 @@ final class MeshPathInterpolationTest {
             assertEquals(p[2], e.z(0), 1e-12);
             for (int j = 0; j < 9; j++) assertEquals(basis[j], e.basisAt(0, j), 1e-12);
         }
+    }
+
+    @Test
+    void interiorPathPoseIgnoresStoredEndpointsButBoundarySamplesKeepThem() {
+        var session = SkillSession.create(corner(true, ""));
+        var before = RenderSnapshot.createDefault();
+        var after = RenderSnapshot.createDefault();
+        session.start();
+        session.tick(1 - HALF_STEP);
+        before.copyFrom(session.currentSnapshot());
+        session.tick(2 * HALF_STEP);
+        after.copyFrom(session.currentSnapshot());
+
+        // Change stored endpoint poses without changing the mesh path inputs.
+        var shiftedBefore = RenderSnapshot.createDefault();
+        shiftedBefore.copyFrom(before);
+        shiftedBefore.elements().applyAnchorDelta(0, 0, 0, 4, 5, 6,
+                new double[]{0, 1, 0, -1, 0, 0, 0, 0, 1});
+        var shiftedAfter = RenderSnapshot.createDefault();
+        shiftedAfter.copyFrom(after);
+        shiftedAfter.elements().applyAnchorDelta(0, 0, 0, -7, 8, 9,
+                new double[]{0, 0, 1, 0, 1, 0, -1, 0, 0});
+
+        var expected = RenderSnapshot.createDefault();
+        var actual = RenderSnapshot.createDefault();
+        for (double t : new double[]{Math.nextUp(0.0), .25, .5, .75, Math.nextDown(1.0)}) {
+            session.sampleBetween(before, after, t, expected);
+            session.sampleBetween(shiftedBefore, shiftedAfter, t, actual);
+            assertSamePose(expected.elements(), actual.elements(), 0.0);
+        }
+        session.sampleBetween(shiftedBefore, shiftedAfter, 0.0, actual);
+        assertSamePose(shiftedBefore.elements(), actual.elements(), 1e-12);
+        session.sampleBetween(shiftedBefore, shiftedAfter, 1.0, actual);
+        assertSamePose(shiftedAfter.elements(), actual.elements(), 1e-12);
+    }
+
+    private static void assertSamePose(FrameBuffer expected, FrameBuffer actual, double delta) {
+        assertEquals(expected.x(0), actual.x(0), delta);
+        assertEquals(expected.y(0), actual.y(0), delta);
+        assertEquals(expected.z(0), actual.z(0), delta);
+        for (int i = 0; i < 9; i++) assertEquals(expected.basisAt(0, i), actual.basisAt(0, i), delta);
     }
 
     @Test
