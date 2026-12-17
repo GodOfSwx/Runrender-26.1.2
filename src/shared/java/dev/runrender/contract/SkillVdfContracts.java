@@ -2,6 +2,8 @@ package dev.runrender.contract;
 
 import dev.runrender.engine.definition.Diagnostic;
 import dev.runrender.engine.model.*;
+import dev.runrender.engine.rules.ThreeBeatEnvelope;
+import dev.runrender.model.Epsilons;
 import dev.runrender.model.SkillDefinition;
 
 import java.util.*;
@@ -44,6 +46,10 @@ public final class SkillVdfContracts {
     private record Assets(String owner, Map<String, SkillDefinition> vdfs, List<Diagnostic> out) {
         private void error(String path, String message) {
             out.add(new Diagnostic(Diagnostic.Severity.ERROR, owner, path, message));
+        }
+
+        private void warning(String path, String message) {
+            out.add(new Diagnostic(Diagnostic.Severity.WARNING, owner, path, message));
         }
 
         private SkillDefinition asset(String path, String raw) {
@@ -98,6 +104,29 @@ public final class SkillVdfContracts {
             }
         }
 
+        private void releaseSignal(SkillDefinition def, Set<String> signals) {
+            String path = "$.vfx.release_signal";
+            String name = skill.vfx().releaseSignal();
+            signal(path, name, signals);
+            // The regular straight charge starts the VDF on press and signals it on launch.
+            // Combo and sustain presses bypass this hold path; keep their existing name check.
+            if (!signals.contains(name) || skill.comboChain().enabled() || skill.sustain().enabled()
+                    || !(skill.entryStage().motion() instanceof SkillMotionSpec.Straight)) return;
+
+            double earliest = earliestSignalPhase(def, name);
+            String detail = "Release signal '" + name + "' in VDF '" + skill.vfx().asset() + "'";
+            if (earliest == Double.POSITIVE_INFINITY) {
+                assets.error(path, detail + " has no reachable SIGNAL transition from initial phase '"
+                        + def.initialPhase() + "'");
+            } else if (skill.charge().autoReleaseAtMax()) {
+                int maxTicks = skill.charge().maxTicks();
+                double deadline = maxTicks / ThreeBeatEnvelope.TICKS_PER_SECOND;
+                if (earliest > deadline + Epsilons.TIME) {
+                    assets.warning(path, detail + " is only reachable after auto-release at " + maxTicks + " ticks");
+                }
+            }
+        }
+
         private void run() {
             var def = assets.asset("$.vfx.asset", skill.vfx().asset());
             Set<String> signals = new HashSet<>();
@@ -108,7 +137,7 @@ public final class SkillVdfContracts {
                     }
                 }
                 param("$.vfx.charge_param", skill.vfx().chargeParam(), def);
-                if (skill.charge().requiresHold()) signal("$.vfx.release_signal", skill.vfx().releaseSignal(), signals);
+                if (skill.charge().requiresHold()) releaseSignal(def, signals);
                 if (skill.recast().enabled() && skill.recast().recastVfxAsset().isBlank()
                         && skill.stages().stream().allMatch(s -> s.effects().recastVfxAsset().isBlank())) {
                     signal("$.recast", "recast", signals);
@@ -165,5 +194,41 @@ public final class SkillVdfContracts {
             }
         }
 
+    }
+
+    private record PhaseArrival(String phase, double seconds) {}
+
+    /** An optimistic lower bound: other signals may arrive immediately, and competing edges are allowed. */
+    private static double earliestSignalPhase(SkillDefinition def, String signal) {
+        var arrivals = new PriorityQueue<PhaseArrival>(Comparator.comparingDouble(PhaseArrival::seconds));
+        Map<String, Double> best = new HashMap<>();
+        best.put(def.initialPhase(), 0.0);
+        arrivals.add(new PhaseArrival(def.initialPhase(), 0.0));
+        while (!arrivals.isEmpty()) {
+            var arrival = arrivals.remove();
+            if (arrival.seconds() > best.get(arrival.phase())) continue;
+            var phase = def.phase(arrival.phase());
+            if (phase == null) continue;
+            double duration = Math.max(0.05, phase.effectiveDuration());
+            for (var tr : phase.transitions()) {
+                if (tr.trigger() == SkillDefinition.TransitionTrigger.SIGNAL && signal.equals(tr.signal())) {
+                    return arrival.seconds(); // The release is consumed here, not used to enter a later phase.
+                }
+                if (tr.trigger() == SkillDefinition.TransitionTrigger.TIME && tr.atSeconds() > duration + Epsilons.TIME) {
+                    continue; // Playback finishes or leaves this phase before such a TIME can fire.
+                }
+                double delay = switch (tr.trigger()) {
+                    case TIME -> tr.atSeconds();
+                    case COMPLETE -> duration;
+                    case SIGNAL -> 0.0;
+                };
+                double next = Math.min(Double.MAX_VALUE, arrival.seconds() + Math.max(0.0, delay - Epsilons.TIME));
+                if (next < best.getOrDefault(tr.targetPhase(), Double.POSITIVE_INFINITY)) {
+                    best.put(tr.targetPhase(), next);
+                    arrivals.add(new PhaseArrival(tr.targetPhase(), next));
+                }
+            }
+        }
+        return Double.POSITIVE_INFINITY;
     }
 }

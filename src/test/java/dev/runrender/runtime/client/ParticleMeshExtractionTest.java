@@ -1,6 +1,7 @@
 package dev.runrender.runtime.client;
 
 import dev.runrender.definition.VdfJsonReader;
+import dev.runrender.model.VdfLimits;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
@@ -89,6 +90,48 @@ final class ParticleMeshExtractionTest {
         assertEquals(List.of(85, 85, 85, 85, 86, 86), out.stream().map(VfxGeometry::gpuMeshDrawCount).toList());
         assertEquals(0, frame.remainingGpuDraws());
         assertEquals(4 * 512, frame.usedVertices());
+    }
+
+    @Test void invisibleParticlesDoNotSpendAdmissionsButStillStopAtRawScanLimit() {
+        int perPlayback = VdfLimits.MAX_POOL_CAPACITY;
+        int fullGroups = VfxFrameBudget.MAX_PARTICLES / perPlayback;
+        assertEquals(VfxFrameBudget.MAX_PARTICLES, fullGroups * perPlayback);
+        var scene = new LinkedHashMap<Integer, VfxPlayback>();
+        for (int i = 1; i <= fullGroups + 1; i++) {
+            // Nonzero in simulation, but rounds to zero in the renderer's packed tint.
+            var invisible = playback(i, 0, -10 - i, meshBurst(perPlayback, "0.001"));
+            assertEquals(perPlayback, invisible.estimateParticleCount());
+            scene.put(i, invisible);
+        }
+        var extra = scene.remove(fullGroups + 1);
+        var far = playback(100, 0, -30, meshBurst(1, "1"));
+        scene.put(100, far);
+
+        for (boolean gpu : new boolean[] {true, false}) {
+            extract(scene, 40, fullGroups + 1, 0, gpu, true);
+            assertEquals(gpu ? 1 : 0, far.geometry().gpuMeshDrawCount());
+            assertEquals(gpu ? 0 : 4, far.geometry().batchVertexCount());
+            assertEquals(VfxFrameBudget.MAX_GPU_DRAWS - (gpu ? 1 : 0), frame.remainingGpuDraws());
+            assertEquals(4, frame.usedVertices());
+            assertFalse(frame.limited());
+
+            scene.put(fullGroups + 1, extra);
+            extract(scene, 40, fullGroups + 2, 0, gpu, true);
+            assertEquals(0, far.geometry().gpuMeshDrawCount());
+            assertEquals(0, far.geometry().batchVertexCount());
+            assertEquals(VfxFrameBudget.MAX_GPU_DRAWS, frame.remainingGpuDraws());
+            assertEquals(0, frame.usedVertices());
+            assertTrue(frame.limited());
+            scene.remove(fullGroups + 1);
+        }
+    }
+
+    private static String meshBurst(int count, String alpha) {
+        return """
+                "emit":{"burst":%d,"motion":{"shape":"BOX","spread":[1,1,1],"seed":27},
+                        "particle":{"capacity":%d,"lifetime":1,"alphaOverLife":[[0,%s],[1,%s]],
+                                    "mesh":{"resource":"test:tiny.obj"}}}
+                """.formatted(count, count, alpha, alpha);
     }
 
     @Test void deferredVelocityDrawsMatchEagerIncludingBudgetChangesAndFallbacks() {

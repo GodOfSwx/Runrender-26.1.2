@@ -45,11 +45,12 @@ final class ParticleMeshPlan {
         demand[index] = 0;
     }
 
-    // The caller has already charged one tryParticle() for this entry.
-    void offer(ParticleBuffer p, int i, ObjMesh obj, Identifier tex, int argb) {
-        double scale = Math.abs(p.size(i));
-        if ((argb >>> 24) == 0 || scale < 1e-6 ||
-                !frustum.intersects(p.x(i), p.y(i), p.z(i), scale * obj.boundingRadius())) return;
+    boolean inView(ParticleBuffer p, int i, ObjMesh obj) {
+        return frustum.intersects(p.x(i), p.y(i), p.z(i), Math.abs(p.size(i)) * obj.boundingRadius());
+    }
+
+    // The caller has reserved an admission for this visible candidate.
+    void offer(ParticleBuffer p, int i, ObjMesh obj, Identifier tex) {
         particle[size] = i;
         mesh[size] = obj;
         quads[size] = obj.quadCount();

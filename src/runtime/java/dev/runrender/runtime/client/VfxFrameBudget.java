@@ -1,10 +1,14 @@
 package dev.runrender.runtime.client;
 
+import dev.runrender.model.VdfLimits;
+
 /** One reusable allowance per level extraction. Only admitted draws consume vertices. */
 final class VfxFrameBudget {
     static final int MAX_VERTICES = 288_000;
     static final int FULL_DETAIL_RADIALS = 1024;
     static final int MAX_PARTICLES = 16_384;
+    // Leave room to skip one full playback's worth of rejected particles, but bound the scan.
+    static final int MAX_PARTICLE_SCANS = MAX_PARTICLES + VdfLimits.MAX_POOL_CAPACITY;
     static final int MAX_GPU_DRAWS = 512;
     static final int MAX_RAYMARCH_VOLUMES = 32;
     static final int MAX_SOFT_QUADS = 8192;
@@ -17,13 +21,13 @@ final class VfxFrameBudget {
     int remainingGpuDraws() { return MAX_GPU_DRAWS - gpuDraws; }
     int remainingGpuMeshQuads() { return (MAX_VERTICES - vertices) / 4; }
 
-    private int vertices, particles, gpuDraws, raymarchVolumes, softQuads, distortionQuads;
+    private int vertices, particles, particleScans, gpuDraws, raymarchVolumes, softQuads, distortionQuads;
     private boolean limited;
     private int radialStride = 1;
     private int simplifiedRadials;
 
     void reset() {
-        vertices = particles = gpuDraws = raymarchVolumes = softQuads = distortionQuads = 0;
+        vertices = particles = particleScans = gpuDraws = raymarchVolumes = softQuads = distortionQuads = 0;
         limited = false;
         radialStride = 1;
         simplifiedRadials = 0;
@@ -63,12 +67,15 @@ final class VfxFrameBudget {
         return true;
     }
 
-    boolean tryParticle() {
-        if (particles >= MAX_PARTICLES) return reject();
+    boolean tryParticleScan() {
+        if (particles >= MAX_PARTICLES || particleScans >= MAX_PARTICLE_SCANS) return reject();
         if (!fits(4)) return false;
-        particles++;
+        particleScans++;
         return true;
     }
+
+    /** Once per successful scan, only after emitting geometry or queuing a visible mesh candidate. */
+    void admitParticle() { particles++; }
 
     boolean tryGpuMesh(int quads) {
         if (gpuDraws >= MAX_GPU_DRAWS || quads > (MAX_VERTICES - vertices) / 4) return reject();

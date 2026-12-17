@@ -1175,13 +1175,16 @@ public final class VfxPlayback {
         int count = pb.count();
         Minecraft game = null;
         ResourceManager rm = null;
+        ParticleMeshPlan plan = frame == null || !useGpuMeshes ? null : frame.particleMeshes;
         for (int i = 0; i < count; i++) {
-            if (frame != null && !frame.tryParticle()) break;
+            if (frame != null && !frame.tryParticleScan()) break;
             if (!useGpuMeshes && !geometry.canBatch(4)) break;
             int argb = color(pb.a(i), pb.r(i), pb.g(i), pb.b(i));
+            if ((argb >>> 24) == 0) continue;
             float sz = pb.size(i);
             String meshRaw = pb.meshResource(i);
             if (meshRaw != null) {
+                if (Math.abs(sz) < 1e-6) continue;
                 if (game == null) {
                     game = Minecraft.getInstance();
                     rm = game != null ? game.getResourceManager() : null;
@@ -1190,20 +1193,25 @@ public final class VfxPlayback {
                 if (meshId == null) continue;
                 ObjMesh objMesh = ObjMeshCache.resolve(rm, meshId, pb.meshFlipV(i));
                 if (objMesh.quadCount() == 0) continue;
+                // Preserve the HUD's mesh candidate count; admission is a separate quota.
+                geometry.particles++;
+                boolean gpuMesh = useGpuMeshes && objMesh.triangleCount() > 0;
+                if (plan != null && gpuMesh && !plan.inView(pb, i, objMesh)) continue;
                 var tex = texId(pb.texture(i));
                 if (tex == null && objMesh.defaultTextureMap() != null) {
                     tex = ObjMeshCache.resolveDefaultTexture(rm, meshId, objMesh.defaultTextureMap());
                 }
-                if (frame != null && frame.particleMeshes != null && useGpuMeshes && objMesh.triangleCount() > 0) {
-                    frame.particleMeshes.offer(pb, i, objMesh, tex, argb);
-                    geometry.particles++;
+                if (plan != null && gpuMesh) {
+                    frame.admitParticle();
+                    plan.offer(pb, i, objMesh, tex);
                     continue;
                 }
                 setParticleBasis(pb, i);
                 float u0 = pb.u0(i), v0 = pb.v0(i);
                 float du = pb.u1(i) - u0, dv = pb.v1(i) - v0;
                 boolean additive = pb.additive(i);
-                if (useGpuMeshes && objMesh.triangleCount() > 0) {
+                int meshQuadsBefore = geometry.meshQuads;
+                if (gpuMesh) {
                     geometry.gpuMesh(objMesh, tex, pb.x(i), pb.y(i), pb.z(i), sz, sz, sz, particleBasis, 0,
                             argb, pb.meshShading(i), pb.meshRim(i), additive, u0, v0, du, dv);
                 } else {
@@ -1212,18 +1220,24 @@ public final class VfxPlayback {
                             pb.x(i), pb.y(i), pb.z(i), sz, sz, sz, particleBasis, 0,
                             argb, pb.meshShading(i), pb.meshRim(i), additive, u0, v0, du, dv);
                 }
-                geometry.particles++;
+                if (frame != null && geometry.meshQuads != meshQuadsBefore) frame.admitParticle();
                 continue;
             }
             var tex = texId(pb.texture(i));
             if (tex == null) {
-                if (sz > 0 && net.minecraft.util.ARGB.alpha(argb) > 0) {
+                if (sz > 0) {
+                    int radialQuadsBefore = geometry.radialQuads;
                     geometry.radial(pb.x(i), pb.y(i), pb.z(i), sz, sz, 0.0, null, 0, argb, pb.additive(i));
                     geometry.particles++;
+                    if (frame != null && geometry.radialQuads != radialQuadsBefore) frame.admitParticle();
                 }
-            } else if (geometry.billboard(geometry.batch(tex, pb.additive(i)), pb.x(i), pb.y(i), pb.z(i),
-                    sz, sz, pb.rotZ(i), argb, pb.u0(i), pb.v0(i), pb.u1(i), pb.v1(i))) {
-                geometry.particles++;
+            } else {
+                int batchVerticesBefore = geometry.batchVertexCount();
+                if (geometry.billboard(geometry.batch(tex, pb.additive(i)), pb.x(i), pb.y(i), pb.z(i),
+                        sz, sz, pb.rotZ(i), argb, pb.u0(i), pb.v0(i), pb.u1(i), pb.v1(i))) {
+                    geometry.particles++;
+                    if (frame != null && geometry.batchVertexCount() != batchVerticesBefore) frame.admitParticle();
+                }
             }
         }
     }

@@ -228,7 +228,10 @@ final class VfxFrameBudgetTest {
         for (int round = 0; round < 2; round++) {
             frame.reset();
             for (int i = 0; i < VfxFrameBudget.MAX_GPU_DRAWS; i++) assertTrue(frame.tryGpuMesh(2));
-            for (int i = 0; i < VfxFrameBudget.MAX_PARTICLES; i++) assertTrue(frame.tryParticle());
+            for (int i = 0; i < VfxFrameBudget.MAX_PARTICLES; i++) {
+                assertTrue(frame.tryParticleScan());
+                frame.admitParticle();
+            }
             for (int i = 0; i < VfxFrameBudget.MAX_SOFT_QUADS; i++) assertTrue(frame.trySoftQuad());
             for (int i = 0; i < VfxFrameBudget.MAX_RAYMARCH_VOLUMES; i++) assertTrue(frame.tryRaymarchVolume());
             assertTrue(frame.tryDistortion(VfxFrameBudget.MAX_DISTORTION_QUADS));
@@ -237,13 +240,27 @@ final class VfxFrameBudgetTest {
                     + VfxFrameBudget.MAX_RAYMARCH_VOLUMES * VfxFrameBudget.RAYMARCH_QUADS
                     + VfxFrameBudget.MAX_DISTORTION_QUADS);
             assertFalse(frame.tryGpuMesh(1));
-            assertFalse(frame.tryParticle());
+            assertFalse(frame.tryParticleScan());
             assertFalse(frame.trySoftQuad());
             assertFalse(frame.tryRaymarchVolume());
             assertFalse(frame.tryDistortion(16));
             assertTrue(frame.limited());
             assertEquals(expected, frame.usedVertices());
         }
+    }
+
+    @Test
+    void rawParticleScanLimitIsIndependentOfVisibleAdmissions() {
+        for (int i = 0; i < VfxFrameBudget.MAX_PARTICLE_SCANS - 1; i++) assertTrue(frame.tryParticleScan());
+        assertFalse(frame.limited());
+        assertTrue(frame.tryParticleScan());
+        frame.admitParticle();
+        assertFalse(frame.tryParticleScan());
+        assertTrue(frame.limited());
+        assertEquals(0, frame.usedVertices());
+        frame.reset();
+        assertTrue(frame.tryParticleScan());
+        assertFalse(frame.limited());
     }
 
     @Test
