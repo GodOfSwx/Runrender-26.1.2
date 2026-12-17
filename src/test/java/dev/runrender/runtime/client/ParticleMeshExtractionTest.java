@@ -78,6 +78,74 @@ final class ParticleMeshExtractionTest {
         assertEquals(4 * 601, frame.usedVertices());
     }
 
+    @Test void onlyGrantedPlannedMeshesLookUpTheirExplicitTexture() throws ReflectiveOperationException {
+        String rawTexture = "test:textures/vfx/explicit-particle.png";
+        var particles = playback(1, 0, -20, singleTexturedMesh(rawTexture));
+        var scene = Map.of(1, particles);
+        var textureCache = VfxPlayback.class.getDeclaredField("textureCache");
+        textureCache.setAccessible(true);
+        var ids = (Map<?, ?>) textureCache.get(particles);
+        // Remove the constructor-warmed ID to make an extraction-time lookup observable.
+        assertEquals(Identifier.parse(rawTexture), ids.remove(rawTexture));
+
+        // One quad remaining cannot fit this two-quad mesh, even with all draws available.
+        extract(scene, 40, 1, VfxFrameBudget.MAX_VERTICES - 4, true, true);
+        assertEquals(1, particles.geometry().particles);
+        assertEquals(2, particles.geometry().droppedQuads());
+        assertEquals(0, particles.geometry().gpuMeshDrawCount());
+        assertEquals(VfxFrameBudget.MAX_VERTICES - 4, frame.usedVertices());
+        assertEquals(VfxFrameBudget.MAX_GPU_DRAWS, frame.remainingGpuDraws());
+        assertFalse(ids.containsKey(rawTexture));
+
+        // Mesh draw exhaustion independently prevents the same candidate from reaching lookup.
+        frame.reset();
+        for (int i = 0; i < VfxFrameBudget.MAX_GPU_DRAWS; i++) assertTrue(frame.tryGpuMesh(1));
+        out.clear();
+        assertEquals(1, ClientVfxManager.extractPlaybacks(Map.of(), scene, camera, 1, out, frame, true, true));
+        assertEquals(1, particles.geometry().particles);
+        assertEquals(2, particles.geometry().droppedQuads());
+        assertEquals(0, particles.geometry().gpuMeshDrawCount());
+        assertEquals(4 * VfxFrameBudget.MAX_GPU_DRAWS, frame.usedVertices());
+        assertEquals(0, frame.remainingGpuDraws());
+        assertFalse(ids.containsKey(rawTexture));
+
+        // At the exact fit boundary the same candidate draws and its explicit texture wins.
+        extract(scene, 40, 1, VfxFrameBudget.MAX_VERTICES - 8, true, true);
+        assertEquals(0, particles.geometry().droppedQuads());
+        assertEquals(1, particles.geometry().gpuMeshDrawCount());
+        assertEquals(VfxFrameBudget.MAX_VERTICES, frame.usedVertices());
+        assertEquals(Identifier.parse(rawTexture), ids.get(rawTexture));
+        assertEquals(Identifier.parse(rawTexture), particles.geometry().gpuMeshDraw(0).texture);
+    }
+
+    @Test void grantedPlannedMeshUsesTheSameObjDefaultAsTheImmediatePaths() {
+        var particles = playback(1, 0, -20, singleTexturedMesh(null));
+        var scene = Map.of(1, particles);
+        var expected = Identifier.parse("test:textures/vfx/obj-default.png");
+        for (boolean fair : new boolean[] {true, false}) {
+            extract(scene, 40, 1, VfxFrameBudget.MAX_VERTICES - 8, true, fair);
+            assertEquals(1, particles.geometry().gpuMeshDrawCount());
+            assertEquals(expected, particles.geometry().gpuMeshDraw(0).texture);
+            assertEquals(2, particles.geometry().texturedQuads());
+            assertEquals(0, particles.geometry().droppedQuads());
+            assertEquals(VfxFrameBudget.MAX_VERTICES, frame.usedVertices());
+        }
+        extract(scene, 40, 1, VfxFrameBudget.MAX_VERTICES - 8, false, true);
+        assertEquals(0, particles.geometry().gpuMeshDrawCount());
+        assertEquals(2, particles.geometry().texturedQuads());
+        assertEquals(0, particles.geometry().droppedQuads());
+        assertEquals(VfxFrameBudget.MAX_VERTICES, frame.usedVertices());
+    }
+
+    private static String singleTexturedMesh(String explicitTexture) {
+        ObjMeshCache.putForTest(Identifier.parse("test:paired.obj"), false,
+                ObjMesh.parse("v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 4 2\n",
+                        "newmtl test\nmap_Kd obj-default.png\n", false));
+        return (explicitTexture == null ? "" : "\"material\":{\"texture\":\"" + explicitTexture + "\"},") + """
+                "emit":{"burst":1,"particle":{"capacity":1,"lifetime":1,"mesh":{"resource":"test:paired.obj"}}}
+                """;
+    }
+
     @Test void sixSaturatedGroupsKeepAnEqualShareAcrossSyncedAndLocalPlaybacks() {
         var synced = new LinkedHashMap<Long, VfxPlayback>();
         var local = new LinkedHashMap<Integer, VfxPlayback>();

@@ -20,9 +20,9 @@ public final class FrameInterpolator {
     }
 
     /**
-     * Extraction-only scratch for mesh selection. Never publish the selection snapshot:
-     * it carries current (not interpolated) velocity bases. Resolve each drawn velocity
-     * mesh before mutating either source snapshot or starting a new sample.
+     * Extraction-only scratch for mesh selection. Never read or publish its particle
+     * velocity basis array: those entries are deliberately left untouched. Resolve each
+     * drawn velocity mesh before mutating either source snapshot or starting a new sample.
      */
     public static final class MeshSelection {
         private final FrameInterpolator sampler = new FrameInterpolator();
@@ -85,18 +85,21 @@ public final class FrameInterpolator {
                 }
                 continue;
             }
-            interpolateBasis(prev.rawBasis(), i * 9, curr.rawBasis(), i * 9, t, tmpBasis);
-            double x = lerp(prev.x(i), curr.x(i), t);
-            double y = lerp(prev.y(i), curr.y(i), t);
-            double z = lerp(prev.z(i), curr.z(i), t);
             double age = lerp(prev.age(i), curr.age(i), t);
             MeshPathFrames prevMesh = prev.meshPaths(), currMesh = curr.meshPaths();
             PathSpec path = currMesh == null ? null : currMesh.path(i);
+            double x, y, z;
             if (t > 0.0 && t < 1.0 && path != null && prevMesh != null && path == prevMesh.path(i)) {
+                // Path sampling supplies both position and basis; the fallback chord and SLERP are unused.
                 sampleMeshPath(path, prevMesh, currMesh, i, t, age / curr.duration(i));
                 x = meshPathPosition[0];
                 y = meshPathPosition[1];
                 z = meshPathPosition[2];
+            } else {
+                interpolateBasis(prev.rawBasis(), i * 9, curr.rawBasis(), i * 9, t, tmpBasis);
+                x = lerp(prev.x(i), curr.x(i), t);
+                y = lerp(prev.y(i), curr.y(i), t);
+                z = lerp(prev.z(i), curr.z(i), t);
             }
             out.writeElement(
                     i, curr.elementSlot(i), curr.id(i), true, curr.visualKind(i),
@@ -178,8 +181,8 @@ public final class FrameInterpolator {
             float rz = canLerp ? lerpF(prev.rotZ(prevIdx), curr.rotZ(i), t) : curr.rotZ(i);
             byte orientation = curr.orientMode(i);
             double[] outBasis = null;
-            if (orientation == ParticleBuffer.ORIENT_VELOCITY) {
-                velocityBasis(prev, curr, selection ? -1 : prevIdx, i, t);
+            if (!selection && orientation == ParticleBuffer.ORIENT_VELOCITY) {
+                velocityBasis(prev, curr, prevIdx, i, t);
                 outBasis = tmpBasis;
             }
             out.add(pIdx, epoch, visit, curr.additive(i), curr.texture(i), x, y, z,
