@@ -702,8 +702,8 @@ final class CastCoordinator {
                 if (w.sustainSessionId() > 0L) {
                     stopSustain(st, w.casterUuid(), player, w.spec(), SustainTracker.StopReason.DISCONNECTED, now);
                 } else {
-                    st.pendingWindups.remove(w.casterUuid());
-                    SkillPoseSync.cancelWindup(st, player, w);
+                    discardWindup(st, w, player, now);
+                    if (player != null) EngineHudSync.syncHud(st, player, "");
                 }
                 continue;
             }
@@ -954,8 +954,8 @@ final class CastCoordinator {
         UUID id = player.getUUID();
         st.bufferedPresses.remove(id);
         stopSustain(st, id, player, null, SustainTracker.StopReason.DISCONNECTED, now);
-        var windup = st.pendingWindups.remove(id);
-        if (windup != null) SkillPoseSync.cancelWindup(st, player, windup);
+        var windup = st.pendingWindups.get(id);
+        if (windup != null) discardWindup(st, windup, player, now);
         if (st.trace != null && st.trace.owner.equals(id)) st.clearTrace();
         st.combos.clearPlayer(id);
         st.skillPoses.remove(id);
