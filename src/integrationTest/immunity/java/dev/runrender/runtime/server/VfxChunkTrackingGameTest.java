@@ -47,6 +47,8 @@ public final class VfxChunkTrackingGameTest {
     public static void register(RegisterEvent event) {
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:vfx_chunk_tracking"),
                 () -> (Consumer<GameTestHelper>) VfxChunkTrackingGameTest::tracking);
+        event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:vfx_history_overflow"),
+                () -> (Consumer<GameTestHelper>) VfxChunkTrackingGameTest::historyOverflow);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:vfx_handoff_tracking"),
                 () -> (Consumer<GameTestHelper>) VfxChunkTrackingGameTest::handoff);
         event.register(Registries.TEST_FUNCTION, Identifier.parse("runrender:visual_recast"),
@@ -324,6 +326,39 @@ public final class VfxChunkTrackingGameTest {
         } finally {
             VfxServerRuntime.stop(id);
         }
+    }
+
+    private static void historyOverflow(GameTestHelper test) {
+        var level = test.getLevel();
+        var chunk = level.getChunkAt(test.absolutePos(BlockPos.ZERO));
+        var pos = chunk.getPos();
+        var anchor = VfxAnchor.world(level, pos.getMiddleBlockX(), 64, pos.getMiddleBlockZ(), 0, 0);
+        long id = VfxServerRuntime.start(Identifier.parse("runrender:void_orb_drop"), anchor);
+        long tick = level.getGameTime();
+        var history = new ArrayList<VfxPayloads.Control>();
+        try {
+            test.assertTrue(VfxServerRuntime.setParam(id, "scale", 2), "Server accepts the persistent parameter");
+            history.add(VfxPayloads.Control.setParam(id, tick, "scale", 2));
+            for (int i = 1; i <= VfxPayloads.MAX_HISTORY; i++) {
+                String signal = "pulse_" + i;
+                test.assertTrue(VfxServerRuntime.signal(id, signal, null), "Server accepts the transient signal");
+                history.add(VfxPayloads.Control.signal(id, tick, signal, null));
+                if (history.size() < VfxPayloads.MAX_HISTORY - 1) continue;
+
+                var late = new Viewer(level, "LateHistory" + history.size(), ChunkTrackingView.of(pos, 2));
+                EventHooks.fireChunkSent(late.player, chunk, level);
+                var start = late.start(id);
+                test.assertValueEqual(List.of(start), late.fixture(List.of(id)), "One Start for this instance");
+                test.assertTrue(start.startGameTime() == tick && !start.params().containsKey("scale"),
+                        "Start preserves the original clock and does not move the update into initial parameters");
+                var expected = new ArrayList<>(history);
+                if (expected.size() > VfxPayloads.MAX_HISTORY) expected.remove(1);
+                test.assertValueEqual(expected, start.history(), "Decoded replay at " + history.size() + " controls");
+            }
+        } finally {
+            VfxServerRuntime.stop(id);
+        }
+        test.succeed();
     }
 
     private static void tracking(GameTestHelper test) {
