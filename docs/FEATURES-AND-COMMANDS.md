@@ -90,7 +90,6 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
 | `F8` | Mở / đóng VFX Workbench |
 | `K` | Thi triển / giữ tụ lực skill đang chọn |
 | `G` | Mở Vòng Chọn Skill (`Tab` đổi mục `★`/`Tất cả`, `F` hoặc chuột giữa ghim/bỏ ghim, `PgUp`/`PgDn` đổi trang) |
-| Chưa gán | Trong Controls → Kỹ năng RunRender, gán **Bật / tắt khóa mục tiêu**. Với skill hỗ trợ, nhấn để khóa mục tiêu đang ngắm, nhấn lại để bỏ khóa. |
 | `F3 + T` | Nạp lại tài nguyên VDF (client) |
 
 ---
