@@ -190,6 +190,43 @@ public final class Orientation {
         orthonormalizeWithForward(basis, offset, forward, tx, ty, tz);
     }
 
+    /**
+     * Bounded fast path for velocity-oriented vortex particle meshes.
+     * This affects only the visual basis. Ambiguous and out-of-range vectors retain the robust path.
+     */
+    public static void alignVortexMeshBasis(
+            double[] basis, int offset, EmitterSpec.MeshForwardAxis forwardAxis,
+            double tx, double ty, double tz, double targetSq
+    ) {
+        int forward = forwardColumn(forwardAxis);
+        double px = basis[offset + forward], py = basis[offset + forward + 1], pz = basis[offset + forward + 2];
+        double pSq = px * px + py * py + pz * pz;
+        if (!fastNormRange(targetSq) || !fastNormRange(pSq)) {
+            alignBasisShortestArc(basis, offset, forwardAxis, tx, ty, tz);
+            return;
+        }
+        double tInv = 1.0 / Math.sqrt(targetSq), pInv = 1.0 / Math.sqrt(pSq);
+        double nx = tx * tInv, ny = ty * tInv, nz = tz * tInv;
+        px *= pInv; py *= pInv; pz *= pInv;
+        double dot = px * nx + py * ny + pz * nz;
+        // Stay well clear of the legacy near-parallel and near-antipodal branch thresholds.
+        if (dot > 1.0 - 1e-10 || dot < -1.0 + 1e-6) {
+            alignBasisShortestArc(basis, offset, forwardAxis, tx, ty, tz);
+            return;
+        }
+        double ax = py * nz - pz * ny;
+        double ay = pz * nx - px * nz;
+        double az = px * ny - py * nx;
+        double sin = Math.sqrt(ax * ax + ay * ay + az * az);
+        double invSin = 1.0 / sin;
+        rotateAroundAxis(basis, offset, ax * invSin, ay * invSin, az * invSin, dot, sin);
+        orthonormalizeWithForward(basis, offset, forward, nx, ny, nz, true);
+    }
+
+    private static boolean fastNormRange(double squared) {
+        return squared >= 1e-18 && squared <= 1e150;
+    }
+
     private static void rotateAroundAxis(
             double[] basis, int offset, double ax, double ay, double az, double cos, double sin
     ) {
@@ -209,23 +246,41 @@ public final class Orientation {
     private static void orthonormalizeWithForward(
             double[] basis, int offset, int forward, double fx, double fy, double fz
     ) {
+        orthonormalizeWithForward(basis, offset, forward, fx, fy, fz, false);
+    }
+
+    private static void orthonormalizeWithForward(
+            double[] basis, int offset, int forward, double fx, double fy, double fz, boolean fastNorm
+    ) {
         basis[offset + forward] = fx; basis[offset + forward + 1] = fy; basis[offset + forward + 2] = fz;
         if (forward == 0) {
-            normalizeProjected(basis, offset, 3, fx, fy, fz);
+            normalizeProjected(basis, offset, 3, fx, fy, fz, fastNorm);
             cross(basis, offset, 0, 3, 6);
         } else if (forward == 3) {
-            normalizeProjected(basis, offset, 0, fx, fy, fz);
+            normalizeProjected(basis, offset, 0, fx, fy, fz, fastNorm);
             cross(basis, offset, 0, 3, 6);
         } else {
-            normalizeProjected(basis, offset, 0, fx, fy, fz);
+            normalizeProjected(basis, offset, 0, fx, fy, fz, fastNorm);
             crossForwardFirst(basis, offset, 3, fx, fy, fz, 0);
         }
     }
 
-    private static void normalizeProjected(double[] basis, int offset, int column, double fx, double fy, double fz) {
+    private static void normalizeProjected(
+            double[] basis, int offset, int column, double fx, double fy, double fz, boolean fastNorm
+    ) {
         double x = basis[offset + column], y = basis[offset + column + 1], z = basis[offset + column + 2];
         double d = x * fx + y * fy + z * fz;
         x -= d * fx; y -= d * fy; z -= d * fz;
+        if (fastNorm) {
+            double squared = x * x + y * y + z * z;
+            if (fastNormRange(squared)) {
+                double inv = 1.0 / Math.sqrt(squared);
+                basis[offset + column] = x * inv;
+                basis[offset + column + 1] = y * inv;
+                basis[offset + column + 2] = z * inv;
+                return;
+            }
+        }
         double length = Math.hypot(Math.hypot(x, y), z);
         if (length > 1e-12) {
             basis[offset + column] = x / length;

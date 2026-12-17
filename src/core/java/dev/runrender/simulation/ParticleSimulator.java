@@ -12,6 +12,8 @@ import java.util.Arrays;
  */
 public final class ParticleSimulator {
     private static final int MAX_EMITTERS = VdfLimits.MAX_EMITTERS_PER_PHASE;
+    private static final boolean FAST_VORTEX_MESH_BASIS =
+            Boolean.parseBoolean(System.getProperty("runrender.fastVortexMeshBasis", "true"));
 
     private final int poolCapacity;
     private final int maxTrailPoints;
@@ -265,8 +267,13 @@ public final class ParticleSimulator {
                 }
                 if (velocityOriented) {
                     double dx = px[i] - prevX, dy = py[i] - prevY, dz = pz[i] - prevZ;
-                    if (dx * dx + dy * dy + dz * dz > 1e-12) {
-                        Orientation.alignBasisShortestArc(meshBasis, i * 9, mesh.forwardAxis(), dx, dy, dz);
+                    double moveSq = dx * dx + dy * dy + dz * dz;
+                    if (moveSq > 1e-12) {
+                        if (FAST_VORTEX_MESH_BASIS) {
+                            Orientation.alignVortexMeshBasis(meshBasis, i * 9, mesh.forwardAxis(), dx, dy, dz, moveSq);
+                        } else {
+                            Orientation.alignBasisShortestArc(meshBasis, i * 9, mesh.forwardAxis(), dx, dy, dz);
+                        }
                     }
                 }
             } else {
