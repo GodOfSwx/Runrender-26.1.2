@@ -28,6 +28,10 @@ public final class VdfReadBudget {
     }
 
     public String readJson(InputStream stream) throws IOException {
+        return new String(readBytes(stream), StandardCharsets.UTF_8);
+    }
+
+    public byte[] readBytes(InputStream stream) throws IOException {
         int remaining = MAX_TOTAL_BYTES - used;
         if (remaining == 0) throw new IOException("VDF byte budget exhausted");
         int allowed = Math.min(MAX_FILE_BYTES, remaining);
@@ -38,6 +42,6 @@ public final class VdfReadBudget {
                     ? "VDF catalog exceeds " + MAX_TOTAL_BYTES + " bytes"
                     : "VDF file exceeds " + MAX_FILE_BYTES + " bytes");
         }
-        return new String(bytes, StandardCharsets.UTF_8);
+        return bytes;
     }
 }

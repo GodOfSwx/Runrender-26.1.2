@@ -70,6 +70,29 @@ final class WorkbenchSelectionTest {
                 new Vec3(2, 65, 8), VfxPlayback.Placement.horizontal(0), -1);
     }
 
+    @Test
+    void playCreatesIndependentSessionsButReusesUnchangedCompiledDefinition() {
+        var json = SOURCE.formatted(A);
+        var resources = VdfAssetCatalogTest.singleResource(json);
+        var first = start(A, resources, null, false);
+        assertNotNull(first);
+        first.stepTicks(2);
+        long generation = VdfAssetCatalog.generation();
+        var second = start(A, resources, null, false);
+        assertNotNull(second);
+        assertNotEquals(first.id(), second.id());
+        assertSame(first.definition(), second.definition());
+        assertEquals(generation, VdfAssetCatalog.generation());
+        assertEquals(0.1, first.effectTime(), 1e-8);
+        assertEquals(0, second.effectTime(), 1e-8);
+
+        var edited = start(A, VdfAssetCatalogTest.singleResource(json.replace("show", "next")), null, false);
+        assertNotNull(edited);
+        assertNotSame(second.definition(), edited.definition());
+        assertEquals("next", edited.currentPhase());
+        assertEquals(generation + 1, VdfAssetCatalog.generation());
+    }
+
     private static VfxPlayback pausedAfterHandoff() {
         var playback = start(A, VdfAssetCatalogTest.singleResource("""
                 {"vdf_version":2,"id":"test:a","initial_phase":"depart","phases":{

@@ -99,6 +99,40 @@ final class VdfAssetCatalogTest {
         }
     }
 
+    @Test
+    void previewReusesDefinitionFromPackScanAndRecompilesSameSizeEdit() throws IOException {
+        var id = Identifier.parse("demo:flare");
+        var bytes = VDF.getBytes(StandardCharsets.UTF_8);
+        var resource = new Resource(null, () -> new ByteArrayInputStream(bytes));
+        var resources = (ResourceManager) Proxy.newProxyInstance(ResourceManager.class.getClassLoader(),
+                new Class<?>[]{ResourceManager.class}, (proxy, method, args) -> {
+                    if (!method.getName().equals("listResources")) throw new AssertionError(method);
+                    return Map.of(Identifier.parse("demo:vdf/flare.vdf.json"), resource);
+                });
+        VdfAssetCatalog.reload(resources);
+        try {
+            long generation = VdfAssetCatalog.generation();
+            var original = VdfAssetCatalog.entry(id);
+            assertSame(original.definition(), VdfAssetCatalog.loadOrReload(singleResource(VDF), id));
+            assertSame(original, VdfAssetCatalog.entry(id));
+            assertEquals(generation, VdfAssetCatalog.generation());
+
+            var edited = VDF.replace("show", "next");
+            assertEquals(bytes.length, edited.getBytes(StandardCharsets.UTF_8).length);
+            var replacement = VdfAssetCatalog.loadOrReload(singleResource(edited), id);
+            assertNotSame(original.definition(), replacement);
+            assertEquals("next", replacement.initialPhase());
+            assertEquals(generation + 1, VdfAssetCatalog.generation());
+            assertSame(replacement, VdfAssetCatalog.loadOrReload(singleResource(edited), id));
+            assertThrows(RuntimeException.class,
+                    () -> VdfAssetCatalog.loadOrReload(singleResource("not json"), id));
+            assertSame(replacement, VdfAssetCatalog.getOrLoad(null, id));
+            assertEquals(generation + 1, VdfAssetCatalog.generation());
+        } finally {
+            VdfAssetCatalog.applyPrepared(Map.of());
+        }
+    }
+
     static ResourceManager singleResource(String json) {
         return (ResourceManager) Proxy.newProxyInstance(ResourceManager.class.getClassLoader(),
                 new Class<?>[]{ResourceManager.class}, (proxy, method, args) -> {

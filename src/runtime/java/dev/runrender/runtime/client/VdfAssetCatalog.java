@@ -13,6 +13,10 @@ import net.minecraft.util.Util;
 import org.slf4j.Logger;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -28,8 +32,13 @@ public final class VdfAssetCatalog {
             List<String> phases,
             boolean hasVolume,
             String error,
-            int sourceBytes
+            int sourceBytes,
+            String sourceSha256
     ) {
+        public Entry(Identifier id, SkillDefinition definition, List<String> phases, boolean hasVolume, String error,
+                     int sourceBytes) {
+            this(id, definition, phases, hasVolume, error, sourceBytes, null);
+        }
         public Entry(Identifier id, SkillDefinition definition, List<String> phases, boolean hasVolume, String error) {
             this(id, definition, phases, hasVolume, error, 0);
         }
@@ -146,7 +155,7 @@ public final class VdfAssetCatalog {
             String assetPath = path.substring("vdf/".length(), path.length() - ".vdf.json".length());
             Identifier assetId = Identifier.fromNamespaceAndPath(resId.getNamespace(), assetPath);
             try (var stream = raw.get(resId).open()) {
-                parsed.put(assetId, readEntry(assetId, stream, budget));
+                parsed.put(assetId, readEntry(assetId, stream, budget, null));
             } catch (Exception ex) {
                 LOGGER.warn("Failed to parse VDF {}: {}", resId, ex.getMessage());
                 parsed.put(assetId, new Entry(assetId, null, List.of(), false, ex.getMessage()));
@@ -187,11 +196,24 @@ public final class VdfAssetCatalog {
         return loadOrReload(rm, assetId);
     }
 
-    private static Entry readEntry(Identifier id, java.io.InputStream stream, VdfReadBudget budget) throws IOException {
-        int before = budget.bytesUsed();
-        SkillDefinition def = VdfJsonReader.load(budget.readJson(stream));
-        return new Entry(id, def, List.copyOf(def.phases().keySet()), hasAnyVolume(def), null,
-                budget.bytesUsed() - before);
+    private static Entry readEntry(Identifier id, InputStream stream, VdfReadBudget budget, Entry existing)
+            throws IOException {
+        byte[] source = budget.readBytes(stream);
+        String sha256 = sourceSha256(source);
+        if (existing != null && existing.isValid() && existing.sourceBytes() == source.length
+                && sha256.equals(existing.sourceSha256())) {
+            return existing;
+        }
+        SkillDefinition def = VdfJsonReader.load(new String(source, StandardCharsets.UTF_8));
+        return new Entry(id, def, List.copyOf(def.phases().keySet()), hasAnyVolume(def), null, source.length, sha256);
+    }
+
+    private static String sourceSha256(byte[] source) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(source));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new AssertionError("Every Java implementation provides SHA-256", ex);
+        }
     }
 
     public static SkillDefinition loadOrReload(ResourceManager rm, Identifier assetId) throws IOException {
@@ -205,13 +227,15 @@ public final class VdfAssetCatalog {
         Identifier resId = Identifier.fromNamespaceAndPath(assetId.getNamespace(), "vdf/" + assetId.getPath() + ".vdf.json");
         Entry next;
         try (var stream = rm.getResourceOrThrow(resId).open()) {
-            next = readEntry(assetId, stream, budget);
+            next = readEntry(assetId, stream, budget, existing);
         }
         synchronized (VdfAssetCatalog.class) {
             if (snapshot != prev) throw new IOException("VDF catalog changed while loading " + assetId);
+            workbenchRequest++;
+            // An identical preview keeps the catalog generation and all compiled path tables.
+            if (next == existing) return next.definition();
             Map<Identifier, Entry> nextMap = new LinkedHashMap<>(prev.byId());
             nextMap.put(assetId, next);
-            workbenchRequest++;
             snapshot = new CatalogSnapshot(Collections.unmodifiableMap(nextMap), List.copyOf(nextMap.values()),
                     prev.generation() + 1L, budget.bytesUsed());
         }

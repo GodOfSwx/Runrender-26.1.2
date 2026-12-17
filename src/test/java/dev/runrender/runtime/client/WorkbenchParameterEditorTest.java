@@ -139,7 +139,8 @@ final class WorkbenchParameterEditorTest {
         var first = raw();
         var editor = new Editor(ASSET, first, pb);
         var size = first.params().get("size");
-        var fresh = VdfAssetCatalog.loadOrReload(VdfAssetCatalogTest.singleResource(SOURCE), ASSET);
+        // Different bytes, but an equivalent compiled model and parameter contract.
+        var fresh = VdfAssetCatalog.loadOrReload(VdfAssetCatalogTest.singleResource(SOURCE + " "), ASSET);
         assertNotSame(first, fresh);
         assertEquals(first, fresh);
         assertNull(editor.commit(size, 2));
