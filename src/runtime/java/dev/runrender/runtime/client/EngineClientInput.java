@@ -20,7 +20,7 @@ import net.neoforged.neoforge.client.event.MovementInputUpdateEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.network.ClientPacketDistributor;
 
-/** Handles hold-and-release skill casting ([K]) and quick skill cycling ([G]) with correlation IDs. */
+/** Handles skill casting ([K]), the skill wheel ([G]) and optional explicit target lock. */
 @EventBusSubscriber(modid = RunRenderMod.ID, value = Dist.CLIENT)
 public final class EngineClientInput {
     private static final Identifier CAST_LOCK_MOVE_MODIFIER_ID =
@@ -31,6 +31,8 @@ public final class EngineClientInput {
             new KeyMapping("key.runrender.cast_skill", InputConstants.KEY_K, ENGINE_CATEGORY);
     public static final KeyMapping CYCLE_SKILL_KEY =
             new KeyMapping("key.runrender.cycle_skill", InputConstants.KEY_G, ENGINE_CATEGORY);
+    public static final KeyMapping LOCK_TARGET_KEY =
+            new KeyMapping("key.runrender.lock_target", InputConstants.UNKNOWN.getValue(), ENGINE_CATEGORY);
 
     private static boolean holding;
     private static String holdingSkillId = "";
@@ -44,11 +46,14 @@ public final class EngineClientInput {
         event.registerCategory(ENGINE_CATEGORY);
         event.register(CAST_SKILL_KEY);
         event.register(CYCLE_SKILL_KEY);
+        event.register(LOCK_TARGET_KEY);
     }
 
     @SubscribeEvent
     public static void onClientTick(ClientTickEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
+        // Drain before all early returns: blocked clicks must not carry into gameplay.
+        boolean toggleLock = consumeLockClicks();
         if (mc.player == null || mc.level == null) {
             clearLocalHold(false);
             return;
@@ -65,6 +70,9 @@ public final class EngineClientInput {
             clearLocalHold(true);
             mc.setScreen(new SkillWheelScreen(CYCLE_SKILL_KEY.isDown() || isWheelKeyPhysicallyDown(mc)));
         }
+
+        // The wheel can open in this same tick.
+        if (toggleLock && mc.screen == null) TargetLockController.toggle(mc);
 
         while (CAST_SKILL_KEY.consumeClick()) {
             var press = beginPress();
@@ -114,9 +122,17 @@ public final class EngineClientInput {
 
     @SubscribeEvent
     public static void onLogout(ClientPlayerNetworkEvent.LoggingOut event) {
+        consumeLockClicks();
         clearLocalHold(false);
         EngineClientState.clear();
         EngineTelegraphRenderer.clear();
+    }
+
+    private static boolean consumeLockClicks() {
+        // Until the server confirms, repeated toggles would all send the same request.
+        boolean clicked = false;
+        while (LOCK_TARGET_KEY.consumeClick()) clicked = true;
+        return clicked && !InputConstants.UNKNOWN.equals(LOCK_TARGET_KEY.getKey());
     }
 
     static void onServerHoldEnded(String skillId) {
