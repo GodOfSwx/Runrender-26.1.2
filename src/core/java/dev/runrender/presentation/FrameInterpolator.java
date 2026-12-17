@@ -20,9 +20,9 @@ public final class FrameInterpolator {
     }
 
     /**
-     * Extraction-only scratch for mesh selection. Never publish the selection snapshot:
-     * it carries current (not interpolated) velocity bases. Resolve each drawn velocity
-     * mesh before mutating either source snapshot or starting a new sample.
+     * Extraction-only scratch for mesh selection. Never read or publish its particle
+     * velocity basis array: those entries are deliberately left untouched. Resolve each
+     * drawn velocity mesh before mutating either source snapshot or starting a new sample.
      */
     public static final class MeshSelection {
         private final FrameInterpolator sampler = new FrameInterpolator();
@@ -178,8 +178,8 @@ public final class FrameInterpolator {
             float rz = canLerp ? lerpF(prev.rotZ(prevIdx), curr.rotZ(i), t) : curr.rotZ(i);
             byte orientation = curr.orientMode(i);
             double[] outBasis = null;
-            if (orientation == ParticleBuffer.ORIENT_VELOCITY) {
-                velocityBasis(prev, curr, selection ? -1 : prevIdx, i, t);
+            if (!selection && orientation == ParticleBuffer.ORIENT_VELOCITY) {
+                velocityBasis(prev, curr, prevIdx, i, t);
                 outBasis = tmpBasis;
             }
             out.add(pIdx, epoch, visit, curr.additive(i), curr.texture(i), x, y, z,

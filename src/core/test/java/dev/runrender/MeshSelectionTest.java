@@ -6,6 +6,8 @@ import dev.runrender.presentation.ParticleBuffer;
 import dev.runrender.presentation.RenderSnapshot;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 final class MeshSelectionTest {
@@ -23,16 +25,19 @@ final class MeshSelectionTest {
         for (int i = 0; i < 6; i++) {
             add(curr.particles(), i, i == 1 ? 2 : 1, i == 2 ? 2 : 1, ParticleBuffer.ORIENT_VELOCITY, i + .79);
         }
+        float[] oldBases = scratch.particles().rawBasis();
+        Arrays.fill(oldBases, 42f); // Detect any materialization of unused velocity bases.
+        float[] untouched = oldBases.clone();
         for (double alpha : new double[]{-.1, 0, .38, .91, 1, 1.25}) {
             regular.interpolate(prev, curr, alpha, eager);
             selection.prepare(prev, curr, alpha, scratch);
-            if (alpha == .38) assertNotEquals(eager.particles().rawBasis()[0], scratch.particles().rawBasis()[0]);
+            assertArrayEquals(untouched, scratch.particles().rawBasis());
             for (int i : new int[]{4, 2, 3, 5, 0, 1, 4}) {
                 selection.resolveVelocityBasis(i, basis);
                 assertEquals(eager.particles().x(i), scratch.particles().x(i));
+                assertEquals(ParticleBuffer.ORIENT_VELOCITY, scratch.particles().orientMode(i));
                 for (int k = 0; k < 9; k++) {
                     assertEquals((double) eager.particles().rawBasis()[9 * i + k], basis[k]);
-                    assertEquals(curr.particles().rawBasis()[9 * i + k], scratch.particles().rawBasis()[9 * i + k]);
                 }
             }
         }
