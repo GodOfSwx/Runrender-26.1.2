@@ -109,6 +109,10 @@ Tài liệu tra cứu trực tiếp các hệ thống hiện có và cú pháp l
 | `/vdf perf [on\|off\|reset]` | Bật, tắt, chuyển đổi hoặc reset bộ đếm Perf HUD |
 | `/vdf preview [on\|off\|toggle]` | Bật/tắt chế độ luôn hiển thị chỉ báo ngắm (không cần giữ tụ lực) |
 | `/vdf shaders [auto\|gpu\|vanilla]` | Xem hoặc ép chế độ pipeline shader (`auto`: tự phát hiện Iris, `gpu`: ép custom shader, `vanilla`: ép fallback vanilla) |
+| `/vdf shaders off` | Tương đương `/vdf shaders vanilla`. Tắt shader riêng của RunRender, Volume vẫn có thể dùng lát cắt CPU. |
+| `/vdf volume [on\|off]` | Bật/tắt vẽ Volume, gồm raymarch, soft volume và lát cắt CPU. |
+| `/vdf lightpool [on\|off]` | Bật/tắt vùng sáng VFX chiếu xuống địa hình. |
+| `/vdf minimal [on\|off]` | Tạm tắt cả shader riêng, Volume và Light Pool. Dùng `off` để trở về các lựa chọn riêng. Bỏ đối số để xem trạng thái. Các lựa chọn chỉ áp dụng trong phiên client, giữ nguyên mô phỏng, shader pack bên ngoài và HUD. |
 | `/vdf juice [on\|off\|toggle]` | Bật/tắt hiệu ứng màn hình Vignette & Impact Flash |
 
 ### 3.2 Lệnh `/vfx` (Server — đồng bộ tới mọi người chơi gần đó, yêu cầu quyền GM / OP cấp 2)

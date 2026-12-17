@@ -180,6 +180,60 @@ final class VolumeFallbackPrecisionTest {
         }
     }
 
+    @Test
+    void volumeAndLightPoolAreIndependentDuringPlayback() {
+        ShaderPackCompat.setMode(ShaderPackCompat.Mode.FORCE_VANILLA);
+        var pb = playback(0);
+        try {
+            for (int i = 0; i < 4; i++) assertTrue(pb.tick(null));
+            VfxRenderToggle.VOLUME.setEnabled(false);
+            var hidden = pb.extract(camera(0), .5F, false, new VfxFrameBudget());
+            assertFalse(hidden.hasGeometry());
+            assertFalse(hidden.hasDynamicLight());
+            assertFalse(pb.hasCpuVolumeBuffersAllocated());
+
+            VfxRenderToggle.VOLUME.setEnabled(true);
+            VfxRenderToggle.LIGHT_POOL.setEnabled(false);
+            var smoke = pb.extract(camera(0), .5F, false, new VfxFrameBudget());
+            assertTrue(smoke.batchVertexCount() > 0);
+            assertFalse(smoke.hasDynamicLight());
+            VfxRenderToggle.LIGHT_POOL.setEnabled(true);
+            assertTrue(pb.extract(camera(0), .5F, false, new VfxFrameBudget()).hasDynamicLight());
+
+            VfxRenderToggle.VOLUME.setEnabled(false);
+            assertFalse(pb.extract(camera(0), .5F, false, new VfxFrameBudget()).hasGeometry());
+        } finally {
+            VfxRenderToggle.VOLUME.setEnabled(true);
+            VfxRenderToggle.LIGHT_POOL.setEnabled(true);
+            ShaderPackCompat.resetForTest();
+        }
+    }
+
+    @Test
+    void minimalModeMasksForcedGpuAndPreservesIndividualPreferences() {
+        ShaderPackCompat.setMode(ShaderPackCompat.Mode.FORCE_GPU);
+        VfxRenderToggle.LIGHT_POOL.setEnabled(false);
+        try {
+            VfxRenderToggle.MINIMAL.setEnabled(true);
+            assertFalse(ShaderPackCompat.useCustomGpuPipelines());
+            assertFalse(VfxRenderToggle.LIGHT_POOL.active());
+            assertFalse(VfxRenderToggle.VOLUME.active());
+            var pb = playback(0);
+            for (int i = 0; i < 4; i++) assertTrue(pb.tick(null));
+            var g = pb.extract(camera(0), .5F, false, new VfxFrameBudget());
+            assertFalse(g.hasGeometry());
+            assertFalse(pb.hasCpuVolumeBuffersAllocated());
+            VfxRenderToggle.MINIMAL.setEnabled(false);
+            assertTrue(ShaderPackCompat.useCustomGpuPipelines());
+            assertTrue(VfxRenderToggle.VOLUME.active());
+            assertFalse(VfxRenderToggle.LIGHT_POOL.active());
+        } finally {
+            VfxRenderToggle.MINIMAL.setEnabled(false);
+            VfxRenderToggle.LIGHT_POOL.setEnabled(true);
+            ShaderPackCompat.resetForTest();
+        }
+    }
+
     private static VfxPlayback playback(double shift) {
         return new VfxPlayback(1, Identifier.parse(SMOKE.id()), SMOKE, null, false, -1, false,
                 new Vec3(shift + .5, 64.25, 4.875 - shift), VfxPlayback.Placement.fromYawPitch(31, -18), Map.of());

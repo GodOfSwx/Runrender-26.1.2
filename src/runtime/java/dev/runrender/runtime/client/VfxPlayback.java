@@ -898,13 +898,14 @@ public final class VfxPlayback {
             geomMark = VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.PARTICLE);
             submitTrails(interp.trails(), state.pos);
             geomMark = VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.TRAIL);
-            if (interp.volumes().count() > 0 && (frame == null || frame.fits(4))) {
+            int volumeCount = VfxRenderToggle.VOLUME.active() ? interp.volumes().count() : 0;
+            if (volumeCount > 0 && (frame == null || frame.fits(4))) {
                 submitVolumes(state, interp.volumes());
                 VfxPerfMonitor.markGeometryStage(geomMark, VfxGeometryFrameSample.VOLUME);
             }
             if (geomMark != 0L) {
                 VfxPerfMonitor.noteGeometryWork(interp.ribbons().pointCount(), interp.trails().pointCount(),
-                        interp.particles().count(), interp.volumes().count(),
+                        interp.particles().count(), volumeCount,
                         geometry.ribbonQuads, geometry.particleTrailQuads);
             }
             if (splitStart != 0L) VfxPerfMonitor.endPlaybackSplit(splitStart, splitAfterSample);
@@ -917,6 +918,7 @@ public final class VfxPlayback {
         int n = fb.count();
         // Resolve only on the first distortion element; most playbacks never use this pass.
         boolean checkedDistortion = false, drawDistortion = false;
+        boolean lightPool = VfxRenderToggle.LIGHT_POOL.active();
         double bestLightScore = 0.0;
         double bestLx = 0, bestLy = 0, bestLz = 0;
         float bestLr = 0f;
@@ -925,9 +927,11 @@ public final class VfxPlayback {
             if (!fb.active(i)) continue;
             if (frame != null && !frame.fits(4)) break;
             byte kind = fb.visualKind(i);
+            // A hidden volume must not win the element light selection before submitVolumes.
+            if (kind == FrameBuffer.KIND_VOLUME_SMOKE && !VfxRenderToggle.VOLUME.active()) continue;
             float dissolve = fb.meshDissolve(i);
             if (dissolve >= 1.0f) continue;
-            if (kind != FrameBuffer.KIND_DISTORTION && kind != FrameBuffer.KIND_ARC) {
+            if (lightPool && kind != FrameBuffer.KIND_DISTORTION && kind != FrameBuffer.KIND_ARC) {
                 double a = fb.a(i) * (1.0 - dissolve);
                 double lum = (fb.r(i) * 0.30 + fb.g(i) * 0.59 + fb.b(i) * 0.11) * a;
                 double score = lum * (fb.additive(i) ? 1.35 : 0.85);
@@ -1265,7 +1269,7 @@ public final class VfxPlayback {
         if (volCount == 0) return;
 
         // Cast a soft dynamic terrain light glow from the first emissive volume if no element already set one
-        if (!geometry.hasDynamicLight()) {
+        if (VfxRenderToggle.LIGHT_POOL.active() && !geometry.hasDynamicLight()) {
             var sp0 = vb.spec(0);
             if (sp0 != null && sp0.emission() > 0.25) {
                 double ld = sp0.densityOverLife().sample(vb.lifeProgress(0));

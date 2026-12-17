@@ -360,7 +360,8 @@ public final class ClientTerrainEffects {
                 if (DEBRIS[i].active) { any = true; break; }
             }
         }
-        if (!any && activeEffects != null) {
+        boolean lightPools = VfxRenderToggle.LIGHT_POOL.active() && activeEffects != null && !activeEffects.isEmpty();
+        if (!any && lightPools) {
             for (int i = 0; i < activeEffects.size(); i++) {
                 if (activeEffects.get(i).hasDynamicLight()) { any = true; break; }
             }
@@ -371,7 +372,7 @@ public final class ClientTerrainEffects {
         GEOMETRY.begin(camera, frame);
         double f = Math.clamp(partialTick, 0.0, 1.0);
 
-        if (activeEffects != null && !activeEffects.isEmpty()) {
+        if (lightPools) {
             var lightBatch = GEOMETRY.batch(TEX_LIGHT_POOL, true);
             int emittedLights = 0;
             for (int i = activeEffects.size() - 1; i >= 0 && emittedLights < MAX_DYNAMIC_LIGHT_POOLS; i--) {

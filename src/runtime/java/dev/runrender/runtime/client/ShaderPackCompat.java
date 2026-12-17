@@ -78,6 +78,7 @@ public final class ShaderPackCompat {
      * should run. Returns {@code false} to fall back cleanly to vanilla {@code SubmitCustomGeometryEvent}.
      */
     public static boolean useCustomGpuPipelines() {
+        if (VfxRenderToggle.MINIMAL.active()) return false;
         return switch (mode) {
             case FORCE_GPU -> true;
             case FORCE_VANILLA -> false;

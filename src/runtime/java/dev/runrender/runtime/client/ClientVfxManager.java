@@ -191,14 +191,18 @@ public final class ClientVfxManager {
                 .executes(context -> shadersCommand(context.getSource(), null))
                 .then(Commands.literal("auto").executes(context -> shadersCommand(context.getSource(), ShaderPackCompat.Mode.AUTO)))
                 .then(Commands.literal("gpu").executes(context -> shadersCommand(context.getSource(), ShaderPackCompat.Mode.FORCE_GPU)))
-                .then(Commands.literal("vanilla").executes(context -> shadersCommand(context.getSource(), ShaderPackCompat.Mode.FORCE_VANILLA)));
+                .then(Commands.literal("vanilla").executes(context -> shadersCommand(context.getSource(), ShaderPackCompat.Mode.FORCE_VANILLA)))
+                .then(Commands.literal("off").executes(context -> shadersCommand(context.getSource(), ShaderPackCompat.Mode.FORCE_VANILLA)));
         var juice = Commands.literal("juice")
                 .executes(context -> juiceCommand(context.getSource(), "toggle"))
                 .then(Commands.literal("on").executes(context -> juiceCommand(context.getSource(), "on")))
                 .then(Commands.literal("off").executes(context -> juiceCommand(context.getSource(), "off")))
                 .then(Commands.literal("toggle").executes(context -> juiceCommand(context.getSource(), "toggle")));
         event.getDispatcher().register(Commands.literal("vdf").then(play).then(phase).then(signal).then(ui)
-                .then(stop).then(perf).then(preview).then(shaders).then(juice));
+                .then(stop).then(perf).then(preview).then(shaders).then(juice)
+                .then(VfxRenderToggle.VOLUME.command())
+                .then(VfxRenderToggle.LIGHT_POOL.command())
+                .then(VfxRenderToggle.MINIMAL.command()));
     }
 
     private static int juiceCommand(CommandSourceStack source, String action) {
@@ -221,7 +225,7 @@ public final class ClientVfxManager {
         String msg = "VFX Shader Mode: " + ShaderPackCompat.mode()
                 + " | iris=" + ShaderPackCompat.isIrisPresent()
                 + " | shaderPackActive=" + ShaderPackCompat.isShaderPackActive()
-                + " | customGpuPipelines=" + ShaderPackCompat.useCustomGpuPipelines();
+                + " | " + VfxRenderToggle.status();
         source.sendSuccess(() -> Component.literal(msg), false);
         return 1;
     }
