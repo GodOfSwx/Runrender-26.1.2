@@ -141,6 +141,40 @@ public final class ParticleSimulator {
         activePos[removed] = -1;
     }
 
+    private EmitterSpec.ParticleMesh uniformExportMesh;
+    private String uniformExportTexture;
+    private boolean uniformExportAdditive;
+
+    private void trackExportStyle(EmitterSpec.Spec spec, VisualSpec.MaterialSpec material) {
+        // Only plain mesh emitters have fixed UVs and a fixed texture. A mixed
+        // pool stays on the ordinary writer until all slots (including tails) drain.
+        var mesh = spec.mesh();
+        if (mesh == null || mesh.terrainTexture() || spec.tiles() > 1) {
+            clearExportStyle();
+            return;
+        }
+        boolean isAdditive = material.blend() == BlendMode.ADDITIVE;
+        if (activeCount == 0) {
+            uniformExportMesh = mesh;
+            uniformExportTexture = material.texture();
+            uniformExportAdditive = isAdditive;
+        } else if (uniformExportMesh != null && (uniformExportAdditive != isAdditive
+                || uniformExportTexture != material.texture() || !sameExportMesh(uniformExportMesh, mesh))) {
+            clearExportStyle();
+        }
+    }
+
+    private void clearExportStyle() {
+        uniformExportMesh = null;
+        uniformExportTexture = null;
+    }
+
+    private static boolean sameExportMesh(EmitterSpec.ParticleMesh a, EmitterSpec.ParticleMesh b) {
+        return a == b || (a.resource() == b.resource() && a.flipV() == b.flipV() && a.orientation() == b.orientation()
+                && Float.floatToRawIntBits((float) a.shading()) == Float.floatToRawIntBits((float) b.shading())
+                && Float.floatToRawIntBits((float) a.rimStrength()) == Float.floatToRawIntBits((float) b.rimStrength()));
+    }
+
     public void resetAll() {
         Arrays.fill(alive, false);
         if (trailCache != null) Arrays.fill(trailCache.specs, null);
@@ -150,6 +184,7 @@ public final class ParticleSimulator {
         Arrays.fill(emitAccum, 0.0);
         Arrays.fill(activePos, -1);
         activeCount = 0;
+        clearExportStyle();
         liveCount = 0;
         simulationTime = 0;
         currentEmitterVisit = -1;
@@ -420,6 +455,7 @@ public final class ParticleSimulator {
             BirthSampler sampler, double rate, double dt
     ) {
         if (count == 0) return;
+        if (DEFER_PARTICLE_EXPORT_STYLE) trackExportStyle(spec, material);
         var shape = spec.spawnShape();
         boolean ring = shape == EmitterSpec.SpawnShape.RING || shape == EmitterSpec.SpawnShape.RING_STRATIFIED;
         boolean stratify = burst && shape == EmitterSpec.SpawnShape.RING_STRATIFIED;
@@ -805,10 +841,21 @@ public final class ParticleSimulator {
         }
     }
 
+    private static final boolean DEFER_PARTICLE_EXPORT_STYLE =
+            Boolean.parseBoolean(System.getProperty("runrender.deferredParticleExportStyle", "true"));
+
     public void exportTo(ParticleBuffer pOut, TrailBuffer tOut) {
+        exportTo(pOut, tOut, DEFER_PARTICLE_EXPORT_STYLE);
+    }
+
+    void exportTo(ParticleBuffer pOut, TrailBuffer tOut, boolean deferStyle) {
         pOut.clear();
         tOut.beginSnapshot(simulationTime);
 
+        EmitterSpec.ParticleMesh uniformMesh = deferStyle ? uniformExportMesh : null;
+        boolean uniformVelocity = uniformMesh != null
+                && uniformMesh.orientation() == EmitterSpec.MeshOrientation.VELOCITY;
+        byte uniformOrientation = uniformVelocity ? ParticleBuffer.ORIENT_VELOCITY : ParticleBuffer.ORIENT_EULER;
         for (int a = 0; a < activeCount; a++) {
             int i = activeSlots[a];
             EmitterSpec.Spec spec = pEmitter[i];
@@ -827,10 +874,20 @@ public final class ParticleSimulator {
                 float bb = (float) Math.clamp(rgbaTmp[2] * baseB[i], 0.0, 1.0);
                 float aa = (float) Math.clamp(rgbaTmp[3] * baseA[i] * alphaCurve, 0.0, 1.0);
                 if (aa > 1e-4f) {
-                    String tex = pTexture[i] != null ? pTexture[i] : mat.texture();
-                    EmitterSpec.ParticleMesh mesh = spec.mesh();
-                    if (mesh != null) {
-                        if (mesh.orientation() == EmitterSpec.MeshOrientation.VELOCITY) {
+                    if (uniformMesh != null) {
+                        pOut.appendDeferredStyle(i, epoch[i], pPhaseVisit[i],
+                                px[i], py[i], pz[i], size, rr, gg, bb, aa,
+                                (float) rotX[i], (float) rotY[i], (float) rotZ[i],
+                                uniformOrientation, uniformVelocity ? meshBasis : null, i * 9);
+                    } else {
+                        String tex = pTexture[i] != null ? pTexture[i] : mat.texture();
+                        EmitterSpec.ParticleMesh mesh = spec.mesh();
+                        if (mesh == null) {
+                            pOut.add(i, epoch[i], pPhaseVisit[i], additive, tex,
+                                    px[i], py[i], pz[i], size, rr, gg, bb, aa,
+                                    null, 0f, 0f, (float) rotZ[i], 0f, 0f, false,
+                                    pU0[i], pV0[i], pU1[i], pV1[i]);
+                        } else if (mesh.orientation() == EmitterSpec.MeshOrientation.VELOCITY) {
                             pOut.add(i, epoch[i], pPhaseVisit[i], additive, tex,
                                     px[i], py[i], pz[i], size, rr, gg, bb, aa,
                                     mesh.resource(), (float) rotX[i], (float) rotY[i], (float) rotZ[i],
@@ -844,11 +901,6 @@ public final class ParticleSimulator {
                                     (float) mesh.shading(), (float) mesh.rimStrength(), mesh.flipV(),
                                     pU0[i], pV0[i], pU1[i], pV1[i]);
                         }
-                    } else {
-                        pOut.add(i, epoch[i], pPhaseVisit[i], additive, tex,
-                                px[i], py[i], pz[i], size, rr, gg, bb, aa,
-                                null, 0f, 0f, (float) rotZ[i], 0f, 0f, false,
-                                pU0[i], pV0[i], pU1[i], pV1[i]);
                     }
                 }
             }
@@ -892,6 +944,12 @@ public final class ParticleSimulator {
                 }
                 tOut.discardStripIfSinglePoint(strip);
             }
+        }
+        if (uniformMesh != null && pOut.count() > 0) {
+            pOut.finishDeferredStyle(pOut.count(), uniformExportAdditive, uniformExportTexture,
+                    uniformMesh.resource(), uniformOrientation,
+                    (float) uniformMesh.shading(), (float) uniformMesh.rimStrength(), uniformMesh.flipV(),
+                    0f, 0f, 1f, 1f);
         }
     }
 
