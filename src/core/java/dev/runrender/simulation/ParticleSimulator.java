@@ -920,6 +920,15 @@ public final class ParticleSimulator {
         }
     }
 
+    static double vortexRadius(double x, double y, double z) {
+        // World-space vortices use the Y axis, making y exactly zero in the radial plane.
+        // Elide hypot with a zero leg, but retain the original grouping for tilted axes.
+        if (y == 0.0) return Math.hypot(Math.abs(x), z);
+        if (x == 0.0) return Math.hypot(Math.abs(y), z);
+        double planar = Math.hypot(x, y);
+        return z == 0.0 ? planar : Math.hypot(planar, z);
+    }
+
     private void stepVortex(int i, EmitterSpec.Vortex vortex, EmitterSpec.ParticleTrail trail,
                             int substeps, double subDt, double rDamp) {
         double ax = vorAx[i], ay = vorAy[i], az = vorAz[i];
@@ -928,7 +937,7 @@ public final class ParticleSimulator {
             double dx = px[i] - vorOx[i], dy = py[i] - vorOy[i], dz = pz[i] - vorOz[i];
             double h = dx * ax + dy * ay + dz * az;
             double rx = dx - h * ax, ry = dy - h * ay, rz = dz - h * az;
-            double r = Math.hypot(Math.hypot(rx, ry), rz);
+            double r = vortexRadius(rx, ry, rz);
             double uH = Math.clamp(h / vortex.height(), 0.0, 1.0);
             double targetR = vortex.baseRadius() + (vortex.topRadius() - vortex.baseRadius()) * Math.pow(uH, 1.35);
 
@@ -938,7 +947,7 @@ public final class ParticleSimulator {
                 rz = (Math.abs(ay) >= 0.9 ? 1.0 : 0.0) * Math.max(0.1, targetR);
                 double dot = rx * ax + ry * ay + rz * az;
                 rx -= dot * ax; ry -= dot * ay; rz -= dot * az;
-                r = Math.hypot(Math.hypot(rx, ry), rz);
+                r = vortexRadius(rx, ry, rz);
             }
 
             double urx = rx / r, ury = ry / r, urz = rz / r;
