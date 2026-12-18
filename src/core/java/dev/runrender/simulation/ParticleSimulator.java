@@ -5,6 +5,7 @@ import dev.runrender.presentation.ParticleBuffer;
 import dev.runrender.presentation.TrailBuffer;
 
 import java.util.Arrays;
+import java.util.Objects;
 
 /**
  * Deterministic, zero-allocation particle & particle-trail pool supporting
@@ -159,7 +160,7 @@ public final class ParticleSimulator {
             uniformExportTexture = material.texture();
             uniformExportAdditive = isAdditive;
         } else if (uniformExportMesh != null && (uniformExportAdditive != isAdditive
-                || uniformExportTexture != material.texture() || !sameExportMesh(uniformExportMesh, mesh))) {
+                || !Objects.equals(uniformExportTexture, material.texture()) || !sameExportMesh(uniformExportMesh, mesh))) {
             clearExportStyle();
         }
     }
@@ -170,7 +171,7 @@ public final class ParticleSimulator {
     }
 
     private static boolean sameExportMesh(EmitterSpec.ParticleMesh a, EmitterSpec.ParticleMesh b) {
-        return a == b || (a.resource() == b.resource() && a.flipV() == b.flipV() && a.orientation() == b.orientation()
+        return a == b || (Objects.equals(a.resource(), b.resource()) && a.flipV() == b.flipV() && a.orientation() == b.orientation()
                 && Float.floatToRawIntBits((float) a.shading()) == Float.floatToRawIntBits((float) b.shading())
                 && Float.floatToRawIntBits((float) a.rimStrength()) == Float.floatToRawIntBits((float) b.rimStrength()));
     }

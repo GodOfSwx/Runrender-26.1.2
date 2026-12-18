@@ -8,6 +8,7 @@ import dev.runrender.presentation.TrailBuffer;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 final class ParticleExportStyleTest {
     private static EmitterSpec.Spec emitter(int n, String mesh, String orientation) {
@@ -27,6 +28,46 @@ final class ParticleExportStyleTest {
         pool.beginTick(visit, 0);
         pool.emitForElement(emitter, visit, spec, VisualSpec.MaterialSpec.WHITE,
                 0, 0, 0, 1, 0.4f, 0.6f, 0.7f, 1, 0, 0, SpaceTransform.IDENTITY);
+    }
+
+    private static ParticleBuffer twoEmitters(String secondResource, String secondTexture) {
+        var pool = new ParticleSimulator(64, 8);
+        pool.beginTick(1, 0);
+        for (int i = 0; i < 2; i++) {
+            var element = VdfJsonReader.load("""
+                    {"vdf_version":2,"id":"test:export_style","phases":{"p":{"duration":1,"elements":[{
+                      "id":"e","material":{"texture":"%s"},"emit":{"burst":4,"motion":{"vel":[1,0,0]},
+                      "particle":{"capacity":4,"lifetime":1,
+                        "mesh":{"resource":"%s","orientation":"VELOCITY"}}}}]}}}
+                    """.formatted(i == 0 ? "test:a.png" : secondTexture, i == 0 ? "test:a.obj" : secondResource))
+                    .phase("p").elements().getFirst();
+            pool.emitForElement(i, 1, element.emitter(), element.material(),
+                    0, 0, 0, 1, 1, 1, 1, 1, 0, 0, SpaceTransform.IDENTITY);
+        }
+        var buffer = new ParticleBuffer(16, 16);
+        pool.exportTo(buffer, new TrailBuffer(4, 16), true);
+        assertEquals(8, buffer.count());
+        return buffer;
+    }
+
+    @Test
+    void separatelyParsedEqualResourceNamesShareOneMaterializedStyle() {
+        var buffer = twoEmitters("test:a.obj", "test:a.png");
+        // Equal values alone would also pass if the entire pool fell back to per-row writes.
+        assertEquals("test:a.obj", buffer.meshResource(0));
+        assertEquals("test:a.png", buffer.texture(0));
+        assertSame(buffer.meshResource(0), buffer.meshResource(7));
+        assertSame(buffer.texture(0), buffer.texture(7));
+    }
+
+    @Test
+    void differentResourceOrTextureKeepsBothStyles() {
+        var mesh = twoEmitters("test:b.obj", "test:a.png");
+        assertEquals("test:a.obj", mesh.meshResource(0));
+        assertEquals("test:b.obj", mesh.meshResource(7));
+        var texture = twoEmitters("test:a.obj", "test:b.png");
+        assertEquals("test:a.png", texture.texture(0));
+        assertEquals("test:b.png", texture.texture(7));
     }
 
     @Test
