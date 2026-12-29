@@ -96,7 +96,7 @@ public final class VdfAssetCatalog {
                         if (request != workbenchRequest) return null;
                         if (error instanceof CompletionException failure) throw failure;
                         if (error != null) throw new CompletionException(error);
-                        return applyPrepared(prepared);
+                        return applyPrepared(prepared, false);
                     }
                 }, mainThreadExecutor);
     }
@@ -107,10 +107,15 @@ public final class VdfAssetCatalog {
     }
 
     static synchronized CatalogSnapshot applyPrepared(Map<Identifier, Entry> prepared) {
+        return applyPrepared(prepared, true);
+    }
+
+    // Callers hold the catalog monitor. TextureManager reloads only on the full pack path.
+    private static CatalogSnapshot applyPrepared(Map<Identifier, Entry> prepared, boolean clearTextureAlpha) {
         Map<Identifier, Entry> copy = Collections.unmodifiableMap(new LinkedHashMap<>(prepared));
         List<Entry> list = List.copyOf(copy.values());
         CatalogSnapshot next = new CatalogSnapshot(copy, list, snapshot.generation() + 1L);
-        releaseRenderResources();
+        releaseRenderResources(clearTextureAlpha);
         snapshot = next;
         scanned = true;
         SkillVdfContractAudit.auditLoadedCatalogs();
@@ -118,9 +123,14 @@ public final class VdfAssetCatalog {
     }
 
     static synchronized void releaseRenderResources() {
+        releaseRenderResources(true);
+    }
+
+    private static void releaseRenderResources(boolean clearTextureAlpha) {
         // Logout and publication both retire callbacks from the previous resource set.
         workbenchRequest++;
-        ObjMeshCache.clear();
+        if (clearTextureAlpha) ObjMeshCache.clear();
+        else ObjMeshCache.clearMeshes();
         VfxGeometry.clearTextureCache();
         DistortionPipeline.clear();
         VolumeRaymarchPipeline.clear();
@@ -171,7 +181,7 @@ public final class VdfAssetCatalog {
     public static List<Entry> list(ResourceManager rm) {
         if (rm != null && !scanned) {
             synchronized (VdfAssetCatalog.class) {
-                if (!scanned) reload(rm);
+                if (!scanned) applyPrepared(loadFromResources(rm), false);
             }
         }
         return snapshot.entries();
@@ -231,9 +241,9 @@ public final class VdfAssetCatalog {
         }
         synchronized (VdfAssetCatalog.class) {
             if (snapshot != prev) throw new IOException("VDF catalog changed while loading " + assetId);
-            workbenchRequest++;
-            // An identical preview keeps the catalog generation and all compiled path tables.
+            // An identical preview keeps the current catalog, including pending Workbench scans.
             if (next == existing) return next.definition();
+            workbenchRequest++;
             Map<Identifier, Entry> nextMap = new LinkedHashMap<>(prev.byId());
             nextMap.put(assetId, next);
             snapshot = new CatalogSnapshot(Collections.unmodifiableMap(nextMap), List.copyOf(nextMap.values()),

@@ -5,6 +5,7 @@ import dev.runrender.model.SkillDefinition;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.junit.jupiter.api.Test;
 
@@ -500,8 +501,8 @@ final class Batch3RuntimeTest {
     @Test
     void translucentSortKeysOrderOpaqueBeforeFarToNearTranslucentBeforeAdditive() {
         long solidKey = GpuMeshCache.buildSortKey(GpuMeshCache.pipelineRank(false, false, true), 1, 10, 20);
-        long farTransKey = GpuMeshCache.buildTranslucentSortKey(144.0, true, 1);
-        long nearTransKey = GpuMeshCache.buildTranslucentSortKey(16.0, true, 1);
+        long farTransKey = GpuMeshCache.buildTranslucentSortKey(new Matrix4f().translation(0, 0, -12), true, 1);
+        long nearTransKey = GpuMeshCache.buildTranslucentSortKey(new Matrix4f().translation(0, 0, -4), true, 1);
         long addKey = GpuMeshCache.buildSortKey(GpuMeshCache.pipelineRank(true, false, false), 1, 10, 20);
 
         assertTrue(solidKey < farTransKey, "Opaque must draw before translucent");

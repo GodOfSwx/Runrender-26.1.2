@@ -216,9 +216,12 @@ public final class ClientEntityAttachedVfx {
             DynamicTetherSlot t = TETHERS[i];
             if (!t.active) continue;
             t.prevAgeSec = t.ageSec;
-            t.ageSec += 0.05;
-            if (t.ageSec >= t.durationSec) {
+            // Extraction still samples between these endpoints. Retire only after
+            // the interval that contained the fade-out, not as soon as it ends.
+            if (t.prevAgeSec >= t.durationSec) {
                 t.active = false;
+            } else {
+                t.ageSec += VfxPlayback.TICK_SECONDS;
             }
         }
     }

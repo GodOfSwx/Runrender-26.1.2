@@ -10,6 +10,7 @@ import dev.runrender.definition.VdfJsonReader;
 import dev.runrender.model.VisualSpec.Ribbon.Style;
 import dev.runrender.presentation.RibbonSpline;
 import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.ARGB;
@@ -128,6 +129,67 @@ final class RibbonOptInTest {
             }
         });
         assertTrue(requested[0]);
+    }
+
+    @Test
+    void enhancedAdditiveRibbonsUseCustomAutoButKeepAlphaAndUvOnFallback() {
+        var scrolling = additiveRibbon("\"uvScroll\":1");
+        var slash = additiveRibbon("\"style\":\"SLASH\"");
+        var camera = cameraAt(new Vec3(2, 3, -6));
+        try {
+            ShaderPackCompat.setMode(ShaderPackCompat.Mode.AUTO);
+            ShaderPackCompat.setTestDetectorOverride(() -> false);
+            var repeatGeometry = scrolling.extract(camera, 0.6f, false);
+            var additiveRepeat = repeatGeometry.repeatingRibbonBatch(TEX, true);
+            var alphaRepeat = repeatGeometry.repeatingRibbonBatch(TEX);
+            assertNotSame(additiveRepeat, alphaRepeat);
+            assertSame(VfxGeometry.MESH_TEXTURED_ADDITIVE_PIPELINE, additiveRepeat.renderType().pipeline());
+            assertSame(alphaRepeat.renderType(), additiveRepeat.renderType(true));
+            assertSame(RenderPipelines.ENTITY_TRANSLUCENT_EMISSIVE, additiveRepeat.renderType(true).pipeline());
+            var repeatedVertices = vertices(additiveRepeat);
+            assertTrue(repeatedVertices.stream().anyMatch(v -> v.v() > 1));
+            assertEquals(0, alphaRepeat.vertexCount());
+
+            // Built-in slash texture is absent headlessly; its untextured route still proves
+            // bounded-slash extraction preserves blend. The textured route uses the same batch API.
+            var slashGeometry = slash.extract(camera, 0.6f, false);
+            var additiveSlash = slashGeometry.batch(null, true);
+            var alphaSlash = slashGeometry.batch(null, false);
+            assertTrue(additiveSlash.vertexCount() > 0);
+            assertEquals(0, alphaSlash.vertexCount());
+            assertSame(VfxGeometry.ADDITIVE_COLOR_PIPELINE, additiveSlash.renderType().pipeline());
+            var texturedSlash = slashGeometry.batch(RibbonTextures.SLASH, true);
+            assertSame(VfxGeometry.MESH_TEXTURED_ADDITIVE_PIPELINE, texturedSlash.renderType().pipeline());
+            assertSame(RenderTypes.entityTranslucentEmissive(RibbonTextures.SLASH), texturedSlash.renderType(true));
+
+            for (var mode : ShaderPackCompat.Mode.values()) {
+                ShaderPackCompat.setMode(mode);
+                ShaderPackCompat.setTestDetectorOverride(() -> mode == ShaderPackCompat.Mode.AUTO);
+                scrolling.extract(camera, 0.6f, false);
+                slash.extract(camera, 0.6f, false);
+                assertEquals(repeatedVertices, vertices(alphaRepeat), "original repeat UVs in " + mode);
+                assertEquals(0, additiveRepeat.vertexCount());
+                assertTrue(alphaSlash.vertexCount() > 0);
+                assertEquals(0, additiveSlash.vertexCount());
+            }
+        } finally {
+            ShaderPackCompat.resetForTest();
+        }
+    }
+
+    private static VfxPlayback additiveRibbon(String options) {
+        var def = VdfJsonReader.load("""
+                {"vdf_version":2,"id":"test:additive_ribbon","materials":{
+                  "flare":{"color":[1,1,1,0.7],"blend":"ADDITIVE","texture":"%s"}},
+                 "phases":{"active":{"duration":1.1,"elements":[
+                  {"id":"flare","duration":0.9,"material":"flare","path":{"kind":"LINEAR","from":[0,0.5,0],"to":[0,0.5,5]},
+                   "ribbon":{"facing":"SURFACE","spacing":0.12,"lifetime":0.6,"tileLength":0.2,%s}}
+                 ]}}}
+                """.formatted(TEX, options));
+        var playback = new VfxPlayback(1, Identifier.parse(def.id()), def, def.initialPhase(), false, -1, false,
+                Vec3.ZERO, VfxPlayback.Placement.fromYawPitch(0, 0), Map.of());
+        for (int i = 0; i < 10; i++) assertTrue(playback.tick(null));
+        return playback;
     }
 
     @Test

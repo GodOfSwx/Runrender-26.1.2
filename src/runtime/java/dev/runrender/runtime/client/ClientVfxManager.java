@@ -699,33 +699,49 @@ public final class ClientVfxManager {
         }
 
         var placement = VfxPlayback.Placement.horizontal(game.player.getYRot());
-        Vec3 screenRight = new Vec3(-placement.forward().z, 0.0, placement.forward().x);
         Vec3 center = game.player.getEyePosition().add(placement.forward().scale(distance));
-        Map<Integer, VfxPlayback> pending = new LinkedHashMap<>();
+        LinkedHashMap<Integer, VfxPlayback> started;
         try {
-            for (Spawn spawn : spawns) {
-                int id = nextLocalId + pending.size();
-                Vec3 origin = center.add(screenRight.scale(spawn.sideways()));
-                SkillDefinition def = VdfAssetCatalog.loadOrReload(game.getResourceManager(), spawn.asset());
-                pending.put(id, new VfxPlayback(
-                        id, spawn.asset(), def, isolatedPhase, loopIsolated,
-                        -1, false, origin, placement, Map.of()));
-            }
+            started = startCommandPreviews(game.getResourceManager(), center, placement, spawns, isolatedPhase, loopIsolated);
         } catch (IOException | RuntimeException failure) {
-            pending.values().forEach(VfxPlayback::stop);
             LOGGER.error("Could not load a RunRender preview", failure);
             source.sendFailure(Component.translatable("commands.runrender.demo.failed"));
             return 0;
         }
 
-        int firstId = nextLocalId;
+        activeWorld = game.level;
+        String ids = started.keySet().stream().map(String::valueOf).collect(Collectors.joining(", "));
+        source.sendSuccess(() -> Component.translatable("commands.runrender.preview.started", ids), false);
+        return started.firstEntry().getKey();
+    }
+
+    static LinkedHashMap<Integer, VfxPlayback> startCommandPreviews(
+            ResourceManager resources, Vec3 center, VfxPlayback.Placement placement, List<Spawn> spawns,
+            String isolatedPhase, boolean loopIsolated
+    ) throws IOException {
+        Vec3 screenRight = new Vec3(-placement.forward().z, 0.0, placement.forward().x);
+        var pending = new LinkedHashMap<Integer, VfxPlayback>();
+        try {
+            for (Spawn spawn : spawns) {
+                int id = nextLocalId + pending.size();
+                Vec3 origin = center.add(screenRight.scale(spawn.sideways()));
+                SkillDefinition def = VdfAssetCatalog.loadOrReload(resources, spawn.asset());
+                var candidate = new VfxPlayback(
+                        id, spawn.asset(), def, isolatedPhase, loopIsolated,
+                        -1, false, origin, placement, Map.of());
+                // START can record a failure without throwing. Include the candidate in rollback first.
+                pending.put(id, candidate);
+                candidate.throwIfFailed();
+            }
+        } catch (IOException | RuntimeException failure) {
+            pending.values().forEach(VfxPlayback::stop);
+            throw failure;
+        }
+
         nextLocalId += pending.size();
         LOCAL.putAll(pending);
-        rememberCommandPreview(firstId + pending.size() - 1);
-        activeWorld = game.level;
-        String ids = pending.keySet().stream().map(String::valueOf).collect(Collectors.joining(", "));
-        source.sendSuccess(() -> Component.translatable("commands.runrender.preview.started", ids), false);
-        return firstId;
+        rememberCommandPreview(nextLocalId - 1);
+        return pending;
     }
 
     private static int signalLocal(String signalName) {
@@ -1120,5 +1136,5 @@ public final class ClientVfxManager {
         }
     }
 
-    private record Spawn(Identifier asset, double sideways) {}
+    record Spawn(Identifier asset, double sideways) {}
 }

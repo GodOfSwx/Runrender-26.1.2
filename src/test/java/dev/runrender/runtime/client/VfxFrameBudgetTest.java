@@ -129,6 +129,50 @@ final class VfxFrameBudgetTest {
     }
 
     @Test
+    void flatRibbonAndTrailCountOnlyAdmittedQuadsAndKeepDropCharges() {
+        for (boolean surface : new boolean[]{false, true}) {
+            frame.reset();
+            assertTrue(frame.tryVertices(VfxFrameBudget.MAX_VERTICES - 8));
+            var g = new VfxGeometry(1);
+            g.begin(camera, frame);
+            var batch = g.batch(null);
+            g.plane(batch, 0, 0, 0, 1, 1, BASIS, 0, -1);
+            g.beginStrip();
+            int[] colors = {-1, 0, 0, -1, -1};
+            for (int i = 0; i < colors.length; i++) {
+                g.stripPoint(i, 1, 10, 0.15, colors[i], 0, 1, 0, i);
+            }
+            int emitted = surface ? g.finishSurfaceStrip(batch) : g.finishStrip(batch);
+            assertEquals(1, emitted, "only new vertices admitted to this batch count");
+            assertEquals(8, g.batchVertexCount());
+            assertEquals(2, g.droppedQuads(), "transparent gap is not an attempted quad");
+            assertEquals(VfxFrameBudget.MAX_VERTICES, frame.usedVertices());
+            assertTrue(frame.limited());
+        }
+    }
+
+    @Test
+    void crossStripKeepsPairsAtomicAndCountsAllVisibleDroppedPairs() {
+        assertTrue(frame.tryVertices(VfxFrameBudget.MAX_VERTICES - 12));
+        var g = new VfxGeometry(1);
+        g.begin(camera, frame);
+        var batch = g.batch(null);
+        g.beginStrip();
+        int[] colors = {-1, -1, 0, 0, -1};
+        for (int i = 0; i < colors.length; i++) {
+            g.stripPoint(i, 1, 10, 0.15, colors[i], 0, 1, 0, i);
+        }
+        assertEquals(2, g.finishCrossStrip(batch));
+        assertEquals(8, g.batchVertexCount(), "both planes of only the first segment fit");
+        assertEquals(4, g.droppedQuads(), "include the last visible pair, but not the transparent gap");
+        assertEquals(VfxFrameBudget.MAX_VERTICES - 4, frame.usedVertices());
+        assertTrue(frame.limited());
+        g.plane(batch, 0, 0, 0, 1, 1, BASIS, 0, -1);
+        assertEquals(12, g.batchVertexCount(), "the unused four vertices are available to other geometry");
+        assertEquals(VfxFrameBudget.MAX_VERTICES, frame.usedVertices());
+    }
+
+    @Test
     void glowAndArcOnlyCountAndDrawWholeSegments() {
         for (int remaining : new int[] {4, 20, 24, 28}) {
             frame.reset();

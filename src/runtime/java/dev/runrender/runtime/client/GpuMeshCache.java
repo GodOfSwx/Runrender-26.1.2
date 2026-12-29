@@ -243,10 +243,7 @@ final class GpuMeshCache {
 
                     drawOrder[validCount] = idx;
                     if (translucent) {
-                        double distSq = (double) draw.relX * draw.relX
-                                + (double) draw.relY * draw.relY
-                                + (double) draw.relZ * draw.relZ;
-                        drawSortKeys[validCount] = buildTranslucentSortKey(distSq, !negDet, gpuMesh.id);
+                        drawSortKeys[validCount] = buildTranslucentSortKey(SCRATCH_MODEL_VIEW, !negDet, gpuMesh.id);
                     } else {
                         drawSortKeys[validCount] = buildSortKey(
                                 pipelineRank(draw.additive, false, !negDet),
@@ -471,14 +468,16 @@ final class GpuMeshCache {
     }
 
     /**
-     * Builds a far-to-near sort key (rank 2) for semi-transparent meshes so nested crystal/glass shells
-     * always composite back-to-front without depth-buffer occlusion artifacts.
+     * Sort by the pivot's signed depth in the same model-view transform used to draw it.
+     * Spherical distance can reverse overlapping off-axis layers. A single pivot cannot
+     * perfectly order intersecting geometry.
      */
-    static long buildTranslucentSortKey(double distSq, boolean cull, int meshId) {
-        long distBucket = Math.clamp(Math.round(Math.sqrt(Math.max(0.0, distSq)) * 256.0), 0L, 0xFFFFFFL);
-        long invDist = 0xFFFFFFL - distBucket;
+    static long buildTranslucentSortKey(Matrix4fc modelView, boolean cull, int meshId) {
+        // The camera faces -Z; keep the 24-bit, 1/256-block depth field and the prior tie fields.
+        long depthBucket = Math.clamp(Math.round(-modelView.m32() * 256.0), -0x800000L, 0x7FFFFFL);
+        long invDepth = 0x7FFFFFL - depthBucket;
         return (2L << 61)
-                | (invDist << 37)
+                | (invDepth << 37)
                 | ((cull ? 0L : 1L) << 36)
                 | (meshId & 0xFFFFFFFFFL);
     }
@@ -510,8 +509,9 @@ final class GpuMeshCache {
                 || (draw.dissolve > 0.0f && draw.mesh.inverseHeight() == 0.0f)) return true;
         // Only plain SimpleTexture reliably samples the named resource as-is. A mod can bind a
         // dynamic or transformed texture under the same ID; never infer its alpha from unrelated bytes.
+        // When a compatible PNG exceeds the probe budget, avoid writing depth for possible partial alpha.
         return draw.texture != null && bound.getClass() == SimpleTexture.class
-                && ObjMeshCache.hasTranslucentTexels(resources, ((SimpleTexture) bound).resourceId());
+                && ObjMeshCache.textureAlpha(resources, ((SimpleTexture) bound).resourceId()).needsTranslucentPass();
     }
 
     static RenderPipeline selectPipeline(boolean additive, boolean translucent, boolean cull) {

@@ -10,11 +10,14 @@ import net.minecraft.util.PngInfo;
 import org.slf4j.Logger;
 
 import java.io.IOException;
+import java.io.PushbackInputStream;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.CRC32;
 
 /** Thread-safe cache of baked {@link ObjMesh} instances resolved from client resource packs. */
 public final class ObjMeshCache {
@@ -22,10 +25,12 @@ public final class ObjMeshCache {
     // Bound both the encoded input and the decoded RGBA image on the first texture bind.
     private static final int MAX_ALPHA_PROBE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_ALPHA_PROBE_PIXELS = 1024 * 1024;
+    private static final int PNG_HEADER_BYTES = 33; // signature and complete IHDR chunk
+    private static final int PNG_CHUNK_HEADER_BYTES = 8;
     private static volatile Generation generation = new Generation();
+    private static volatile Map<Identifier, TextureAlpha> textureAlphas = new ConcurrentHashMap<>();
 
     private static final class Generation {
-        final Map<Identifier, Boolean> translucent = new ConcurrentHashMap<>();
         final Map<Identifier, ObjMesh> normal = new ConcurrentHashMap<>();
         final Map<Identifier, ObjMesh> flipped = new ConcurrentHashMap<>();
         final Map<Identifier, Map<String, Optional<Identifier>>> textures = new ConcurrentHashMap<>();
@@ -34,6 +39,12 @@ public final class ObjMeshCache {
     private ObjMeshCache() {}
 
     public static void clear() {
+        textureAlphas = new ConcurrentHashMap<>();
+        clearMeshes();
+    }
+
+    /** Refresh OBJ contents and aliases without changing the bound textures' alpha cache. */
+    static void clearMeshes() {
         // In-flight loads may finish, but hits, misses and aliases stay in the retired maps.
         generation = new Generation();
         GpuMeshCache.clear();
@@ -49,30 +60,91 @@ public final class ObjMeshCache {
         return current.normal.size() + current.flipped.size();
     }
 
-    /** One classification per pack generation, shared by explicit and OBJ map_Kd textures. */
-    static boolean hasTranslucentTexels(ResourceProvider resources, Identifier id) {
-        var cache = generation.translucent;
-        Boolean cached = cache.get(id);
+    enum TextureAlpha {
+        OPAQUE_OR_CUTOUT, TRANSLUCENT, OVER_BUDGET, UNAVAILABLE;
+
+        boolean needsTranslucentPass() {
+            return this == TRANSLUCENT || this == OVER_BUDGET;
+        }
+    }
+
+    /** Shared by explicit and OBJ map_Kd textures; a VDF-only refresh does not change this cache. */
+    static TextureAlpha textureAlpha(ResourceProvider resources, Identifier id) {
+        var cache = textureAlphas;
+        TextureAlpha cached = cache.get(id);
         if (cached != null) return cached;
-        // Construct the capturing loader only on a miss. Retired loads cannot populate the next generation.
+        // The first probe reads the pack, not the uploaded pixels. Editing a PNG after vanilla
+        // loaded it but before this probe still needs a real pack reload to bring both into sync.
+        // Retired loads can finish but cannot populate the new texture cache.
         return cache.computeIfAbsent(id, key -> probeAlpha(resources, key));
     }
 
-    private static boolean probeAlpha(ResourceProvider resources, Identifier id) {
-        try (var input = resources.open(id)) {
+    private static TextureAlpha probeAlpha(ResourceProvider resources, Identifier id) {
+        try (var input = new PushbackInputStream(resources.open(id), PNG_HEADER_BYTES)) {
+            byte[] header = input.readNBytes(PNG_HEADER_BYTES);
+            if (header.length != PNG_HEADER_BYTES) return TextureAlpha.UNAVAILABLE;
+            var info = PngInfo.fromBytes(header);
+            int bitDepth = Byte.toUnsignedInt(header[24]);
+            int colorType = Byte.toUnsignedInt(header[25]);
+            if (info.width() <= 0 || info.height() <= 0 || !validPngDepth(colorType, bitDepth)
+                    || !validPngHeaderCrc(header)
+                    || header[26] != 0 || header[27] != 0 || (header[28] != 0 && header[28] != 1)) {
+                return TextureAlpha.UNAVAILABLE;
+            }
+            // Grayscale and RGB have no alpha channel; PNG tRNS can only mark one sample
+            // value fully transparent for these color types. Indexed tRNS can encode partial alpha.
+            if (colorType == 0 || colorType == 2) return TextureAlpha.OPAQUE_OR_CUTOUT;
+            if ((long) info.width() * info.height() > MAX_ALPHA_PROBE_PIXELS) {
+                return classifyOverBudget(input.readNBytes(PNG_CHUNK_HEADER_BYTES), 0, colorType);
+            }
+
+            input.unread(header);
             byte[] bytes = input.readNBytes(MAX_ALPHA_PROBE_BYTES + 1);
-            if (bytes.length > MAX_ALPHA_PROBE_BYTES) return false;
-            var info = PngInfo.fromBytes(bytes);
-            if (info.width() <= 0 || info.height() <= 0
-                    || (long) info.width() * info.height() > MAX_ALPHA_PROBE_PIXELS) return false;
+            if (bytes.length > MAX_ALPHA_PROBE_BYTES) return classifyOverBudget(bytes, PNG_HEADER_BYTES, colorType);
             try (var image = NativeImage.read(bytes)) {
                 // Alpha 0/255 alone is a cutout: the shader already discards the holes.
-                return image.computeTransparency().hasTranslucent();
+                return image.computeTransparency().hasTranslucent()
+                        ? TextureAlpha.TRANSLUCENT : TextureAlpha.OPAQUE_OR_CUTOUT;
             }
         } catch (IOException | RuntimeException ignored) {
             // Missing, unsupported or unreadable pack resources retain the original tint-only policy.
-            return false;
+            return TextureAlpha.UNAVAILABLE;
         }
+    }
+
+    private static boolean validPngDepth(int colorType, int bitDepth) {
+        return switch (colorType) {
+            case 0 -> bitDepth == 1 || bitDepth == 2 || bitDepth == 4 || bitDepth == 8 || bitDepth == 16;
+            case 2, 4, 6 -> bitDepth == 8 || bitDepth == 16;
+            case 3 -> bitDepth == 1 || bitDepth == 2 || bitDepth == 4 || bitDepth == 8;
+            default -> false;
+        };
+    }
+
+    private static boolean validPngHeaderCrc(byte[] header) {
+        var crc = new CRC32();
+        crc.update(header, 12, 17); // IHDR type and data, excluding length and stored CRC
+        return (int) crc.getValue() == ByteBuffer.wrap(header).getInt(29);
+    }
+
+    /** Conservative from bounded metadata, not a claim that the unexamined image is valid. */
+    private static TextureAlpha classifyOverBudget(byte[] bytes, int offset, int colorType) {
+        if (bytes.length < offset + PNG_CHUNK_HEADER_BYTES) return TextureAlpha.UNAVAILABLE;
+        var next = ByteBuffer.wrap(bytes, offset, PNG_CHUNK_HEADER_BYTES);
+        int length = next.getInt();
+        int type = next.getInt();
+        if (length < 0 || (bytes[offset + 6] & 0x20) != 0) return TextureAlpha.UNAVAILABLE;
+        for (int i = offset + 4; i < offset + 8; i++) {
+            int letter = bytes[i] | 0x20;
+            if (letter < 'a' || letter > 'z') return TextureAlpha.UNAVAILABLE;
+        }
+        if ((bytes[offset + 4] & 0x20) != 0) return TextureAlpha.OVER_BUDGET; // ancillary chunk
+        boolean validFirstCritical = switch (type) {
+            case 0x49444154 -> colorType != 3; // IDAT: indexed PNG requires PLTE first
+            case 0x504c5445 -> colorType != 4 && length >= 3 && length <= 768 && length % 3 == 0; // PLTE
+            default -> false;
+        };
+        return validFirstCritical ? TextureAlpha.OVER_BUDGET : TextureAlpha.UNAVAILABLE;
     }
 
     public static Identifier resolveDefaultTexture(ResourceManager rm, Identifier objId, String mapKd) {

@@ -8,6 +8,7 @@ import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceProvider;
 import net.minecraft.util.ARGB;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Matrix4f;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -16,9 +17,12 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
+import java.util.zip.CRC32;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -42,6 +46,7 @@ final class GpuMeshTextureAlphaTest {
         var camera = new CameraRenderState();
         for (int z : new int[]{-5, 5}) {
             camera.pos = new Vec3(0, 0, z);
+            var view = new Matrix4f().rotationY(z < 0 ? (float) Math.PI : 0f);
             var geometry = effect.extract(camera, 1, true);
             assertEquals(2, geometry.gpuMeshDrawCount());
             int[] order = {0, 1};
@@ -57,12 +62,31 @@ final class GpuMeshTextureAlphaTest {
                     assertFalse(pipeline.getDepthStencilState().writeDepth());
                     assertEquals(cull, pipeline.isCull());
                 }
-                keys[i] = GpuMeshCache.buildTranslucentSortKey(draw.relX * draw.relX + draw.relZ * draw.relZ, true, 1);
+                var modelView = new Matrix4f(view).translate(draw.relX, draw.relY, draw.relZ);
+                keys[i] = GpuMeshCache.buildTranslucentSortKey(modelView, true, 1);
             }
             GpuMeshCache.sortDrawOrder(order, keys, 2);
             assertArrayEquals(z < 0 ? new int[]{1, 0} : new int[]{0, 1}, order);
         }
         assertEquals(1, opens);
+    }
+
+    @Test void offAxisLayersSortBySignedViewDepthRatherThanSphericalDistance() {
+        var near = new Matrix4f().translation(12, 0, -10);
+        var far = new Matrix4f().translation(0, 0, -12);
+        var behind = new Matrix4f().translation(-20, 0, 30);
+        var view = new Matrix4f();
+        for (int turn = 0; turn < 2; turn++) {
+            if (turn != 0) view.rotationY((float) (Math.PI / 2));
+            int[] order = {0, 1, 2};
+            long[] keys = {
+                    GpuMeshCache.buildTranslucentSortKey(new Matrix4f(view).mul(near), true, 1),
+                    GpuMeshCache.buildTranslucentSortKey(new Matrix4f(view).mul(far), true, 1),
+                    GpuMeshCache.buildTranslucentSortKey(new Matrix4f(view).mul(behind), true, 1)
+            };
+            GpuMeshCache.sortDrawOrder(order, keys, keys.length);
+            assertArrayEquals(turn == 0 ? new int[]{1, 0, 2} : new int[]{0, 1, 2}, order);
+        }
     }
 
     @Test void opaqueAndCutoutKeepDepthAndReloadInvalidatesPositiveAndNegativeResults() throws IOException {
@@ -98,14 +122,73 @@ final class GpuMeshTextureAlphaTest {
         assertEquals(0, opens);
     }
 
+    @Test void oversizedAlphaCapableTextureUsesReadOnlyDepthButRgbDoesNot() throws IOException {
+        var draw = opaqueDraw();
+        var rgba = new BufferedImage(2048, 1024, BufferedImage.TYPE_INT_ARGB);
+        rgba.setRGB(0, 0, 0x80ffffff);
+        var alphaResources = texture(png(rgba));
+        assertEquals(ObjMeshCache.TextureAlpha.OVER_BUDGET, ObjMeshCache.textureAlpha(alphaResources, GLASS));
+        boolean translucent = GpuMeshCache.needsTranslucentPass(draw, bound, alphaResources);
+        assertTrue(translucent);
+        assertFalse(GpuMeshCache.selectPipeline(false, translucent, true).getDepthStencilState().writeDepth());
+        assertEquals(1, opens);
+
+        ObjMeshCache.clear();
+        var rgb = new BufferedImage(2048, 1024, BufferedImage.TYPE_INT_RGB);
+        var rgbResources = texture(png(rgb));
+        assertEquals(ObjMeshCache.TextureAlpha.OPAQUE_OR_CUTOUT, ObjMeshCache.textureAlpha(rgbResources, GLASS));
+        translucent = GpuMeshCache.needsTranslucentPass(draw, bound, rgbResources);
+        assertFalse(translucent);
+        assertTrue(GpuMeshCache.selectPipeline(false, translucent, true).getDepthStencilState().writeDepth());
+        assertEquals(2, opens);
+    }
+
+    @Test void alphaCapablePngOverEncodedBudgetUsesTheSameConservativePath() throws IOException {
+        byte[] source = png(102);
+        int header = 33;
+        int chunkBytes = 4 * 1024 * 1024;
+        byte[] expanded = new byte[source.length + chunkBytes + 12];
+        var out = ByteBuffer.wrap(expanded);
+        out.put(source, 0, header).putInt(chunkBytes);
+        int crcStart = out.position();
+        out.putInt(0x72725061); // rrPa: private, safe-to-copy ancillary chunk
+        out.position(out.position() + chunkBytes);
+        var crc = new CRC32();
+        crc.update(expanded, crcStart, chunkBytes + 4);
+        out.putInt((int) crc.getValue()).put(source, header, source.length - header);
+
+        var resources = texture(expanded);
+        assertEquals(ObjMeshCache.TextureAlpha.OVER_BUDGET, ObjMeshCache.textureAlpha(resources, GLASS));
+        assertTrue(GpuMeshCache.needsTranslucentPass(opaqueDraw(), bound, resources));
+        assertEquals(1, opens);
+    }
+
     @Test void badResourceRetainsTintOnlyPolicyUntilReload() throws IOException {
         var draw = opaqueDraw();
-        assertFalse(GpuMeshCache.needsTranslucentPass(draw, bound, texture(new byte[]{1, 2, 3})));
+        var invalid = texture(new byte[]{1, 2, 3});
+        assertEquals(ObjMeshCache.TextureAlpha.UNAVAILABLE, ObjMeshCache.textureAlpha(invalid, GLASS));
+        assertFalse(GpuMeshCache.needsTranslucentPass(draw, bound, invalid));
         var valid = texture(png(102));
         assertFalse(GpuMeshCache.needsTranslucentPass(draw, bound, valid));
         ObjMeshCache.clear();
         assertTrue(GpuMeshCache.needsTranslucentPass(draw, bound, valid));
         assertEquals(2, opens);
+    }
+
+    @Test void oversizedHeaderOnlyAndMalformedPngsRetainTintOnlyPolicy() throws IOException {
+        byte[] valid = png(new BufferedImage(1025, 1024, BufferedImage.TYPE_INT_ARGB));
+        byte[] headerOnly = Arrays.copyOf(valid, 33);
+        byte[] badCrc = valid.clone();
+        badCrc[32] ^= 1;
+        byte[] badChunk = valid.clone();
+        badChunk[37] = '!';
+        for (byte[] malformed : new byte[][]{headerOnly, badCrc, badChunk}) {
+            ObjMeshCache.clear();
+            var resources = texture(malformed);
+            assertEquals(ObjMeshCache.TextureAlpha.UNAVAILABLE, ObjMeshCache.textureAlpha(resources, GLASS));
+            assertFalse(GpuMeshCache.needsTranslucentPass(opaqueDraw(), bound, resources));
+        }
+        assertEquals(3, opens);
     }
 
     private static String readFixture(String relative) throws IOException {
@@ -136,6 +219,10 @@ final class GpuMeshTextureAlphaTest {
     private static byte[] png(int... alpha) throws IOException {
         var image = new BufferedImage(alpha.length, 1, BufferedImage.TYPE_INT_ARGB);
         for (int x = 0; x < alpha.length; x++) image.setRGB(x, 0, alpha[x] << 24 | 0x00ffffff);
+        return png(image);
+    }
+
+    private static byte[] png(BufferedImage image) throws IOException {
         var bytes = new ByteArrayOutputStream();
         assertTrue(ImageIO.write(image, "png", bytes));
         return bytes.toByteArray();

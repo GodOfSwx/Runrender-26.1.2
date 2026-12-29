@@ -50,15 +50,23 @@ final class AuxiliaryWorldLifecycleTest {
     }
 
     private void seedTether(ClientLevel level) {
-        ClientEntityAttachedVfx.tick(level);
-        ClientEntityAttachedVfx.onDynamicTether(new EnginePayloads.DynamicTetherCue(
-                7, -1, -1, 0, 65, 0, 3, 65, 2, -1, -1, .1f, .3f, 2, EnginePayloads.TETHER_CHAIN_ENERGY));
+        startTether(level, 2);
         ClientEntityAttachedVfx.tick(level);
         assertTrue(tetherVertices(level) > 0);
     }
 
+    private void startTether(ClientLevel level, float duration) {
+        ClientEntityAttachedVfx.tick(level);
+        ClientEntityAttachedVfx.onDynamicTether(new EnginePayloads.DynamicTetherCue(
+                7, -1, -1, 0, 65, 0, 3, 65, 2, -1, -1, .1f, .3f, duration, EnginePayloads.TETHER_CHAIN_ENERGY));
+    }
+
     private int tetherVertices(ClientLevel level) {
-        var geometry = ClientEntityAttachedVfx.extract(level, camera, .5f, new VfxFrameBudget());
+        return tetherVertices(level, .5f);
+    }
+
+    private int tetherVertices(ClientLevel level, float fraction) {
+        var geometry = ClientEntityAttachedVfx.extract(level, camera, fraction, new VfxFrameBudget());
         return geometry == null ? 0 : geometry.batchVertexCount();
     }
 
@@ -72,6 +80,33 @@ final class AuxiliaryWorldLifecycleTest {
     private int terrainVertices(ClientLevel level, List<VfxGeometry> lights) {
         var geometry = ClientTerrainEffects.extract(level, camera, .5f, lights, new VfxFrameBudget());
         return geometry == null ? 0 : geometry.batchVertexCount();
+    }
+
+    @Test
+    void subTickAndOneTickTethersRenderBeforeTheirEnd() {
+        for (float duration : new float[]{.04f, .05f}) {
+            ClientEntityAttachedVfx.clear();
+            startTether(oldLevel, duration);
+            assertEquals(0, tetherVertices(oldLevel), "no pre-tick flash");
+            ClientEntityAttachedVfx.tick(oldLevel);
+            assertTrue(tetherVertices(oldLevel) > 0, "cue renders at 25 ms of " + duration + " s");
+            assertEquals(0, tetherVertices(oldLevel, 1), "no geometry past the cue's end");
+            ClientEntityAttachedVfx.tick(oldLevel);
+            assertEquals(0, tetherVertices(oldLevel), "no lingering geometry in the next interval");
+            ClientEntityAttachedVfx.tick(oldLevel);
+            assertEquals(0, ClientEntityAttachedVfx.activeTetherCountForTest());
+        }
+    }
+
+    @Test
+    void finalTetherIntervalFadesUnlessExplicitlyStopped() {
+        startTether(oldLevel, .12f);
+        for (int i = 0; i < 3; i++) ClientEntityAttachedVfx.tick(oldLevel);
+        assertTrue(tetherVertices(oldLevel, .2f) > 0, "110 ms is still part of the fade");
+        assertEquals(0, tetherVertices(oldLevel, .8f), "140 ms is outside the cue");
+        ClientEntityAttachedVfx.onDynamicTether(EnginePayloads.DynamicTetherCue.stop(7));
+        assertEquals(0, tetherVertices(oldLevel, .2f), "explicit STOP does not leave a pending fade");
+        assertEquals(0, ClientEntityAttachedVfx.activeTetherCountForTest());
     }
 
     @Test

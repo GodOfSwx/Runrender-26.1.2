@@ -144,6 +144,7 @@ public final class VfxGeometry {
     private final QuadBatch untexturedAdditiveCapsule = new QuadBatch(this, ADDITIVE_CAPSULE);
     private final Map<Identifier, QuadBatch> batches = new LinkedHashMap<>();
     private final Map<Identifier, QuadBatch> repeatingRibbonBatches = new LinkedHashMap<>();
+    private final Map<Identifier, QuadBatch> repeatingAdditiveRibbonBatches = new LinkedHashMap<>();
     private QuadBatch[] drawOrder;
     private final Vector3f right = new Vector3f(), up = new Vector3f();
     private final Vector3d tangent = new Vector3d(), side = new Vector3d(), previousSide = new Vector3d(), tubeBinormal = new Vector3d();
@@ -241,21 +242,32 @@ public final class VfxGeometry {
     }
 
     QuadBatch repeatingRibbonBatch(Identifier texture) {
-        if (texture == null) return untexturedAlpha;
-        QuadBatch existing = repeatingRibbonBatches.get(texture);
+        return repeatingRibbonBatch(texture, false);
+    }
+
+    QuadBatch repeatingRibbonBatch(Identifier texture, boolean additive) {
+        if (texture == null) return batch(null, additive);
+        var target = additive ? repeatingAdditiveRibbonBatches : repeatingRibbonBatches;
+        QuadBatch existing = target.get(texture);
         if (existing != null) return existing;
-        // Vanilla translucent/emissive path. Only the sampler binding differs; loading another
-        // custom pipeline would forfeit the shared Iris path for this deliberately optional style.
-        RenderSetup setup = RenderSetup.builder(RenderPipelines.ENTITY_TRANSLUCENT_EMISSIVE)
+        var other = (additive ? repeatingRibbonBatches : repeatingAdditiveRibbonBatches).get(texture);
+        // Share the original vanilla repeat type even if both blend modes use the same texture.
+        RenderType vanilla = other == null ? createRepeatingRibbonType(texture, false) : other.vanillaType;
+        RenderType custom = additive ? createRepeatingRibbonType(texture, true) : vanilla;
+        QuadBatch batch = new QuadBatch(this, custom, vanilla);
+        target.put(texture, batch);
+        return batch;
+    }
+
+    private static RenderType createRepeatingRibbonType(Identifier texture, boolean additive) {
+        // Reuse the registered additive entity pipeline; both routes still repeat V and clamp U.
+        var setup = RenderSetup.builder(additive ? MESH_TEXTURED_ADDITIVE_PIPELINE : RenderPipelines.ENTITY_TRANSLUCENT_EMISSIVE)
                 .withTexture("Sampler0", texture,
                         () -> ribbonRepeatSampler(RenderSystem.getSamplerCache()))
-                .useOverlay()
-                .sortOnUpload()
-                .createRenderSetup();
-        RenderType repeat = RenderType.create("runrender_ribbon_repeat", setup);
-        QuadBatch batch = new QuadBatch(this, repeat, repeat);
-        repeatingRibbonBatches.put(texture, batch);
-        return batch;
+                .useOverlay();
+        if (!additive) setup.sortOnUpload();
+        return RenderType.create(additive ? "runrender_ribbon_repeat_additive" : "runrender_ribbon_repeat",
+                setup.createRenderSetup());
     }
 
     static GpuSampler ribbonRepeatSampler(SamplerCache samplers) {
@@ -324,7 +336,7 @@ public final class VfxGeometry {
     private QuadBatch[] drawBatches() {
         // Texture maps are append-only for the lifetime of a playback. Keep the blend order on cache growth.
         int size = 5 + meshTexturedSolidBatches.size() + batches.size() + meshTexturedAdditiveBatches.size()
-                + repeatingRibbonBatches.size();
+                + repeatingRibbonBatches.size() + repeatingAdditiveRibbonBatches.size();
         if (drawOrder == null || drawOrder.length != size) {
             var order = new ArrayList<QuadBatch>(size);
             order.add(untexturedMeshSolid);
@@ -334,6 +346,7 @@ public final class VfxGeometry {
             order.addAll(batches.values());
             order.addAll(repeatingRibbonBatches.values());
             order.addAll(meshTexturedAdditiveBatches.values());
+            order.addAll(repeatingAdditiveRibbonBatches.values());
             order.add(untexturedAdditive);
             order.add(untexturedAdditiveCapsule);
             drawOrder = order.toArray(QuadBatch[]::new);
@@ -860,16 +873,15 @@ public final class VfxGeometry {
 
     private int finishStrip(QuadBatch batch, boolean surfaceAligned) {
         if (!computeStripOffsets(surfaceAligned)) return 0;
-        int quads = 0;
+        int start = batch.vertexCount;
         for (int row = 0; row < stripSize - 1; row++) {
             if (ARGB.alpha(stripColors[row]) == 0 && ARGB.alpha(stripColors[row + 1]) == 0) continue;
             edge(batch, row, -1);
             edge(batch, row, 1);
             edge(batch, row + 1, 1);
             edge(batch, row + 1, -1);
-            quads++;
         }
-        return quads;
+        return (batch.vertexCount - start) / 4;
     }
 
     /** Two perpendicular, camera-independent planes following a minimal-rotation tangent frame. */
@@ -877,7 +889,7 @@ public final class VfxGeometry {
         if (stripSize < 2) return 0;
         int steps = Math.min(stripSize - 1, RibbonSpline.MAX_OUTPUT_POINTS - 1);
         int prevRow = 0;
-        int quads = 0;
+        int start = batch.vertexCount;
         for (int k = 0; k <= steps; k++) {
             int row = (int) ((long) k * (stripSize - 1) / steps);
             int i = row * 7;
@@ -919,8 +931,14 @@ public final class VfxGeometry {
                 if (canEmitShape(8)) {
                     crossQuad(batch, prevRow, row, crossPreviousA, side);
                     crossQuad(batch, prevRow, row, crossPreviousB, tubeBinormal);
-                    quads += 2;
                 } else {
+                    // Both planes of the failed pair were counted by canEmitShape.
+                    // Later visible pairs also cannot fit; count them without geometry work.
+                    for (int next = k + 1; next <= steps; next++) {
+                        int nextRow = (int) ((long) next * (stripSize - 1) / steps);
+                        if (ARGB.alpha(stripColors[row] | stripColors[nextRow]) != 0) droppedVertices += 8;
+                        row = nextRow;
+                    }
                     break;
                 }
             }
@@ -928,7 +946,7 @@ public final class VfxGeometry {
             crossPreviousB.set(tubeBinormal);
             prevRow = row;
         }
-        return quads;
+        return (batch.vertexCount - start) / 4;
     }
 
     private void crossQuad(QuadBatch batch, int prev, int next, Vector3d a, Vector3d b) {
@@ -1857,7 +1875,7 @@ public final class VfxGeometry {
             if (batch.vertexCount == 0) continue;
             if (vanilla) {
                 // Iris recognizes the entity pipeline but not debug_quads or our color-only pipelines.
-                RenderType type = batch.vanillaType;
+                RenderType type = batch.renderType(true);
                 if (type == null) {
                     GpuMeshCache.ensureWhiteTexture(Minecraft.getInstance());
                     type = VANILLA_COLOR;
@@ -1904,6 +1922,12 @@ public final class VfxGeometry {
 
         RenderType renderType() {
             return renderType;
+        }
+        RenderType renderType(boolean vanilla) {
+            return vanilla ? vanillaType : renderType;
+        }
+        int vertexCount() {
+            return vertexCount;
         }
         private final boolean textured;
         private final RenderType vanillaType;

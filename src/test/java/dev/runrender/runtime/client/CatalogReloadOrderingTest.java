@@ -4,19 +4,25 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.resources.PreparableReloadListener;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
+import net.minecraft.server.packs.resources.ResourceProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -84,6 +90,41 @@ final class CatalogReloadOrderingTest {
     }
 
     @Test
+    void workbenchReloadRetainsTextureAlphaUntilThePackActuallyReloads() throws Exception {
+        var texture = Identifier.parse("demo:textures/mesh.png");
+        var opens = new AtomicInteger();
+        var uploaded = pngTexture(texture, 0x80ffffff, opens);
+        var editedOnDisk = pngTexture(texture, 0xffffffff, opens);
+        assertEquals(ObjMeshCache.TextureAlpha.TRANSLUCENT, ObjMeshCache.textureAlpha(uploaded, texture));
+        ObjMeshCache.putForTest(ID, false, ObjMesh.EMPTY);
+
+        assertNotNull(Pending.start("workbench").finish());
+        assertEquals(0, ObjMeshCache.cachedMeshCountForTest(), "Workbench still refreshes OBJ meshes");
+        assertEquals(ObjMeshCache.TextureAlpha.TRANSLUCENT, ObjMeshCache.textureAlpha(editedOnDisk, texture));
+        assertEquals(1, opens.get(), "No PNG reprobe before Minecraft reloads its textures");
+
+        VdfAssetCatalog.createReloadListener().reload(new PreparableReloadListener.SharedState(catalog("pack")),
+                Runnable::run, READY, Runnable::run).join();
+        assertEquals(ObjMeshCache.TextureAlpha.OPAQUE_OR_CUTOUT, ObjMeshCache.textureAlpha(editedOnDisk, texture));
+        assertEquals(2, opens.get(), "Pack reload invalidates the old alpha classification");
+    }
+
+    private static ResourceProvider pngTexture(Identifier texture, int argb, AtomicInteger opens) throws IOException {
+        var image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+        image.setRGB(0, 0, argb);
+        var output = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(image, "png", output));
+        byte[] png = output.toByteArray();
+        return id -> {
+            assertEquals(texture, id);
+            return Optional.of(new Resource(null, () -> {
+                opens.incrementAndGet();
+                return new ByteArrayInputStream(png);
+            }));
+        };
+    }
+
+    @Test
     void failedLatestScanKeepsPreviousSnapshotAndDoesNotReviveOlderRequests() throws InterruptedException {
         VdfAssetCatalog.reload(catalog("current"));
         long before = VdfAssetCatalog.generation();
@@ -125,6 +166,24 @@ final class CatalogReloadOrderingTest {
         old.join();
         assertEquals("fresh", VdfAssetCatalog.entry(ID).phases().getFirst());
         assertEquals(generation, VdfAssetCatalog.generation());
+    }
+
+    @Test
+    void unchangedSingleAssetPreviewDoesNotRetirePendingWorkbenchReload() throws Exception {
+        VdfAssetCatalog.reload(catalog("show"));
+        var original = VdfAssetCatalog.entry(ID);
+        long generation = VdfAssetCatalog.generation();
+        var pending = Pending.start("refreshed");
+
+        assertSame(original.definition(), VdfAssetCatalog.loadOrReload(VdfAssetCatalogTest.singleResource(VDF), ID));
+        assertSame(original, VdfAssetCatalog.entry(ID));
+        assertEquals(generation, VdfAssetCatalog.generation());
+
+        var refreshed = pending.finish();
+        assertNotNull(refreshed);
+        assertEquals(generation + 1, refreshed.generation());
+        assertSame(refreshed.byId().get(ID), VdfAssetCatalog.entry(ID));
+        assertEquals("refreshed", VdfAssetCatalog.entry(ID).phases().getFirst());
     }
 
     @Test
