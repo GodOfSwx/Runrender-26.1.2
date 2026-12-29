@@ -187,7 +187,7 @@ final class EngineHudSync {
         }
         if (dockChanged) {
             syncDock(st, player, SkillCatalog.orderedIds(), dock.selectedIndex(), st.combos.active(id, now),
-                    st.sustains.active(id), now);
+                    st.sustains.active(id), now, statusFlags(st, id, now));
         }
         var sent = st.sentPreviews.get(id);
         if (sent != null && sent.dynamic()) {
@@ -280,8 +280,42 @@ final class EngineHudSync {
         if (shouldSendHud(st, playerId, hud)) {
             PacketDistributor.sendToPlayer(player, hud);
         }
-        syncDock(st, player, order, Math.max(0, idx - 1), activeCombo, activeSustain, now);
+        syncDock(st, player, order, Math.max(0, idx - 1), activeCombo, activeSustain, now, statusFlags(st, playerId, now));
         syncPreview(st, player, spec, now);
+    }
+
+    static void syncStatusDockIfChanged(EngineServerState st, ServerPlayer player, long now) {
+        if (player.connection == null) return;
+        UUID id = player.getUUID();
+        int flags = statusFlags(st, id, now);
+        var previous = st.sentDocks.get(id);
+        if (flags == (previous != null ? previous.statusFlags() : 0)) return;
+        List<String> order = SkillCatalog.orderedIds();
+        String selected = getSelectedSkillId(st, id);
+        int selectedIndex = Math.max(0, order.indexOf(selected));
+        var combo = st.combos.active(id, now);
+        var lastHud = st.sentHuds.get(id);
+        var skill = SkillCatalog.get(selected);
+        if (lastHud != null && skill != null && selected.equals(lastHud.activeSkillId())) {
+            int step = skill.comboChain().enabled() && combo != null && selected.equals(combo.skillId())
+                    ? combo.nextStepFor(skill.comboChain()) : 0;
+            if (lastHud.cooldownTotalTicks() != EngineExprSupport.evalCooldownTicks(st, skill, player, step, now)) {
+                // A CC status can also change the selected cooldown. Updating only the dock would
+                // hide that change from the periodic quote check, which compares against the dock.
+                syncHud(st, player, "", now);
+                return;
+            }
+        }
+        // Recompute the dock instead of resending old relative cooldowns. Leave HudSync feedback alone.
+        syncDock(st, player, order, selectedIndex, combo, st.sustains.active(id), now, flags);
+    }
+
+    private static int statusFlags(EngineServerState st, UUID id, long now) {
+        int flags = 0;
+        if (st.status.isStunned(id, now)) flags |= EnginePayloads.STATUS_STUN_BIT;
+        if (st.status.isSilenced(id, now)) flags |= EnginePayloads.STATUS_SILENCE_BIT;
+        if (st.status.isRooted(id, now)) flags |= EnginePayloads.STATUS_ROOT_BIT;
+        return flags;
     }
 
     private static void syncPreview(EngineServerState st, ServerPlayer player, SkillSpec spec, long now) {
@@ -340,7 +374,8 @@ final class EngineHudSync {
             int selectedZeroBased,
             dev.runrender.engine.rules.ComboChainTracker.ActiveCombo activeCombo,
             dev.runrender.engine.rules.SustainTracker.ActiveSustain activeSustain,
-            long now
+            long now,
+            int statusFlags
     ) {
         UUID playerId = player.getUUID();
         int total = order.size();
@@ -381,11 +416,6 @@ final class EngineHudSync {
             passives.add(new EnginePayloads.PassiveSlotHud(pSpec.id(), pSpec.displayName(), maxRem, maxTot));
         }
         st.hudPassivesScratch.clear();
-
-        int statusFlags = 0;
-        if (st.status.isStunned(playerId, now)) statusFlags |= EnginePayloads.STATUS_STUN_BIT;
-        if (st.status.isSilenced(playerId, now)) statusFlags |= EnginePayloads.STATUS_SILENCE_BIT;
-        if (st.status.isRooted(playerId, now)) statusFlags |= EnginePayloads.STATUS_ROOT_BIT;
 
         var dock = new EnginePayloads.DockSync(slots, selectedZeroBased, winOffset, total, passives, statusFlags);
         if (!dock.equals(st.sentDocks.get(playerId))) {

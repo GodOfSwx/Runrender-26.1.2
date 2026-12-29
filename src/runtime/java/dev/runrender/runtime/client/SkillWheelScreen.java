@@ -49,7 +49,7 @@ public final class SkillWheelScreen extends Screen {
     private List<Slot<EnginePayloads.SkillOption>> slots = List.of();
 
     private final long openedAtMs;
-    private boolean awaitingHoldRelease;
+    private final SkillWheelActivation activation;
     private int scrollSelected = -1;
     private double lastMouseX;
     private double lastMouseY;
@@ -58,7 +58,7 @@ public final class SkillWheelScreen extends Screen {
     public SkillWheelScreen(boolean keyCurrentlyHeld) {
         super(Component.translatable("screen.runrender.skill_wheel.title"));
         this.openedAtMs = System.currentTimeMillis();
-        this.awaitingHoldRelease = keyCurrentlyHeld;
+        this.activation = new SkillWheelActivation(keyCurrentlyHeld);
     }
 
     @Override
@@ -99,9 +99,9 @@ public final class SkillWheelScreen extends Screen {
             onClose();
             return;
         }
-        if (awaitingHoldRelease && !EngineClientInput.isWheelKeyPhysicallyDown(minecraft)) {
-            handleWheelKeyRelease();
-        }
+        boolean focused = minecraft.isWindowActive();
+        applyActivation(activation.poll(focused,
+                focused && activation.keyDown() && EngineClientInput.isWheelKeyPhysicallyDown(minecraft)));
     }
 
     @Override
@@ -160,8 +160,8 @@ public final class SkillWheelScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent e) {
-        if (awaitingHoldRelease && EngineClientInput.CYCLE_SKILL_KEY.matchesMouse(e)) {
-            handleWheelKeyRelease();
+        if (activation.keyDown() && EngineClientInput.CYCLE_SKILL_KEY.matchesMouse(e)) {
+            applyActivation(activation.release(minecraft != null && minecraft.isWindowActive()));
             return true;
         }
         return super.mouseReleased(e);
@@ -169,12 +169,14 @@ public final class SkillWheelScreen extends Screen {
 
     @Override
     public boolean keyPressed(KeyEvent e) {
-        int key = e.key();
-        if (key == GLFW.GLFW_KEY_ESCAPE) {
-            onClose();
+        // Match the bound key before built-in shortcuts: Minecraft delivers press and repeat alike.
+        var action = activation.press(EngineClientInput.CYCLE_SKILL_KEY.matches(e));
+        if (action != SkillWheelActivation.Action.PASS) {
+            applyActivation(action);
             return true;
         }
-        if (!awaitingHoldRelease && EngineClientInput.CYCLE_SKILL_KEY.matches(e)) {
+        int key = e.key();
+        if (key == GLFW.GLFW_KEY_ESCAPE) {
             onClose();
             return true;
         }
@@ -224,15 +226,19 @@ public final class SkillWheelScreen extends Screen {
     public boolean keyReleased(KeyEvent e) {
         if (e.key() == GLFW.GLFW_KEY_TAB) tabHeld = false;
         if (e.key() == GLFW.GLFW_KEY_F) pinHeld = false;
-        if (awaitingHoldRelease && EngineClientInput.CYCLE_SKILL_KEY.matches(e)) {
-            handleWheelKeyRelease();
+        if (activation.keyDown() && EngineClientInput.CYCLE_SKILL_KEY.matches(e)) {
+            applyActivation(activation.release(minecraft != null && minecraft.isWindowActive()));
             return true;
         }
         return super.keyReleased(e);
     }
 
+    private void applyActivation(SkillWheelActivation.Action action) {
+        if (action == SkillWheelActivation.Action.DISMISS) onClose();
+        else if (action == SkillWheelActivation.Action.SELECT_ON_RELEASE) handleWheelKeyRelease();
+    }
+
     private void handleWheelKeyRelease() {
-        awaitingHoldRelease = false;
         List<Slot<EnginePayloads.SkillOption>> options = resolveOptions();
         int chosen = activeSector(lastMouseX, lastMouseY, options);
         long heldMs = Math.max(0L, System.currentTimeMillis() - openedAtMs);
@@ -257,12 +263,12 @@ public final class SkillWheelScreen extends Screen {
     private void changePage(int dir) {
         allPage = Math.floorMod(allPage + dir, WheelFavorites.pageCount(EngineClientState.catalog().size()));
         invalidateOptions();
-        awaitingHoldRelease = false;
+        activation.cancelSelection();
     }
 
     private void switchTab(boolean showFavorites) {
         favoritesTab = showFavorites;
-        awaitingHoldRelease = false; // Changing/curating the wheel must not equip something on key release.
+        activation.cancelSelection(); // Changing/curating the wheel must not equip something on key release.
         feedback = null;
         invalidateOptions();
     }
@@ -273,7 +279,7 @@ public final class SkillWheelScreen extends Screen {
     }
 
     private void togglePin(double mx, double my) {
-        awaitingHoldRelease = false;
+        activation.cancelSelection();
         var options = resolveOptions();
         int i = activeSector(mx, my, options);
         if (i < 0) return;
@@ -429,7 +435,7 @@ public final class SkillWheelScreen extends Screen {
 
         String keyName = EngineClientInput.CYCLE_SKILL_KEY.getTranslatedKeyMessage().getString();
         Component hint = Component.translatable(
-                awaitingHoldRelease ? "screen.runrender.skill_wheel.hint_hold" : "screen.runrender.skill_wheel.hint_tap",
+                activation.awaitingSelection() ? "screen.runrender.skill_wheel.hint_hold" : "screen.runrender.skill_wheel.hint_tap",
                 keyName);
         g.centeredText(this.font, hint, (int) cx, controlsY - 11, 0xCCB6CCE2);
 

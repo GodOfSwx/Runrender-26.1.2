@@ -774,6 +774,7 @@ final class CombatResolver {
             }
         }
         syncEntityStatusVisuals(st, target, now);
+        if (target instanceof ServerPlayer player) EngineHudSync.syncStatusDockIfChanged(st, player, now);
     }
 
     static int computeVisualStatusMask(EngineServerState st, UUID targetUuid, long now) {
