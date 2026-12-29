@@ -1,4 +1,4 @@
-"""Optional: python3 docs/schemas/check-skill-effects.py (requires jsonschema >= 4)."""
+"""Check skill authoring contracts (requires jsonschema >= 4)."""
 
 import json
 from pathlib import Path
@@ -33,4 +33,25 @@ for field in ("end_pop_knockback", "recast_force_strength", "break_damage"):
     check(field, 1.5, True)
     check(field, expression, False)
 
-print("Skill effect schema checks passed.")
+cooldown_skill = {
+    "id": "test:cooldown",
+    "vfx": {"asset": "test:cooldown"},
+    "stage": {"motion": {"mode": "STATIONARY"}},
+    "damage_immunity": {"on_incoming_hit": {"health_below": 0.5, "cooldown_ticks": 6001}},
+}
+for value, expected in ((0, True), (6000, True), (6001, False), (-1, False), (1.5, False), (expression, True)):
+    if validator.is_valid(cooldown_skill | {"cooldown_ticks": value}) != expected:
+        raise SystemExit(f"Unexpected verdict for top-level cooldown_ticks = {value!r}")
+
+stage_skill = {"id": "test:stages", "vfx": {"asset": "test:stages"}}
+stationary = {"motion": {"mode": "STATIONARY"}}
+for stages, expected in (
+    ({"stage": stationary}, True),
+    ({"stages": [stationary | {"id": "main"}]}, True),
+    ({"stages": [stationary]}, False),
+    ({"stages": [stationary | {"id": "  "}]}, False),
+):
+    if validator.is_valid(stage_skill | stages) != expected:
+        raise SystemExit(f"Unexpected verdict for skill stages = {stages!r}")
+
+print("Skill effect, cooldown and stage schema checks passed.")

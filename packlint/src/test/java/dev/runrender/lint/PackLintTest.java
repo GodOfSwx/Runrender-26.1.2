@@ -46,6 +46,35 @@ class PackLintTest {
         assertTrue(check(0).contains("0 error(s)"));
     }
 
+    @Test void skillCooldownAcceptsBoundaryAndExpressionsButRejectsLargerLiterals() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        String file = "data/demo/skills/renamed.json";
+        String skillWithCooldown = SKILL.replace("\"vfx\":", "\"cooldown_ticks\":%s,\"vfx\":");
+        for (String value : new String[]{"0", "6000", "\"2 + 3 * charge_ratio\""}) {
+            put(file, skillWithCooldown.formatted(value));
+            check(0);
+        }
+        put(file, skillWithCooldown.formatted("6001"));
+        String output = check(1);
+        assertTrue(output.contains(file + ":$.cooldown_ticks [ERROR]"), output);
+    }
+
+    @Test void stageArraysRequireExplicitNonblankStageIds() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        String file = "data/demo/skills/renamed.json";
+        String template = """
+                {"schema_version":2,"id":"demo:skill","vfx":{"asset":"demo:flare"},
+                 "stages":[{%s"motion":{"mode":"STATIONARY"}}]}
+                """;
+        for (String id : new String[]{"", "\"id\":\"  \","}) {
+            put(file, template.formatted(id));
+            String output = check(1);
+            assertTrue(output.contains(file + ":$.stages[0].id [ERROR]"), output);
+        }
+        put(file, template.formatted("\"id\":\"main\","));
+        check(0);
+    }
+
     @Test void missingPalClipsAreOptInWarningsAtEachPhase() throws IOException {
         put("assets/demo/vdf/flare.vdf.json", VDF);
         put("data/demo/skills/renamed.json", animatedSkill("demo:wind", "outside:active"));
@@ -292,6 +321,22 @@ class PackLintTest {
         assertTrue(result.contains("5 error(s)"), result);
         put("assets/demo/vdf/status.vdf.json", VDF.replace("demo:flare", "demo:status"));
         put("assets/demo/vdf/impact.vdf.json", VDF.replace("demo:flare", "demo:impact"));
+        check(0);
+    }
+
+    @Test void checksVdfForSelfStatusHitTriggersAtTheirExactPath() throws IOException {
+        put("assets/demo/vdf/flare.vdf.json", VDF);
+        String file = "data/demo/skills/renamed.json";
+        put(file, SKILL.replace("\"vfx\":", """
+                "hit_triggers":[{"id":"heal","action":"HEAL_SELF","value":1},
+                  {"id":"guard","action":"APPLY_SELF_STATUS",
+                   "status":{"id":"demo:guard","kind":"MARK","duration_ticks":20,"vfx_asset":"demo:guard_fx"}}],
+                "vfx":
+                """));
+        String output = check(1);
+        assertTrue(output.contains(file + ":$.hit_triggers[1].status.vfx_asset [ERROR] Missing VDF 'demo:guard_fx'"), output);
+        assertTrue(output.contains("1 error(s)"), output);
+        put("assets/demo/vdf/guard_fx.vdf.json", VDF.replace("demo:flare", "demo:guard_fx"));
         check(0);
     }
 

@@ -186,6 +186,13 @@ public final class SkillVdfContracts {
             if (immunity.onIncomingHit() != null) assets.asset("$.damage_immunity.on_incoming_hit.block_vfx_asset", immunity.onIncomingHit().reaction().blockVfxAsset());
             assets.statusAssets("$.on_cast_statuses", skill.statuses().onCast());
             assets.statusAssets("$.on_hit_statuses", skill.statuses().onHit());
+            var hitTriggers = skill.hitTriggers();
+            for (int i = 0; i < hitTriggers.size(); ++i) {
+                var trigger = hitTriggers.get(i);
+                if (trigger.action() == HitTriggerSpec.Action.APPLY_SELF_STATUS) {
+                    assets.asset("$.hit_triggers[" + i + "].status.vfx_asset", trigger.selfStatus().vfxAsset());
+                }
+            }
             var rules = skill.statuses().detonateMarks();
             for (int i = 0; i < rules.size(); ++i) {
                 String p = "$.detonate_marks[" + i + "]";

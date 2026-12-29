@@ -33,7 +33,7 @@ Chạy từ thư mục gốc bằng Gradle Wrapper với JDK 25:
   - `F8` mở VFX Workbench. Chọn VFX bên phải, tua trên thanh dưới và dùng **Thông số** để bật/tắt Perf HUD. Nút **A/B** ở đầu bảng VFX mở trình chỉnh tham số khi hiệu ứng có hỗ trợ.
   - `G`: Mở Vòng Chọn Skill (hỗ trợ mục ghim `★` tối đa 8 kỹ năng, lưu tại client).
   - `K`: Thi triển / giữ tụ lực skill đang chọn.
-  - `F3+T`: Nạp lại tài nguyên VDF (client).
+  - `F3+T`: Nạp lại resource pack, gồm VDF và texture PNG. Sau khi sửa PNG, dùng `F3+T`; nút **Tải** trong Workbench không cập nhật texture đã nạp.
   - `/vdf`: `play`, `phase`, `signal`, `ui`, `stop`, `perf`, `preview`, `shaders <auto|gpu|vanilla>`, `juice <on|off|toggle>`.
   - `/vfx`: `spawn`, `attach`, `decal`, `debris`, `tether`, `trail`, `signal`, `param`, `stop`.
   - `/skill`: `list`, `inspect`, `reload`, `validate`, `select`, `cast`, `trace`, `energy`, `cooldown`, `passive`.
