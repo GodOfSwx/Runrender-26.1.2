@@ -76,19 +76,31 @@ final class TargetLockService {
 
     static LivingEntity resolveLockedTargetForCast(EngineServerState st, ServerPlayer player, SkillSpec spec, Vec3 eyes) {
         if (!spec.allowLockOn() || player == null) return null;
-        double range = spec.summaryRange() > 1.0 ? spec.summaryRange() : 18.0;
+        double range = castRange(spec);
         var lockState = st.lockedTargets.get(player.getUUID());
         LivingEntity explicit = lockState == null ? null : lockState.resolve(player, spec.targetFilter());
         if (explicit != null) {
-            Vec3 center = explicit.getBoundingBox().getCenter();
-            if (eyes.distanceToSqr(center) <= range * range
-                    && SkillAimQueries.hasLineOfSight(player.level(), eyes, center)) {
-                return explicit;
-            }
-            return null;
+            return inRangeAndVisible(player, eyes, explicit, range) ? explicit : null;
         }
         if (!spec.usesTargetLock()) return null;
         return pickCrosshairSoftTarget(player, spec, eyes, range);
+    }
+
+    /** Validate the original target of a delayed cast without consulting the current lock or soft-targeting. */
+    static LivingEntity resolvePinnedTargetForCast(ServerPlayer player, SkillSpec spec, Vec3 eyes, LivingEntity pinned) {
+        if (pinned == null || !spec.allowLockOn() || pinned.level() != player.level()
+                || !SkillAimQueries.canTarget(player, pinned, spec.targetFilter())) return null;
+        return inRangeAndVisible(player, eyes, pinned, castRange(spec)) ? pinned : null;
+    }
+
+    private static double castRange(SkillSpec spec) {
+        double range = spec.summaryRange();
+        return range > 1.0 ? range : 18.0;
+    }
+
+    private static boolean inRangeAndVisible(ServerPlayer player, Vec3 eyes, LivingEntity target, double range) {
+        Vec3 center = target.getBoundingBox().getCenter();
+        return eyes.distanceToSqr(center) <= range * range && SkillAimQueries.hasLineOfSight(player.level(), eyes, center);
     }
 
     /** Automatic crosshair soft-target within a tight 14-degree reticle cone and line of sight. */

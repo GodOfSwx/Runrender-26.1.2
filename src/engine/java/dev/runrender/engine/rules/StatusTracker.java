@@ -518,7 +518,7 @@ public final class StatusTracker implements ConditionSpec.StatusLookup {
             }
         }
         if (map.isEmpty()) {
-            active.remove(targetUuid);
+            removeInactiveTarget(targetUuid, map);
             return new ShieldConsumeResult(0.0, sanitizedDamage, 0, 0.0);
         }
         if (sanitizedDamage <= 0.0) {

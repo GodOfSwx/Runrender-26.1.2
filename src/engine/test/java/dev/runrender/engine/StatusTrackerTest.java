@@ -1,6 +1,7 @@
 package dev.runrender.engine;
 
 import dev.runrender.engine.definition.SkillJsonReader;
+import dev.runrender.engine.model.EffectSpec;
 import dev.runrender.engine.model.HitOutcome;
 import dev.runrender.engine.model.SkillSpec;
 import dev.runrender.engine.model.StatusSpec;
@@ -309,6 +310,33 @@ final class StatusTrackerTest {
         assertEquals(List.of(new StatusTracker.PulseEvent(target, secondCaster, "burn", 3.0)), pulses);
         assertEquals(101L, expired.getFirst().vfxInstanceId());
         assertFalse(tracker.activeTargetIds().contains(target));
+    }
+
+    @Test
+    void pruningLastExpiredShieldPreservesReplacedDotPulseAfterCleanse() {
+        var dot = new StatusSpec.Entry("burn", StatusSpec.EffectKind.DOT,
+                20, 20, 2.0, 1, StatusSpec.StackRule.REFRESH, "");
+        var shield = new StatusSpec.Entry("ward", StatusSpec.EffectKind.SHIELD,
+                20, 20, 10.0, 1, StatusSpec.StackRule.REFRESH, "");
+        List<StatusTracker.PulseEvent> pulses = new ArrayList<>();
+        List<StatusTracker.ExpiredEvent> removed = new ArrayList<>();
+        tracker.apply(target, caster, dot, 0);
+        tracker.apply(target, caster, shield, 0);
+        tracker.stepTick(19, pulses, removed);
+        assertTrue(pulses.isEmpty());
+
+        tracker.apply(target, UUID.randomUUID(), dot, 20); // Preserve the old DoT's final scheduled pulse.
+        int cleansed = tracker.cleanse(target,
+                new EffectSpec.CleanseRule("burn", "", StatusSpec.EffectKind.DOT, 1), 20, removed);
+        assertEquals(1, cleansed); // Only the expired shield remains in the live status map.
+        assertEquals(6.0, tracker.consumeShield(target, 6.0, 20, removed).remainingDamage(), 1e-9);
+        assertEquals(List.of(new StatusTracker.ExpiredEvent(target, "ward", StatusSpec.EffectKind.SHIELD, -1)), removed);
+
+        tracker.stepTick(20, pulses, removed);
+        assertEquals(List.of(new StatusTracker.PulseEvent(target, caster, "burn", 2.0)), pulses);
+        assertFalse(tracker.activeTargetIds().contains(target));
+        tracker.stepTick(21, pulses, removed);
+        assertTrue(pulses.isEmpty());
     }
 
     @Test

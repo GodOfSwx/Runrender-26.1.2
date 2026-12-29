@@ -267,32 +267,41 @@ final class StageDetectorRunner {
             }
         }
 
-        double chainExtra = det.chain().active() ? det.chain().maxHops() * det.chain().range() + 1.5 : 0.0;
-        double searchR = r + chainExtra;
+        boolean cylinder = det.shape() == DetectorSpec.Shape.CYLINDER;
+        boolean chainActive = det.chain().active();
+        boolean chainPulse = doPulse && chainActive;
+        double searchR = r;
+        if (chainPulse) {
+            searchR += det.chain().maxHops() * det.chain().range() + 1.5;
+        } else if (!doPulse && chainActive && !cylinder) {
+            // AABB queries are strict; keep the previous sphere-force tangency tolerance, not the hop reach.
+            searchR += 1.0e-8;
+        }
         AABB box = new AABB(inst.posX - searchR, inst.posY - searchR, inst.posZ - searchR,
                 inst.posX + searchR, inst.posY + searchR, inst.posZ + searchR);
         List<Entity> nearby = collectNearby(inst.level, box, caster, inst.casterUuid, inst.spec, inst, true);
-        collectChainStageRelays(st, inst.level, inst, caster, det.chain(), inst.posX, inst.posY, inst.posZ, searchR);
-        if (nearby.isEmpty() && st.chainStageRelaysScratch.isEmpty()) return;
+        if (chainPulse) {
+            collectChainStageRelays(st, inst.level, inst, caster, det.chain(), inst.posX, inst.posY, inst.posZ, searchR);
+        }
+        if (nearby.isEmpty() && (!chainPulse || st.chainStageRelaysScratch.isEmpty())) return;
 
         long tickNow = inst.level.getGameTime();
         var scratch = st.acquireDetectorScratch();
         try {
             collectCandidates(st, inst.level, inst.casterUuid, caster, inst.spec, det.selector(),
                     nearby, tickNow, lockedUuid(st, inst.casterUuid), scratch.candidates);
-            TargetSelector.LosProbe los = losProbe(inst.level);
 
-            // Continuous radial pull/push inside radius (filtered by cylinder XZ or sphere distance).
+            // Continuous forces use the direct shape, not the larger chain-hop search volume.
             if (hasForce) {
                 for (int i = 0; i < nearby.size(); i++) {
                     LivingEntity target = (LivingEntity) nearby.get(i);
                     TargetSelector.Candidate cand = scratch.candidates.get(i);
                     if (!TargetSelector.matchesCondition(cand, det.selector())) continue;
+                    boolean inside = cylinder
+                            ? cand.overlapsCylinder(inst.posX, inst.posY, inst.posZ, r)
+                            : cand.distanceToPoint(inst.posX, inst.posY, inst.posZ) <= r + 1.0e-9;
+                    if (!inside) continue;
                     Vec3 tc = target.getBoundingBox().getCenter();
-                    double dist = det.shape() == DetectorSpec.Shape.CYLINDER
-                            ? Math.hypot(tc.x - inst.posX, tc.z - inst.posZ)
-                            : cand.distanceToPoint(inst.posX, inst.posY, inst.posZ);
-                    if (dist > r + 1.0e-9) continue;
                     SkillArchetypeMath.pullVelocity(inst.posX, inst.posY, inst.posZ, tc.x, tc.y, tc.z,
                             r, fx.pullStrength(), fx.liftStrength(), st.vecScratch);
                     Vec3 cur = target.getDeltaMovement();
@@ -304,11 +313,21 @@ final class StageDetectorRunner {
 
             if (!doPulse) return;
 
+            TargetSelector.LosProbe los = losProbe(inst.level);
+            // An uncapped chain previously seeded every eligible direct target.
+            int[] directIndices = chainActive && det.maxTargets() == 0
+                    ? scratch.beamIndices(scratch.candidates.size()) : scratch.indices;
+            int count = cylinder
+                    ? TargetSelector.collectCylinderOrdered(inst.posX, inst.posY, inst.posZ, r,
+                            det.selector(), scratch.candidates, los, det.maxTargets(), directIndices)
+                    : TargetSelector.collectOrdered(inst.posX, inst.posY, inst.posZ, r,
+                            det.selector(), scratch.candidates, los, det.maxTargets(), directIndices);
             DamageSource src = CombatResolver.bypassCooldownMagicSource(inst.level, caster);
-            if (det.chain().active()) {
+            if (chainActive) {
                 double dmg = EngineExprSupport.evalStageDamage(st, inst.spec, stage, inst, inst.chargeRatio, caster, null, 0.0, tickNow);
-                ChainResolver.resolvePulseAndChain(inst.posX, inst.posY, inst.posZ, r, dmg, det.chain(),
-                        det.selector(), scratch.candidates, st.chainStageRelaysScratch, los, scratch.chainStrikes);
+                ChainResolver.resolvePulseAndChainFromSeeds(inst.posX, inst.posY, inst.posZ, r, dmg, det.chain(),
+                        det.selector(), scratch.candidates, st.chainStageRelaysScratch, los,
+                        directIndices, count, scratch.chainStrikes);
                 if (!scratch.chainStrikes.isEmpty()) {
                     playCue(inst.level, inst.posX, inst.posY, inst.posZ,
                             fx.sounds().pulseSound(), SoundEvents.LIGHTNING_BOLT_IMPACT, 0.45f, 1.65f);
@@ -328,11 +347,6 @@ final class StageDetectorRunner {
                 return;
             }
 
-            int count = det.shape() == DetectorSpec.Shape.CYLINDER
-                    ? TargetSelector.collectCylinderOrdered(inst.posX, inst.posY, inst.posZ, r,
-                            det.selector(), scratch.candidates, los, det.maxTargets(), scratch.indices)
-                    : TargetSelector.collectOrdered(inst.posX, inst.posY, inst.posZ, r,
-                            det.selector(), scratch.candidates, los, det.maxTargets(), scratch.indices);
             if (count > 0 && !fx.sounds().pulseSound().isBlank()) {
                 playCue(inst.level, inst.posX, inst.posY, inst.posZ, fx.sounds().pulseSound(), SoundEvents.BREEZE_WHIRL, 0.5f, 1.1f);
             }
@@ -478,12 +492,19 @@ final class StageDetectorRunner {
 
         StageEffectSpec fx = inst.stage().effects();
         DetectorSpec det = inst.stage().detector();
+        DetectorSpec.ChainSpec chain = det.chain();
         var scratch = st.acquireDetectorScratch();
+        EngineServerState.DetectorScratchFrame hopScratch = null;
+        List<Entity> hopTargets = List.of();
+        List<ChainResolver.StageRelayNode> hopRelays = List.of();
+        // Hops run between centers and do not need the radial ground-origin lift.
+        TargetSelector.LosProbe hopLos = chain.active() && det.selector().requireLos()
+                ? (x0, y0, z0, x1, y1, z1) -> SkillAimQueries.hasLineOfSight(
+                        inst.level, new Vec3(x0, y0, z0), new Vec3(x1, y1, z1))
+                : null;
         try {
             collectCandidates(st, inst.level, inst.casterUuid, caster, inst.spec, det.selector(),
                     candidates, now, lockedUuid(st, inst.casterUuid), scratch.candidates);
-            collectChainStageRelays(st, inst.level, inst, caster, det.chain(), muzzle.x, muzzle.y, muzzle.z,
-                    len + det.chain().maxHops() * det.chain().range() + 2.0);
             DamageSource src = CombatResolver.skillDamageSource(inst.level, caster,
                     fx.meleeDamageSource(), fx.bypassVanillaIframes());
 
@@ -509,6 +530,28 @@ final class StageDetectorRunner {
                 // As for cylinder pulses, claim ICD only for selected targets; do not backfill.
                 if (!CombatResolver.tryClaimHitIcd(st, target, inst, now)) continue;
 
+                if (chain.active() && hopScratch == null) {
+                    // Build the larger graph once, only when a real beam contact can seed it.
+                    // Keep direct contacts and their block-clipped ordering in the original list.
+                    // Use the whole seed hitbox and the radial path's cumulative hop padding.
+                    double hopReach = chain.maxHops() * chain.range() + 1.5;
+                    AABB hopBox = sweepBox;
+                    for (int j = 0; j < count; j++) {
+                        Entity seed = candidates.get(ranked ? order[j] : j);
+                        if (ranked || beamContact(seed, muzzle, end, hitRadius)) {
+                            hopBox = hopBox.minmax(seed.getBoundingBox());
+                        }
+                    }
+                    hopTargets = collectNearby(inst.level, hopBox.inflate(hopReach), caster, inst.casterUuid,
+                            inst.spec, inst, false);
+                    hopScratch = st.acquireDetectorScratch();
+                    collectCandidates(st, inst.level, inst.casterUuid, caster, inst.spec, det.selector(),
+                            hopTargets, now, lockedUuid(st, inst.casterUuid), hopScratch.candidates);
+                    collectChainStageRelays(st, inst.level, inst, caster, chain,
+                            muzzle.x, muzzle.y, muzzle.z, len + hopReach + 0.5);
+                    // Hit callbacks can synchronously run another detector and reuse the relay scratch.
+                    hopRelays = List.copyOf(st.chainStageRelaysScratch);
+                }
                 double targetDist = muzzle.distanceTo(target.getBoundingBox().getCenter());
                 double dmg = EngineExprSupport.evalStageDamage(
                         st, inst.spec, inst.stage(), inst, inst.chargeRatio, caster, target, targetDist, now);
@@ -529,16 +572,25 @@ final class StageDetectorRunner {
                     target.setDeltaMovement(target.getDeltaMovement().add(push.x, Math.max(0.05, push.y * 0.4), push.z));
                     target.hurtMarked = true;
                 }
-                if (det.chain().active()) {
-                    ChainResolver.resolveChainFromSeed(i, dmg, det.chain(), det.selector(),
-                            scratch.candidates, st.chainStageRelaysScratch, null, scratch.chainStrikes);
-                    applyChainStrikes(st, inst.level, caster, inst.casterUuid, inst.spec, det.chain(),
-                            src, target.getBoundingBox().getCenter(), candidates, scratch.chainStrikes, inst);
+                if (hopScratch != null) {
+                    int seedIndex = chainCandidateIndex(hopScratch.candidates, target.getId());
+                    ChainResolver.resolveChainFromSeed(seedIndex, dmg, chain, det.selector(),
+                            hopScratch.candidates, hopRelays, hopLos, hopScratch.chainStrikes);
+                    applyChainStrikes(st, inst.level, caster, inst.casterUuid, inst.spec, chain,
+                            src, target.getBoundingBox().getCenter(), hopTargets, hopScratch.chainStrikes, inst);
                 }
             }
         } finally {
+            if (hopScratch != null) st.releaseDetectorScratch();
             st.releaseDetectorScratch();
         }
+    }
+
+    private static int chainCandidateIndex(List<TargetSelector.Candidate> candidates, int entityId) {
+        for (int i = 0; i < candidates.size(); i++) {
+            if (candidates.get(i).id() == entityId) return i;
+        }
+        return -1;
     }
 
     static void stepConeSweep(

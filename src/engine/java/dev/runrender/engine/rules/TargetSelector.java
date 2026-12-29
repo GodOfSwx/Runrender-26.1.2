@@ -24,6 +24,11 @@ public final class TargetSelector {
 
         public double centerZ() { return (minZ + maxZ) * 0.5; }
 
+        public boolean overlapsCylinder(double x, double y, double z, double radius) {
+            return minY < y + radius && maxY > y - radius
+                    && Math.hypot(centerX() - x, centerZ() - z) <= radius + 1.0e-9;
+        }
+
         public double distanceSqToPoint(double px, double py, double pz) {
             double dx = axisGapPoint(px, minX, maxX);
             double dy = axisGapPoint(py, minY, maxY);
@@ -177,8 +182,7 @@ public final class TargetSelector {
             Candidate c = candidates.get(i);
             if (!matchesCondition(c, cond)) continue;
             if (shape == Shape.CYLINDER) {
-                if (c.minY() >= originY + maxRadius || c.maxY() <= originY - maxRadius
-                        || Math.hypot(c.centerX() - originX, c.centerZ() - originZ) > maxRadius + 1.0e-9) continue;
+                if (!c.overlapsCylinder(originX, originY, originZ, maxRadius)) continue;
             } else if (shape == Shape.SPHERE && c.distanceSqToPoint(originX, originY, originZ) > maxDistSq) {
                 continue;
             }

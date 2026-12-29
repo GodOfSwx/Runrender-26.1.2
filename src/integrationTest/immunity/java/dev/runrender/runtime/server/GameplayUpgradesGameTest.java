@@ -1536,6 +1536,17 @@ public final class GameplayUpgradesGameTest {
         var owner = st.skillPoses.get(id);
         test.assertTrue(active != null && owner != null && owner.sessionId() == active.sessionId(),
                 "TOGGLE owns the current PAL clip");
+        var latePose = SkillPoseSync.trackingPose(st, id, player.getId(), active.startedTick() + 7);
+        test.assertTrue(latePose != null && latePose.playerId() == player.getId() && latePose.playerUuid().equals(id)
+                        && latePose.clipId().equals("runrender:test_toggle") && latePose.elapsedTicks() == 7L,
+                "New watchers see the active TOGGLE clip at its current age");
+        test.assertTrue(SkillPoseSync.trackingPose(st, id, player.getId(), active.startedTick() - 1) == null,
+                "Never publish a pose before the sustain starts");
+        var offlineWatcher = new FakePlayer(level, new GameProfile(UUID.randomUUID(), "OfflinePoseViewer"));
+        test.assertTrue(offlineWatcher.connection != null && !offlineWatcher.connection.getConnection().isConnected()
+                        && SkillPoseSync.trackingPose(st, id, player.getId(), level.getGameTime()) != null,
+                "Regression fixture has a real active pose but no network transport");
+        SkillPoseSync.sendToNewWatcher(st, offlineWatcher, player);
         test.assertValueEqual(1, executePrefixedCommand(server, sustainRegressionSource(player),
                 "skill cast " + activeOnly), "A non-sustain skill can wind up while TOGGLE runs");
         var pending = st.pendingWindups.get(id);
@@ -1547,10 +1558,14 @@ public final class GameplayUpgradesGameTest {
         test.assertTrue(!st.pendingWindups.containsKey(id), "The active-only windup is canceled");
         test.assertTrue(st.sustains.active(id) == active && st.skillPoses.get(id) == owner,
                 "An unrelated cancel must not clear or send STOP to the TOGGLE pose");
+        test.assertTrue(latePose.equals(SkillPoseSync.trackingPose(st, id, player.getId(), active.startedTick() + 7)),
+                "An unrelated cast does not change the pose sent to a new watcher");
 
         EngineServerRuntime.handleInput(player, new EnginePayloads.SkillInput(toggle, EnginePayloads.InputAction.PRESS, 3));
         test.assertTrue(st.sustains.active(id) == null && !st.skillPoses.containsKey(id),
                 "The real owner can still stop its clip normally");
+        test.assertTrue(SkillPoseSync.trackingPose(st, id, player.getId(), active.startedTick() + 7) == null,
+                "A stopped sustain never sends stale playback to a new watcher");
         test.succeed();
     }
 

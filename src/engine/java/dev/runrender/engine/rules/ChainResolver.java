@@ -58,6 +58,32 @@ public final class ChainResolver {
             TargetSelector.LosProbe los,
             List<StrikeEvent> outEvents
     ) {
+        resolvePulseAndChain(originX, originY, originZ, directRadius, baseDamage, chain,
+                condition, candidates, stageRelays, los, null, 0, outEvents);
+    }
+
+    /** Uses the caller's already filtered, ordered direct targets; the full graph remains available for hops. */
+    public static void resolvePulseAndChainFromSeeds(
+            double originX, double originY, double originZ,
+            double directRadius, double baseDamage,
+            DetectorSpec.ChainSpec chain,
+            TargetConditionSpec condition,
+            List<TargetSelector.Candidate> candidates,
+            List<StageRelayNode> stageRelays,
+            TargetSelector.LosProbe los,
+            int[] seeds, int seedCount,
+            List<StrikeEvent> outEvents
+    ) {
+        resolvePulseAndChain(originX, originY, originZ, directRadius, baseDamage, chain,
+                condition, candidates, stageRelays, los, seeds, seedCount, outEvents);
+    }
+
+    private static void resolvePulseAndChain(
+            double originX, double originY, double originZ, double directRadius, double baseDamage,
+            DetectorSpec.ChainSpec chain, TargetConditionSpec condition,
+            List<TargetSelector.Candidate> candidates, List<StageRelayNode> stageRelays,
+            TargetSelector.LosProbe los, int[] seeds, int seedCount, List<StrikeEvent> outEvents
+    ) {
         outEvents.clear();
         int entityCount = candidates.size();
         int stageCount = stageRelays == null ? 0 : stageRelays.size();
@@ -71,13 +97,18 @@ public final class ChainResolver {
         int[] nextFrontier = new int[totalNodes];
         int frontierSize = 0;
 
-        for (int i = 0; i < entityCount; i++) {
+        int directCount = seeds == null ? entityCount : seedCount;
+        for (int j = 0; j < directCount; j++) {
+            int i = seeds == null ? j : seeds[j];
+            if (hit[i]) continue;
             TargetSelector.Candidate cand = candidates.get(i);
-            if (!TargetSelector.matchesCondition(cand, cond)) continue;
-            if (cand.distanceToPoint(originX, originY, originZ) > directRadius + 1.0e-9) continue;
-            if (cond.requireLos() && los != null
-                    && !los.hasLineOfSight(originX, originY, originZ, cand.centerX(), cand.centerY(), cand.centerZ())) {
-                continue;
+            if (seeds == null) {
+                if (!TargetSelector.matchesCondition(cand, cond)) continue;
+                if (cand.distanceToPoint(originX, originY, originZ) > directRadius + 1.0e-9) continue;
+                if (cond.requireLos() && los != null
+                        && !los.hasLineOfSight(originX, originY, originZ, cand.centerX(), cand.centerY(), cand.centerZ())) {
+                    continue;
+                }
             }
             hit[i] = true;
             frontier[frontierSize++] = i;

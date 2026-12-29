@@ -426,32 +426,19 @@ final class StageRunner {
             LivingEntity locked = salvo.lockedTargetUuid() != null
                     && salvo.level().getEntity(salvo.lockedTargetUuid()) instanceof LivingEntity le
                     && le.isAlive() && !le.isRemoved() ? le : null;
-            Vec3 origin = (salvo.trackCasterEyes() && caster instanceof ServerPlayer sp)
-                    ? sp.getEyePosition() : salvo.eyes();
-            Vec3 aim = (salvo.trackCasterEyes() && caster instanceof ServerPlayer sp)
-                    ? SkillAimQueries.resolveAim(origin, sp.getViewVector(1.0F), locked, st.vecScratch)
-                    : salvo.baseAim();
-            var rawSlot = salvo.slot();
-            Vec3 slotDir;
-            if (salvo.trackCasterEyes()) {
-                double baseYaw = Math.atan2(-salvo.baseAim().x, salvo.baseAim().z);
-                double liveYaw = Math.atan2(-aim.x, aim.z);
-                double dYaw = liveYaw - baseYaw;
-                double c = Math.cos(dYaw), s = Math.sin(dYaw);
-                double rx = rawSlot.dirX() * c - rawSlot.dirZ() * s;
-                double rz = rawSlot.dirX() * s + rawSlot.dirZ() * c;
-                double ry = rawSlot.dirY() + (aim.y - salvo.baseAim().y);
-                Vec3 rotated = new Vec3(rx, ry, rz);
-                slotDir = rotated.lengthSqr() > 1.0e-8 ? rotated.normalize() : aim;
-            } else {
-                slotDir = new Vec3(rawSlot.dirX(), rawSlot.dirY(), rawSlot.dirZ());
+            Vec3 origin = salvo.eyes();
+            Vec3 aim = salvo.baseAim();
+            var slot = salvo.slot();
+            if (salvo.trackCasterEyes() && caster instanceof ServerPlayer sp) {
+                origin = sp.getEyePosition();
+                locked = TargetLockService.resolvePinnedTargetForCast(sp, salvo.spec(), origin, locked);
+                aim = SkillAimQueries.resolveAim(origin, sp.getViewVector(1.0F), locked, st.vecScratch);
+                // STAGGERED_SALVO delays aim-aligned shots; there is no angular offset to preserve.
+                slot = new SpawnPatternCalculator.SpawnSlot(slot.index(), slot.total(),
+                        slot.offsetX(), slot.offsetY(), slot.offsetZ(), aim.x, aim.y, aim.z, slot.phaseAngleDeg(), 0);
             }
-            var liveSlot = new SpawnPatternCalculator.SpawnSlot(
-                    rawSlot.index(), rawSlot.total(),
-                    rawSlot.offsetX(), rawSlot.offsetY(), rawSlot.offsetZ(),
-                    slotDir.x, slotDir.y, slotDir.z, rawSlot.phaseAngleDeg(), 0);
             launchSlotInstance(st, salvo.level(), caster, salvo.spec(), salvo.stageIndex(), salvo.context(),
-                    liveSlot, -1L, salvo.sustainSessionId(), salvo.comboStepIndex(), now, origin, aim, salvo.sweepAim(), locked,
+                    slot, -1L, salvo.sustainSessionId(), salvo.comboStepIndex(), now, origin, aim, salvo.sweepAim(), locked,
                     salvo.sibling() == null || !(salvo.spec().stages().get(salvo.stageIndex()).motion() instanceof SkillMotionSpec.Orbit),
                     salvo.sibling());
         }

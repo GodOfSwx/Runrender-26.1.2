@@ -3,12 +3,14 @@ package dev.runrender.runtime.server;
 import com.mojang.authlib.GameProfile;
 import dev.runrender.engine.definition.SkillJsonReader;
 import dev.runrender.engine.rules.OrbitMotionMath;
+import dev.runrender.runtime.SkillAimQueries;
 import dev.runrender.runtime.network.VfxPayloads;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.fml.common.EventBusSubscriber;
@@ -43,7 +45,116 @@ public final class StageLifecycleAuditGameTest {
         assertLockedSibling(test, player);
         assertBeam(test, player, 0);
         assertBeam(test, player, 4);
+        assertStaggeredSalvoAim(test, player);
+        assertStaggeredSalvoRevalidatesPinnedTarget(test, player);
         test.succeed();
+    }
+
+    private static void assertStaggeredSalvoAim(GameTestHelper test, FakePlayer player) {
+        var skill = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:live_salvo_aim","stage":{
+                   "motion":{"mode":"STRAIGHT","speed_per_tick":0.7,"max_range":15,"launch_forward_offset":0},
+                   "detector":{"shape":"NONE"},
+                   "spawn_pattern":{"mode":"STAGGERED_SALVO","count":3,"stagger_interval_ticks":2}},
+                 "vfx":{"asset":"runrender:void_orb_drop"}}
+                """);
+        var level = test.getLevel();
+        long now = level.getGameTime();
+        var st = new EngineServerState();
+        player.setYRot(0);
+        player.setXRot(0);
+        Vec3 firstAim = player.getViewVector(1.0F);
+        try {
+            test.assertTrue(StageRunner.launch(st, player, skill, 1, -1, now)
+                            && st.activeStages.size() == 1 && st.pendingSalvos.size() == 2,
+                    "Launch one shot now and queue two more");
+            player.setXRot(-60);
+            StageRunner.stepAll(level.getServer(), st, now + 2);
+            test.assertTrue(st.activeStages.size() == 2 && st.pendingSalvos.size() == 1,
+                    "The rising shot releases at its scheduled tick");
+            assertStageAim(test, st.activeStages.getLast(), player.getViewVector(1.0F), "rising shot");
+
+            player.setYRot(130);
+            player.setXRot(45);
+            StageRunner.stepAll(level.getServer(), st, now + 4);
+            test.assertTrue(st.activeStages.size() == 3 && st.pendingSalvos.isEmpty(),
+                    "The descending shot releases at its scheduled tick");
+            assertStageAim(test, st.activeStages.getLast(), player.getViewVector(1.0F), "descending shot after turning");
+            assertStageAim(test, st.activeStages.getFirst(), firstAim, "first shot keeps its launch aim");
+        } finally {
+            for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+        }
+    }
+
+    private static void assertStaggeredSalvoRevalidatesPinnedTarget(GameTestHelper test, FakePlayer player) {
+        var skill = SkillJsonReader.parseSkill("""
+                {"schema_version":2,"id":"test:salvo_pinned_aim","stage":{
+                   "motion":{"mode":"STRAIGHT","speed_per_tick":0.7,"max_range":15,"launch_forward_offset":0},
+                   "detector":{"shape":"NONE"},
+                   "spawn_pattern":{"mode":"STAGGERED_SALVO","count":4,"stagger_interval_ticks":2}},
+                 "vfx":{"asset":"runrender:void_orb_drop"}}
+                """);
+        var level = test.getLevel();
+        long now = level.getGameTime();
+        var st = new EngineServerState();
+        var pinned = test.spawnWithNoFreeWill(EntityType.HUSK, 0, 155, 10);
+        var other = test.spawnWithNoFreeWill(EntityType.HUSK, 0, 155, 11);
+        pinned.setPos(player.position().add(0, 0, 10));
+        other.setPos(player.position().add(-6, 0, 4));
+        st.lockedTargets.put(player.getUUID(), new EngineServerRuntime.LockedTarget(pinned));
+        try {
+            test.assertTrue(StageRunner.launch(st, player, skill, 1, -1, now)
+                            && st.activeStages.size() == 1 && st.pendingSalvos.size() == 3,
+                    "Launch a tracked salvo with a pinned target");
+            test.assertTrue(pinned.getUUID().equals(st.activeStages.getFirst().castLockedTargetUuid),
+                    "The cast captured the intended lock");
+
+            player.setYRot(130);
+            player.setXRot(-45);
+            pinned.setPos(player.position().add(3, 1, 8));
+            st.lockedTargets.put(player.getUUID(), new EngineServerRuntime.LockedTarget(other));
+            StageRunner.stepAll(level.getServer(), st, now + 2);
+            test.assertTrue(st.activeStages.size() == 2 && st.pendingSalvos.size() == 2
+                            && pinned.getUUID().equals(st.activeStages.getLast().castLockedTargetUuid),
+                    "The delayed shot keeps the original lock instead of the player's replacement lock");
+            assertStageAim(test, st.activeStages.getLast(),
+                    pinned.getBoundingBox().getCenter().subtract(player.getEyePosition()), "valid pinned target");
+
+            pinned.setPos(player.position().add(0, 0, 20));
+            StageRunner.stepAll(level.getServer(), st, now + 4);
+            test.assertTrue(st.activeStages.size() == 3 && st.pendingSalvos.size() == 1
+                            && st.activeStages.getLast().castLockedTargetUuid == null,
+                    "An out-of-range target is not carried into the next shot");
+            assertStageAim(test, st.activeStages.getLast(), player.getViewVector(1.0F), "out-of-range lock");
+
+            pinned.setPos(player.position().add(0, 0, 10));
+            Vec3 eye = player.getEyePosition();
+            Vec3 center = pinned.getBoundingBox().getCenter();
+            BlockPos obstruction = BlockPos.containing(eye.lerp(center, 0.45));
+            var previous = level.getBlockState(obstruction);
+            level.setBlockAndUpdate(obstruction, Blocks.STONE.defaultBlockState());
+            try {
+                test.assertTrue(!SkillAimQueries.hasLineOfSight(level, eye, center), "Fixture occludes the original target");
+                StageRunner.stepAll(level.getServer(), st, now + 6);
+                test.assertTrue(st.activeStages.size() == 4 && st.pendingSalvos.isEmpty()
+                                && st.activeStages.getLast().castLockedTargetUuid == null,
+                        "No lock survives occlusion");
+                assertStageAim(test, st.activeStages.getLast(), player.getViewVector(1.0F), "occluded lock");
+            } finally {
+                level.setBlockAndUpdate(obstruction, previous);
+            }
+        } finally {
+            for (var stage : st.activeStages) VfxServerRuntime.stop(stage.vfxInstanceId);
+            pinned.discard();
+            other.discard();
+        }
+    }
+
+    private static void assertStageAim(GameTestHelper test, StageInstance stage, Vec3 expected, String shot) {
+        Vec3 actual = new Vec3(stage.dirX, stage.dirY, stage.dirZ);
+        // Minecraft's lookup-table view vector is not necessarily unit length.
+        Vec3 expectedDirection = expected.normalize();
+        test.assertTrue(actual.distanceToSqr(expectedDirection) < 1e-12, shot + ": expected " + expectedDirection + ", got " + actual);
     }
 
     private static void assertMotionEntry(GameTestHelper test, FakePlayer player) {
