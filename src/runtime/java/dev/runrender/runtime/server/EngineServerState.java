@@ -167,6 +167,7 @@ final class EngineServerState {
     final Set<String> exprWarnedKeys = new HashSet<>();
     long nextActiveInstanceId = 1L;
     long nextSustainSessionId = 1L;
+    long nextWindupPoseToken = 1L;
 
     record BufferedPress(
             UUID playerUuid,

@@ -421,7 +421,7 @@ final class CastCoordinator {
         }
         applyControlLock(st, player, phase, now);
         return finishStageDispatch(st, player, spec, stageIndex, chargeRatio, vfxId, energySpent,
-                isComboStep, comboStepIndex, sustainSessionId, now);
+                isComboStep, comboStepIndex, sustainSessionId, now, null);
     }
 
     private static boolean reserveWindup(EngineServerState st, ServerPlayer player,
@@ -451,7 +451,8 @@ final class CastCoordinator {
             boolean isComboStep,
             int comboStepIndex,
             long sustainSessionId,
-            long now
+            long now,
+            EngineServerState.PendingWindup finishedWindup
     ) {
         if (!StageRunner.launchStage(st, player, spec, stageIndex, chargeRatio, vfxId, sustainSessionId, true, comboStepIndex, now)) {
             if (vfxId > 0L) VfxServerRuntime.stop(vfxId);
@@ -464,7 +465,7 @@ final class CastCoordinator {
             return false;
         }
         if (sustainSessionId == 0L || ownsActiveSustain(st, player.getUUID(), sustainSessionId)) {
-            SkillPoseSync.sendActive(st, player, spec, sustainSessionId);
+            SkillPoseSync.sendActive(st, player, spec, sustainSessionId, finishedWindup);
         }
         if (isComboStep) {
             boolean completed = st.combos.recordStepCast(player.getUUID(), spec, comboStepIndex, now);
@@ -730,14 +731,14 @@ final class CastCoordinator {
             boolean dispatched;
             try {
                 dispatched = finishStageDispatch(st, player, w.spec(), w.stageIndex(), w.chargeRatio(), -1L, w.energySpent(),
-                        w.isComboStep(), w.comboStepIndex(), w.sustainSessionId(), now);
+                        w.isComboStep(), w.comboStepIndex(), w.sustainSessionId(), now, w);
             } finally {
                 if (trace != null) trace.dispatching = false;
             }
             if (!dispatched) {
                 SkillPoseSync.cancelWindup(st, player, w);
             } else {
-                SkillPoseSync.finishWindup(st, w);
+                SkillPoseSync.finishWindup(st, player, w);
             }
         }
     }

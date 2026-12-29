@@ -411,7 +411,9 @@ public final class EngineServerRuntime {
     public static void onStartTracking(PlayerEvent.StartTracking event) {
         if (event.getEntity() instanceof ServerPlayer watcher && event.getTarget() instanceof LivingEntity target
                 && target.level() instanceof ServerLevel sl) {
-            CombatResolver.sendStatusVisualToTracker(state(sl), watcher, target);
+            var st = state(sl);
+            CombatResolver.sendStatusVisualToTracker(st, watcher, target);
+            if (target instanceof ServerPlayer caster) SkillPoseSync.sendToNewWatcher(st, watcher, caster);
         }
     }
 

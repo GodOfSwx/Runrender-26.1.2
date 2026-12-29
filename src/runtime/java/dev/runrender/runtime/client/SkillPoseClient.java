@@ -54,4 +54,22 @@ public final class SkillPoseClient {
             LOGGER.warn("Disabling optional PAL animation playback after unexpected error", ex);
         }
     }
+
+    public static void applyWindup(SkillPosePayload.Windup msg) {
+        if (!palAvailable || msg == null) return;
+        try {
+            PalAnimationBridge.applyWindup(msg);
+        } catch (RuntimeException | LinkageError ex) {
+            LOGGER.warn("Could not apply optional PAL windup transition", ex);
+        }
+    }
+
+    public static void resume(SkillPosePayload.Resume msg) {
+        if (!palAvailable || msg == null) return;
+        try {
+            PalAnimationBridge.resume(msg);
+        } catch (RuntimeException | LinkageError ex) {
+            LOGGER.warn("Could not resume optional PAL skill pose", ex);
+        }
+    }
 }
