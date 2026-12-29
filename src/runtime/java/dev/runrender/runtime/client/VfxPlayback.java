@@ -41,17 +41,18 @@ public final class VfxPlayback {
     private final long id;
     private final Identifier asset;
     private final SkillDefinition definition;
-    private final SkillSession session;
+    private SkillSession session;
     private final VfxGeometry geometry;
     private RibbonSpline ribbonSpline;
-    private final DynamicSpace space;
+    private DynamicSpace space;
     private final WorkbenchAnchor editingAnchor;
     private final RenderSnapshot interp;
     private FrameInterpolator.MeshSelection meshSelection;
     private boolean deferVelocityBasis;
     private int radialEstimate = -1;
     private double cullExtent = -1;
-    private final RenderSnapshot[] subSnapshots = new RenderSnapshot[SUBSTEPS_PER_TICK + 1];
+    private RenderSnapshot[] subSnapshots = new RenderSnapshot[SUBSTEPS_PER_TICK + 1];
+    private TimelineScrub timelineScrub;
     // Lazy-initialized only when CPU volumetric slicing fallback actually runs (saves ~224 KiB per non-CPU-volume VFX).
     private VolumeSlicer volumeSlicer;
     private VolumeSlicer.QuadOutput volumeQuads;
@@ -114,14 +115,8 @@ public final class VfxPlayback {
             throw new IllegalArgumentException("VDF has no visual or particle output: " + asset);
         }
 
-        this.session = SkillSession.create(definition, space);
+        this.session = createSession(space);
         if (initialParams != null) initialParams.forEach(session::setParam);
-        // A preview created in isolation can later be unlocked and cross an anchor handoff.
-        this.session.setAnchorHandoffListener((from, to, anchor, wx, wy, wz) -> {
-            if (this.space.anchorEntityId < 0) {
-                this.space.anchorToWorld(wx, wy, wz);
-            }
-        });
         if (isolatedPhase != null && !isolatedPhase.isBlank()) {
             this.session.startAtPhase(isolatedPhase, true);
             this.session.setLoopIsolatedPhase(loopIsolated);
@@ -133,6 +128,15 @@ public final class VfxPlayback {
             subSnapshots[i] = session.newRenderSnapshot();
         }
         captureInitialSubSnapshots();
+    }
+
+    private SkillSession createSession(DynamicSpace target) {
+        var result = SkillSession.create(definition, target);
+        // An isolated preview may later cross a handoff. Each session owns its transform.
+        result.setAnchorHandoffListener((from, to, anchor, wx, wy, wz) -> {
+            if (target.anchorEntityId < 0) target.anchorToWorld(wx, wy, wz);
+        });
+        return result;
     }
 
     public long id() { return id; }
@@ -185,6 +189,7 @@ public final class VfxPlayback {
     void setTransform(double dx, double dy, double dz, double yawDeg) {
         boolean rotate = space.yawDeg != yawDeg;
         if (!rotate && space.offX == dx && space.offY == dy && space.offZ == dz) return;
+        cancelTimelineScrub();
         space.offX = dx;
         space.offY = dy;
         space.offZ = dz;
@@ -509,11 +514,13 @@ public final class VfxPlayback {
     }
 
     public void setPaused(boolean paused) {
+        cancelTimelineScrub();
         session.setPaused(paused);
     }
 
     public void stepTicks(int delta) {
         if (delta == 0) return;
+        cancelTimelineScrub();
         boolean wasPaused = isPaused();
         if (delta > 0) {
             if (wasPaused) session.setPaused(false);
@@ -550,6 +557,7 @@ public final class VfxPlayback {
     }
 
     public void restart() {
+        cancelTimelineScrub();
         if (session.isPhaseLocked()) {
             session.startAtPhase(session.currentPhaseId(), true);
             session.setLoopIsolatedPhase(looping);
@@ -561,6 +569,7 @@ public final class VfxPlayback {
 
     public void isolatePhase(String phaseId, boolean lock, boolean loop) {
         if (!definition.phases().containsKey(phaseId)) return;
+        cancelTimelineScrub();
         this.looping = loop;
         session.startAtPhase(phaseId, lock);
         session.setLoopIsolatedPhase(loop);
@@ -568,11 +577,13 @@ public final class VfxPlayback {
     }
 
     public void setLooping(boolean loop) {
+        if (looping != loop) cancelTimelineScrub();
         this.looping = loop;
         session.setLoopIsolatedPhase(loop);
     }
 
     public void seekTo(double seconds) {
+        cancelTimelineScrub();
         boolean wasPaused = isPaused();
         seekSessionWithSubsteps(Math.max(0.0, seconds));
         session.setLoopIsolatedPhase(looping);
@@ -584,7 +595,144 @@ public final class VfxPlayback {
         session.setPaused(true); // Also pause when seeking back from a completed preview.
     }
 
+    TimelineScrub beginTimelineScrub() {
+        cancelTimelineScrub();
+        if (serverStartTick != Long.MIN_VALUE || latestMotionTick != Long.MIN_VALUE || space.orbitMotion != null) return null;
+        return timelineScrub = new TimelineScrub();
+    }
+
+    void cancelTimelineScrub() {
+        if (timelineScrub != null) timelineScrub.cancel();
+    }
+
+    /** Private seek state is never exposed to the world renderer or the next ordinary tick. */
+    final class TimelineScrub {
+        private final boolean resumeAfter = session.state() == SkillSession.State.RUNNING;
+        private SkillSession staging;
+        private DynamicSpace stagedSpace;
+        private RenderSnapshot[] stagedSnapshots;
+        private double requested = Double.NaN, planned = Double.NaN, applied = Double.NaN;
+        private boolean released, prefixFlushed, longSeek, zeroSeek;
+        private int prefixSteps, prefixDone, sample;
+        private double remainder;
+
+        TimelineScrub() {
+            session.setPaused(true);
+        }
+
+        VfxPlayback owner() { return VfxPlayback.this; }
+        boolean active() { return timelineScrub == this; }
+        boolean dragging() { return active() && !released; }
+        boolean pending() { return Double.isFinite(requested) && requested != applied; }
+        double fraction() { return requested; }
+
+        void request(double fraction) {
+            if (dragging() && Double.isFinite(fraction)) requested = Math.clamp(fraction, 0.0, 1.0);
+        }
+
+        void release(double fraction) {
+            if (!dragging()) return;
+            request(fraction); // GLFW can supply a final coordinate without another drag callback.
+            released = true;
+            if (!pending()) cancel();
+        }
+
+        void cancel() {
+            if (!active()) return;
+            timelineScrub = null;
+            staging = null;
+            stagedSpace = null;
+            stagedSnapshots = null;
+            if (resumeAfter) session.setPaused(false);
+        }
+
+        /** Returns true only when this slice committed a complete preview. */
+        boolean advance(int maxSteps, long maxNanos) {
+            if (!active() || !pending() || maxSteps <= 0) return false;
+            long started = System.nanoTime();
+            if (requested != planned) plan();
+            for (int step = 0; step < maxSteps && System.nanoTime() - started < maxNanos; step++) {
+                if (staging.state() == SkillSession.State.FAILED) {
+                    cancel(); // keep the previous good preview on a replay-only failure
+                    return false;
+                }
+                if (prefixDone < prefixSteps && staging.state() == SkillSession.State.RUNNING) {
+                    staging.tick(SUBSTEP_SECONDS);
+                    prefixDone++;
+                    continue;
+                }
+                if (!prefixFlushed) {
+                    prefixFlushed = true;
+                    if (zeroSeek || (remainder > Epsilons.TIME && staging.state() == SkillSession.State.RUNNING)) {
+                        staging.tick(zeroSeek ? 0.0 : remainder);
+                        continue;
+                    }
+                }
+                if (stagedSnapshots[sample] == null) stagedSnapshots[sample] = staging.newRenderSnapshot();
+                if (longSeek && sample > 0 && staging.state() == SkillSession.State.RUNNING) {
+                    // Keep the identical final tick partition used by seekSessionWithSubsteps.
+                    double dt = sample == SUBSTEPS_PER_TICK
+                            ? Math.max(0.0, TICK_SECONDS - SUBSTEP_SECONDS * (SUBSTEPS_PER_TICK - 1))
+                            : SUBSTEP_SECONDS;
+                    staging.tickBuffered(dt);
+                    if (staging.state() == SkillSession.State.FAILED) {
+                        cancel();
+                        return false;
+                    }
+                }
+                stagedSnapshots[sample++].copyFrom(staging.currentSnapshot());
+                if (sample == stagedSnapshots.length) {
+                    publish();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void plan() {
+            double target = session.effectTimeAtEffectFraction(requested);
+            longSeek = target >= TICK_SECONDS;
+            double prefix = longSeek ? target - TICK_SECONDS : target;
+            zeroSeek = prefix == 0.0;
+            prefixSteps = (int) Math.floor(prefix / SUBSTEP_SECONDS);
+            remainder = prefix - prefixSteps * SUBSTEP_SECONDS;
+            if (staging == null) {
+                stagedSpace = new DynamicSpace(space.initialOrigin, space.initialPlacement, space.anchorEntityId, space.fromEyes);
+                staging = createSession(stagedSpace);
+                stagedSnapshots = new RenderSnapshot[SUBSTEPS_PER_TICK + 1];
+                prefixFlushed = true;
+            }
+            // A forward retarget may keep whole prefix steps, but never a fractional remainder or final tick.
+            if (prefixFlushed || prefixSteps < prefixDone) {
+                stagedSpace.copyLocalReplaySeed(space);
+                staging.prepareReplayFrom(session);
+                prefixDone = 0;
+                prefixFlushed = false;
+            }
+            sample = 0;
+            planned = requested;
+        }
+
+        private void publish() {
+            SkillSession storedSession = session;
+            session = staging;
+            staging = storedSession;
+            DynamicSpace storedSpace = space;
+            space = stagedSpace;
+            stagedSpace = storedSpace;
+            RenderSnapshot[] storedSnapshots = subSnapshots;
+            subSnapshots = stagedSnapshots;
+            stagedSnapshots = storedSnapshots;
+            radialEstimate = -1;
+            cullExtent = -1;
+            session.setPaused(true);
+            applied = planned;
+            if (released) cancel();
+        }
+    }
+
     VfxPlayback reloadedPreview(SkillDefinition edited) {
+        cancelTimelineScrub();
         Vec3 origin = space.initialOrigin;
         Placement placement = space.initialPlacement;
         if (isEntityAnchored() && !space.handoffFrozen) {
@@ -601,14 +749,17 @@ public final class VfxPlayback {
     }
 
     public void setParam(String name, double value) {
+        cancelTimelineScrub();
         session.setParam(name, value);
     }
 
     public boolean signal(String signalName) {
+        cancelTimelineScrub();
         return session.signal(SignalPayload.of(signalName));
     }
 
     public void stop() {
+        cancelTimelineScrub();
         pendingStartCue = false;
         session.stop();
     }
@@ -1056,10 +1207,12 @@ public final class VfxPlayback {
                 var smoothed = ribbonSpline.smooth(rb, s);
                 var tex = style == Style.AUTO
                         ? texId(rb.texture(s)) : RibbonTextures.texture(style);
+                boolean additive = rb.additive(s) && ShaderPackCompat.mode() == ShaderPackCompat.Mode.AUTO
+                        && ShaderPackCompat.useCustomGpuPipelines();
+                var batch = boundSlashUv ? geometry.batch(tex, additive) : geometry.repeatingRibbonBatch(tex, additive);
                 if (boundSlashUv && twist == 0) {
-                    geometry.ribbonQuads += submitSlash(geometry, geometry.batch(tex, false), smoothed);
+                    geometry.ribbonQuads += submitSlash(geometry, batch, smoothed);
                 } else {
-                    var batch = boundSlashUv ? geometry.batch(tex, false) : geometry.repeatingRibbonBatch(tex);
                     geometry.ribbonQuads += submitEnhancedRibbon(batch, smoothed, rb, s, time, boundSlashUv);
                 }
                 continue;
@@ -1579,6 +1732,28 @@ public final class VfxPlayback {
 
         void setLevel(ClientLevel level) {
             if (level != null) this.terrainLevel = level;
+        }
+
+        void copyLocalReplaySeed(DynamicSpace source) {
+            anchorEntityId = source.anchorEntityId;
+            terrainLevel = source.terrainLevel;
+            rightOffset = source.rightOffset;
+            upOffset = source.upOffset;
+            forwardOffset = source.forwardOffset;
+            offX = source.offX;
+            offY = source.offY;
+            offZ = source.offZ;
+            yawDeg = source.yawDeg;
+            cosYaw = source.cosYaw;
+            sinYaw = source.sinYaw;
+            fixedEntityYaw = source.fixedEntityYaw;
+            fromHand = source.fromHand;
+            offHand = source.offHand;
+            hasLivePose = source.hasLivePose;
+            liveOx = source.liveOx; liveOy = source.liveOy; liveOz = source.liveOz;
+            liveRx = source.liveRx; liveRy = source.liveRy; liveRz = source.liveRz;
+            liveUx = source.liveUx; liveUy = source.liveUy; liveUz = source.liveUz;
+            liveFx = source.liveFx; liveFy = source.liveFy; liveFz = source.liveFz;
         }
 
         void bindCurrentClientLevel() {

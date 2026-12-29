@@ -1,5 +1,6 @@
 package dev.runrender.runtime.client;
 
+import com.mojang.logging.LogUtils;
 import dev.runrender.model.SkillDefinition;
 import dev.runrender.playback.SkillSession;
 import net.minecraft.client.Minecraft;
@@ -11,12 +12,14 @@ import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import org.lwjgl.glfw.GLFW;
+import org.slf4j.Logger;
 
 import java.util.*;
 import java.util.function.BooleanSupplier;
 
 /** Balanced timeline with a single, bottom-right tool panel. */
 public final class VdfWorkbenchScreen extends Screen {
+    private static final Logger LOGGER = LogUtils.getLogger();
     private enum FilterCategory { ALL, PINNED, MULTI_PHASE, VOLUME, INVALID }
 
     private static final FilterCategory[] FILTERS = FilterCategory.values();
@@ -24,6 +27,8 @@ public final class VdfWorkbenchScreen extends Screen {
     private static final String[] SHORT_FILTERS = {"Tất", "★", "Pha", "Khói", "Lỗi"};
     private static final String[] MINI_FILTERS = {"Tất", "★", "P", "K", "!"};
     private static final int ACCENT = 0xFF89DCCF;
+    private static final int SCRUB_STEPS_PER_FRAME = 96;
+    private static final long SCRUB_NANOS_PER_FRAME = 2_000_000L;
     private static final String[] AXES = {"X", "Y", "Z", "Yaw"};
     private static final int[] AXIS_COLORS = {0xE89E99, 0xA0D4AA, 0x9BBFEC, 0xE8C87A};
 
@@ -34,8 +39,8 @@ public final class VdfWorkbenchScreen extends Screen {
     private VdfParameterScreen parameters;
     private int listOffset;
     private final Map<AbstractWidget, Tooltip> scaledTips = new IdentityHashMap<>();
-    private VfxPlayback scrubPlayback;
-    private boolean resumeAfterScrub;
+    private VfxPlayback.TimelineScrub scrub;
+    private long scrubCatalogGeneration;
     private FilterCategory activeFilter = FilterCategory.ALL;
 
     private EditBox search;
@@ -455,6 +460,7 @@ public final class VdfWorkbenchScreen extends Screen {
             return;
         }
         // Unlock from the authored start, even if the preview was created on a later phase.
+        pb.cancelTimelineScrub();
         String phase = pb.isPhaseLocked() ? null : pb.currentPhase();
         boolean paused = pb.isPaused();
         pb.isolatePhase(phase == null ? pb.definition().initialPhase() : phase,
@@ -471,6 +477,7 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private void playOrPauseSelected() {
+        finishScrub();
         VfxPlayback pb = ClientVfxManager.selectedPlayback();
         if (pb != null && pb.state() != SkillSession.State.COMPLETED) {
             pb.setPaused(!pb.isPaused());
@@ -480,6 +487,7 @@ public final class VdfWorkbenchScreen extends Screen {
     }
 
     private void playSelected() {
+        finishScrub();
         Identifier asset = ClientVfxManager.getSelectedAsset();
         if (asset == null) return;
         String ph = ClientVfxManager.getSelectedPhaseFilter();
@@ -582,6 +590,7 @@ public final class VdfWorkbenchScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mx, int my, float pt) {
+        updateScrub();
         if (VfxPerfMonitor.isEnabled()) {
             VfxPerfMonitor.drawWorkbenchHud(g, font, width, minecraft.getWindow().getGuiScale());
         }
@@ -750,6 +759,8 @@ public final class VdfWorkbenchScreen extends Screen {
         double cur = pb != null ? pb.timelineTime() : 0.0;
         double total = pb != null ? pb.timelineDuration() : 0.0;
         int head = x + (total > 0.0 ? (int) Math.round(w * Math.clamp(cur / total, 0.0, 1.0)) : 0);
+        int requested = scrub != null && scrub.owner() == pb && scrub.pending()
+                ? x + (int) Math.round(w * scrub.fraction()) : head;
         int marks = w >= 240 ? 20 : 10;
         for (int i = 0; i <= marks; i++) {
             int tick = x + i * w / marks;
@@ -766,6 +777,7 @@ public final class VdfWorkbenchScreen extends Screen {
                 drawBoundary(g, x, y, w, start + pb.phaseDuration(), total);
             }
         }
+        if (requested != head) g.fill(requested - 1, y - 5, requested + 1, y + 6, ACCENT);
         g.fill(head - 2, y - 5, head + 2, y + 6, 0xFFEAF4FF);
         String time = pb == null ? "– / –" : String.format(Locale.ROOT, "%.2f / %.2fs", cur, total);
         int room = layout.readoutWidth() - 4;
@@ -827,11 +839,11 @@ public final class VdfWorkbenchScreen extends Screen {
                 setFocused(null);
                 if (search != null) search.setFocused(false);
                 finishScrub();
-                scrubPlayback = ClientVfxManager.selectedPlayback();
-                if (scrubPlayback != null) {
-                    resumeAfterScrub = scrubPlayback.state() == SkillSession.State.RUNNING;
-                    scrubPlayback.setPaused(true);
-                    scrubAt(mx);
+                VfxPlayback selected = ClientVfxManager.selectedPlayback();
+                if (selected != null) {
+                    scrub = selected.beginTimelineScrub();
+                    scrubCatalogGeneration = VdfAssetCatalog.generation();
+                    if (scrub != null) scrub.request(scrubFraction(mx));
                 }
                 syncDynamicState();
                 return true;
@@ -847,6 +859,7 @@ public final class VdfWorkbenchScreen extends Screen {
                     syncDynamicState();
                     return true;
                 }
+                finishScrub();
                 if (selectEntry(clicked, doubled)) {
                     playSelected();
                 }
@@ -860,9 +873,8 @@ public final class VdfWorkbenchScreen extends Screen {
     @Override
     public boolean mouseDragged(MouseButtonEvent e, double dx, double dy) {
         e = logical(e);
-        if (scrubPlayback != null && e.button() == 0) {
-            scrubAt(e.x());
-            syncDynamicState();
+        if (scrub != null && scrub.dragging() && e.button() == 0) {
+            scrub.request(scrubFraction(e.x()));
             return true;
         }
         return super.mouseDragged(e, dx / scale, dy / scale);
@@ -870,21 +882,39 @@ public final class VdfWorkbenchScreen extends Screen {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent e) {
-        if (e.button() == 0 && scrubPlayback != null) {
-            finishScrub();
+        e = logical(e);
+        if (e.button() == 0 && scrub != null && scrub.dragging()) {
+            if (minecraft == null || !minecraft.isWindowActive()) finishScrub();
+            else scrub.release(scrubFraction(e.x()));
             return true;
         }
-        return super.mouseReleased(logical(e));
+        return super.mouseReleased(e);
     }
 
-    private void scrubAt(double mouseX) {
-        scrubPlayback.scrubTimeline((mouseX - layout.scrubberX()) / layout.scrubberTrackWidth());
+    private double scrubFraction(double mouseX) {
+        return (mouseX - layout.scrubberX()) / layout.scrubberTrackWidth();
+    }
+
+    private void updateScrub() {
+        if (scrub == null) return;
+        if (!scrub.active() || minecraft == null || !minecraft.isWindowActive()
+                || scrub.owner() != ClientVfxManager.selectedPlayback()
+                || scrubCatalogGeneration != VdfAssetCatalog.generation()) {
+            finishScrub();
+            return;
+        }
+        try {
+            if (scrub.advance(SCRUB_STEPS_PER_FRAME, SCRUB_NANOS_PER_FRAME)) syncDynamicState();
+            if (!scrub.active()) scrub = null;
+        } catch (RuntimeException failure) {
+            finishScrub();
+            LOGGER.warn("Could not replay Workbench timeline; keeping the last preview", failure);
+        }
     }
 
     private void finishScrub() {
-        if (scrubPlayback != null && resumeAfterScrub) scrubPlayback.setPaused(false);
-        scrubPlayback = null;
-        resumeAfterScrub = false;
+        if (scrub != null) scrub.cancel();
+        scrub = null;
     }
 
     @Override
@@ -970,6 +1000,7 @@ public final class VdfWorkbenchScreen extends Screen {
     private void stepEffect(int delta) {
         var entries = filteredEntries();
         if (entries.isEmpty()) return;
+        finishScrub();
         Identifier cur = ClientVfxManager.getSelectedAsset();
         int curIdx = -1;
         for (int i = 0; i < entries.size(); i++) {

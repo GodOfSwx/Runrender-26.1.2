@@ -432,6 +432,26 @@ public final class SkillSession {
         }
     }
 
+    /**
+     * Prepare an isolated session to replay another session's recorded route on its own space.
+     * The caller supplies the fixed steps and decides when the rebuilt state is safe to publish.
+     */
+    public void prepareReplayFrom(SkillSession source) {
+        if (source == this || source.definition != definition) {
+            throw new IllegalArgumentException("Replay needs a separate session for the same definition");
+        }
+        startPhase = source.startPhase != null ? source.startPhase : definition.initialPhase();
+        lockPhase = source.lockPhase;
+        loopIsolatedPhase = source.loopIsolatedPhase;
+        holdIsolatedEnd = source.holdIsolatedEnd;
+        inputs.clear();
+        inputs.addAll(source.inputs);
+        cachedEffectTimeline = source.cachedEffectTimeline;
+        System.arraycopy(source.startingParams, 0, startingParams, 0, startingParams.length);
+        System.arraycopy(startingParams, 0, paramValues, 0, paramValues.length);
+        resetPlayback();
+    }
+
     public void seekTo(double targetSeconds, double fixedStepDt) {
         if (!Double.isFinite(targetSeconds) || targetSeconds < 0.0 || !Double.isFinite(fixedStepDt) || fixedStepDt <= 0.0) {
             throw new IllegalArgumentException("seekTo requires non-negative targetSeconds and positive fixedStepDt");
